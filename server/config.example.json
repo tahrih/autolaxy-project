@@ -1,0 +1,10 @@
+{
+  "base_url": "http://localhost:8000",
+  "host": "127.0.0.1",
+  "port": 8000,
+  "admins": [],
+  "google": { "client_id": "", "client_secret": "" },
+  "linkedin": { "client_id": "", "client_secret": "" },
+  "dev_login": false,
+  "behind_proxy": false
+}

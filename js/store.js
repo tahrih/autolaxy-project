@@ -1,0 +1,229 @@
+/* Learner state: course progress, points, badges, notes, bookmarks…
+   Kept in this browser's localStorage (per account) and, for signed-in members, saved on the server too,
+   so the same progress shows on every device. The server merges copies from several devices. */
+(function(){
+  let KEY = "autolaxy:v1:guest";
+  let account = null; // { user:{email,name,picture,provider}, admin, fullAccess } from /api/me
+  const blank = () => ({
+    user:null, plan:"free", points:0,
+    progress:{},            // courseId (or courseId@lang) -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…"}
+    challenges:{},          // challengeId -> best score
+    flags:{},               // misc achievements; flags.posts counts forum posts
+    notes:{},               // "<course key>|<chapter>-<lesson>" -> {t, text}   private notes
+    bookmarks:{},           // same keys -> {t, on}; a course id alone = a favorite course
+    ai:{ model:"", day:"", used:0 },
+    roadmap:null
+  });
+
+  let state;
+  function load(){
+    try { state = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); }
+    catch(e){ state = blank(); }
+    delete state.threads; delete state.votes;   // the forum lives on the server now
+  }
+  load();
+  const writeLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e){} };
+
+  /* ---- sync with the server ---- */
+  let pendingPoints = 0, timer = null, inFlight = false, dirty = false;
+  const payload = extra => ({
+    state:{ points:state.points, progress:state.progress, challenges:state.challenges, flags:state.flags, notes:state.notes,
+            bookmarks:state.bookmarks, roadmap:state.roadmap, plan:state.plan, skills:(state.user && state.user.skills) || [] },
+    account:account.user.email,   // the server refuses it when another account has signed in meanwhile (other tab)
+    pointsDelta:pendingPoints, ...extra });
+  function adopt(s){
+    const mine = state.progress;
+    ["progress", "challenges", "flags", "notes", "bookmarks", "roadmap", "plan"].forEach(k => { state[k] = s[k] ?? blank()[k]; });
+    // The open lesson or quiz page holds its course's progress object: that same object is updated, never replaced,
+    // otherwise what the learner does next on the page would be written to a copy nobody saves.
+    Object.keys(mine).forEach(k => { state.progress[k] = Object.assign(mine[k], state.progress[k]); });
+    moveChapterNotes();
+    state.points = (s.points || 0) + pendingPoints;
+    if (state.user) state.user.skills = s.skills || [];
+    writeLocal();
+    window.dispatchEvent(new CustomEvent("ax-state"));
+  }
+  /* For a short time a chapter had notes of its own (key "…|<chapter>"). They are added to the notes of its first lesson. */
+  function moveChapterNotes(){
+    Object.entries(state.notes).forEach(([k, n]) => {
+      const first = k + "-0", text = [(state.notes[first] || {}).text, n.text].filter(x => x && x.trim()).join("\n\n");
+      if (!/\|\d+$/.test(k) || !n.text.trim() || text.length > 5000) return;
+      const t = Date.now(); state.notes[first] = { t, text }; state.notes[k] = { t, text:"" }; dirty = true;
+    });
+  }
+  async function push(extra, keepalive){
+    if (!account) return;
+    if (inFlight){ dirty = true; return; }
+    clearTimeout(timer); inFlight = true; dirty = false;
+    const sent = pendingPoints;
+    try {
+      const r = await fetch("/api/state", { method:"POST", credentials:"same-origin", keepalive:!!keepalive,
+        headers:{ "X-Requested-With":"autolaxy", "Content-Type":"application/json" }, body:JSON.stringify(payload(extra)) });
+      if (r.status >= 400 && r.status < 500 && r.status !== 429){ inFlight = false; return; }   // signed out meanwhile: keep the local copy only
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      pendingPoints -= sent;
+      if (!dirty) adopt(j.state);   // changed meanwhile: the next push carries the change and brings the merged copy back
+    } catch(e){ dirty = true; }     // offline or server stopped: try again later
+    inFlight = false;
+    if (dirty) schedule(5000);
+  }
+  function schedule(ms){ clearTimeout(timer); timer = setTimeout(() => push(), ms); }
+  document.addEventListener("visibilitychange", () => { if (document.hidden && account && (dirty || timer)) push(null, true); });
+
+  const S = {
+    get: () => state,
+    save(){ writeLocal(); if (account){ dirty = true; if (!inFlight) schedule(1200); } },
+    /* Sends what has not been saved on the server yet, without the usual short wait: before the server checks the progress. */
+    async flush(){
+      for (let i = 0; inFlight && i < 50; i++) await new Promise(r => setTimeout(r, 100));
+      if (account && dirty) await push();
+    },
+    /* Progress, points, notes and badges are wiped on the server too. Issued certificates stay valid. */
+    async reset(){
+      const keepUser = state.user && account ? { ...state.user, skills:[] } : null;   // the account itself (sign-up details) stays
+      state = blank(); state.user = keepUser; pendingPoints = 0; writeLocal();
+      if (account) await push({ reset:true });
+    },
+    /* Switch to the signed-in account (or back to guest), then bring in the copy saved on the server. */
+    useAccount(me){
+      const prev = account && account.user.email;
+      account = me && me.user ? me : null;
+      KEY = "autolaxy:v1:" + (account ? account.user.email : "guest");
+      if (!account || account.user.email !== prev){ pendingPoints = 0; dirty = false; }
+      load();
+      if (account){
+        const u = account.user, p = account.profile;   // p: the profile saved on the server at sign-up (null until then)
+        state.user = Object.assign({ joined:new Date().toISOString().slice(0,10), skills:[] }, state.user || {},
+          { email:u.email, name:(state.user && state.user.name) || u.name, picture:u.picture, provider:u.provider });
+        if (p) Object.assign(state.user, { name:p.name || state.user.name, role:p.role, level:p.level || state.user.level, country:p.country, joined:p.joined || state.user.joined });
+        else state.user.role = null;   // not signed up yet on this platform: show the sign-up form
+      } else state.user = null;
+      writeLocal();
+      return account ? push() : Promise.resolve();
+    },
+    /* Forget this browser's copy of an account (after the account is deleted). */
+    forget(email){ try { localStorage.removeItem("autolaxy:v1:" + email); } catch(e){} },
+    account: () => account,
+    isAdmin: () => !!(account && account.admin),
+    hasFullAccess: () => !!(account && account.fullAccess),
+    isPremium: () => S.hasFullAccess() || state.plan === "premium" || state.plan === "pro",
+    addPoints(n, why){
+      state.points += n; if (account) pendingPoints += n; S.save();
+      if (window.toast) toast(`+${n} points — ${why}`);
+    },
+    /* A chapter is finished when all its lessons are done and all its quizzes, if it has any, are passed: 5 points, once.
+       Lessons and quizzes give no points of their own. Call it after a lesson was completed or a quiz passed. */
+    rewardChapter(course, ci){
+      const p = S.courseProgress(course.id); p.chapters = p.chapters || {};
+      if (p.chapters[ci] || !S.chapterDone(course, ci)) return;
+      p.chapters[ci] = true; S.addPoints(5, "chapter completed");
+    },
+    /* A chapter once finished stays finished, also when the admin adds a lesson to it later. */
+    chapterDone(course, ci){
+      const p = S.prog(course.id) || { lessons:{}, quizzes:{} }, ch = course.chapters[ci];
+      return !!(p.certifiedAt || (p.chapters && p.chapters[ci])) || (ch.lessons.every((_, li) => p.lessons[ci+"-"+li])
+        && S.quizzesOf(ch).every((_, qi) => (p.quizzes[S.quizKey(ci, qi)] || 0) >= 0.7));
+    },
+    /* A chapter opens when every chapter before it is finished. Drafts (only admins see them) are open for checking. */
+    chapterOpen(course, ci){
+      return course.published === false || course.chapters.slice(0, ci).every((_, i) => S.chapterDone(course, i));
+    },
+    courseProgress(id){
+      const k = S.pkey(id);
+      if (!state.progress[k]) state.progress[k] = { lessons:{}, quizzes:{}, exam:null, certifiedAt:null };
+      return state.progress[k];
+    },
+    /* Each language version of a course is a separate course for progress (its chapters can differ). */
+    pkey(id){ const l = window.I18N ? I18N.lang : "en"; return l === "en" ? id : id + "@" + l; },
+    prog(id){ return state.progress[S.pkey(id)]; },
+    /* Lessons open one after the other, then the quizzes of the chapter. What was done once stays open. */
+    lessonOpen(course, ci, li){
+      const p = S.prog(course.id) || { lessons:{} }, done = i => !!p.lessons[ci+"-"+i];
+      return S.chapterOpen(course, ci) && (course.published === false || S.chapterDone(course, ci) || done(li)
+        || course.chapters[ci].lessons.slice(0, li).every((_, i) => done(i)));
+    },
+    quizOpen(course, ci, qi){
+      const p = S.prog(course.id) || { lessons:{}, quizzes:{} }, score = i => p.quizzes[S.quizKey(ci, i)], ch = course.chapters[ci];
+      return S.chapterOpen(course, ci) && (course.published === false || S.chapterDone(course, ci) || score(qi) !== undefined
+        || (ch.lessons.every((_, li) => p.lessons[ci+"-"+li]) && S.quizzesOf(ch).slice(0, qi).every((_, i) => score(i) >= 0.7)));
+    },
+    /* Notes and bookmarks of a lesson. A favorite course is a bookmark whose key is the course id alone. */
+    lessonKey(id, ci, li){ return S.pkey(id) + "|" + ci + "-" + li; },
+    note(k){ return (state.notes[k] && state.notes[k].text) || ""; },
+    setNote(k, text){ state.notes[k] = { t:Date.now(), text }; S.save(); },
+    bookmarked(k){ return !!(state.bookmarks[k] && state.bookmarks[k].on); },
+    toggleBookmark(k){ const on = !S.bookmarked(k); state.bookmarks[k] = { t:Date.now(), on }; S.save(); return on; },
+    /* A chapter's quizzes: any number, none included. Older data had one optional quiz in ch.quiz. */
+    quizzesOf(ch){
+      if (Array.isArray(ch.quizzes)) return ch.quizzes;
+      return ch.quiz && ch.quiz.length ? [{ title:"Chapter quiz", questions:ch.quiz }] : [];
+    },
+    /* Progress key of quiz qi in chapter ci ("ci" for the first, as older single-quiz progress used). */
+    quizKey(ci, qi){ return qi ? ci + "-" + qi : String(ci); },
+    /* Share of lessons + quizzes completed, 0..1 */
+    percent(course){
+      if (!course.chapters) return 0;
+      const p = S.prog(course.id); if (!p) return 0;
+      let total = 0, done = 0;
+      course.chapters.forEach((ch, ci) => {
+        ch.lessons.forEach((_, li) => { total++; if (p.lessons[ci+"-"+li]) done++; });
+        S.quizzesOf(ch).forEach((_, qi) => { total++; if ((p.quizzes[S.quizKey(ci, qi)] || 0) >= 0.7) done++; });
+      });
+      return total ? done/total : 0;
+    },
+    completedCourses(){
+      return AX.courses.filter(c => S.prog(c.id) && S.prog(c.id).certifiedAt);
+    },
+    /* What the learner is interested in: skill (lower case) -> weight, from their courses, favorites, CV and target role. */
+    interests(){
+      const w = new Map(), add = (list, n) => list.forEach(s => { const k = s.toLowerCase(); w.set(k, (w.get(k) || 0) + n); });
+      AX.courses.forEach(c => {
+        if (S.percent(c) > 0 || (S.prog(c.id) || {}).certifiedAt) add(c.skills, 3);
+        if (S.bookmarked(c.id)) add(c.skills, 2);
+      });
+      add((state.user && state.user.skills) || [], 1);
+      const role = AX.roles.find(r => r.id === state.roadmap); if (role) add(role.needs, 1);
+      return w;
+    },
+    /* Published courses with these skills (skill -> weight): [{c, skills in common}], best match first. Courses the learner
+       finished or started are left out. level: courses of this level or the next one come before easier ones. */
+    recommend(w, { not, level, max = 4 } = {}){
+      const L = Object.keys(AX.levels), rank = c => level ? (d => d < 0 ? 3 - d : d)(L.indexOf(c.level) - L.indexOf(level)) : L.indexOf(c.level);
+      return AX.courses.filter(c => c.published !== false && c.chapters && c.id !== not && !S.percent(c) && !(S.prog(c.id) || {}).certifiedAt)
+        .map(c => { const common = c.skills.filter(s => w.has(s.toLowerCase())); return { c, common, n:common.reduce((n, s) => n + w.get(s.toLowerCase()), 0) }; })
+        .filter(x => x.n).sort((a, b) => b.n - a.n || rank(a.c) - rank(b.c)).slice(0, max);
+    },
+    mySkills(){
+      const set = new Set();
+      S.completedCourses().forEach(c => c.skills.forEach(s => set.add(s)));
+      // partially studied courses count once half done
+      AX.courses.forEach(c => { if (S.percent(c) >= 0.5) c.skills.forEach(s => set.add(s)); });
+      (state.user && state.user.skills || []).forEach(s => set.add(s));
+      return [...set];
+    },
+    badges(){
+      const p = state.progress;
+      const lessons = Object.values(p).reduce((n,x)=>n+Object.keys(x.lessons).length,0);
+      const quizzes = Object.values(p).reduce((n,x)=>n+Object.values(x.quizzes).filter(v=>v>=0.7).length,0);
+      const certs = Object.values(p).filter(x => x.certifiedAt).length;
+      const posts = state.flags.posts || 0;
+      return [
+        { icon:"📘", name:"First lesson", got: lessons >= 1 },
+        { icon:"🧠", name:"Quiz master (5 quizzes)", got: quizzes >= 5 },
+        { icon:"🎓", name:"Certified", got: certs >= 1 },
+        { icon:"💬", name:"Community voice (3 posts)", got: posts >= 3 },
+        { icon:"🛰️", name:"CAN explorer", got: !!state.flags.canFault },
+        { icon:"🩺", name:"Diagnostician", got: !!state.flags.diagClear },
+        { icon:"🔋", name:"Range planner", got: !!state.flags.evRun },
+        { icon:"🔗", name:"Network architect", got: !!state.flags.gatewayDone },
+        { icon:"🛡️", name:"Safety engineer", got: !!state.flags.fusaAll },
+        { icon:"📡", name:"ADAS tester", got: !!state.flags.adasRun },
+        { icon:"🏗️", name:"RTE generator", got: !!state.flags.autosarGen },
+        { icon:"🏆", name:"Challenger", got: Object.keys(state.challenges).length >= 1 },
+        { icon:"🤖", name:"AI explorer", got: !!state.flags.aiUsed }
+      ];
+    }
+  };
+  window.Store = S;
+})();

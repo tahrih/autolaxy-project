@@ -1,0 +1,1094 @@
+"""AUTOLAXY data layer: JSON files in /data (users, access list, grants, courses, coupons)
+and an append-only event log (data/events.jsonl) for the admin dashboard.
+No IP addresses are stored. Visitors are identified by a random ID kept in their browser."""
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(ROOT, "data")
+lock = threading.RLock()
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
+SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
+LEVELS = ("Beginner", "Intermediate", "Advanced")
+EVENTS = {"page_view", "course_open", "lesson_done", "quiz", "exam_pass", "sim_open", "ai_question",
+          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post"}
+
+
+def _path(name):
+    return os.path.join(DATA_DIR, name)
+
+
+def read(name, default):
+    try:
+        with open(_path(name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write(name, obj):
+    os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
+    tmp = _path(name) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, _path(name))
+
+
+def clean_str(v, n=200):
+    return str(v if v is not None else "").strip()[:n]
+
+
+# ---------------------------------------------------------------- users
+def touch_user(user, force=False):
+    """Record a signed-in user; refresh last_seen at most every 10 minutes."""
+    now = int(time.time())
+    with lock:
+        users = read("users.json", {})
+        u = users.get(user["email"])
+        if u and not force and now - u.get("last_seen", 0) < 600:
+            return
+        if not u:
+            u = users[user["email"]] = {"first_seen": now, "visits": 0}
+        if not u.get("role") or not u.get("name"):  # once signed up, the member's own display name is kept
+            u["name"] = user["name"]
+        u.update({"provider": user["provider"], "picture": user.get("picture", ""), "last_seen": now})
+        u["visits"] = u.get("visits", 0) + 1
+        write("users.json", users)
+
+
+LANGS = ("en", "es", "fr", "de")
+
+
+def set_profile(email, body):
+    """Save the sign-up details (and later changes). Only the fields sent are changed."""
+    with lock:
+        users = read("users.json", {})
+        u = users.setdefault(email, {"first_seen": int(time.time()), "visits": 1, "last_seen": int(time.time())})
+        if "name" in body and clean_str(body.get("name"), 60):
+            u["name"] = clean_str(body.get("name"), 60)
+        if "role" in body:
+            u["role"] = clean_str(body.get("role"), 40)
+        if "level" in body:
+            u["level"] = body.get("level") if body.get("level") in LEVELS else ""
+        if "country" in body:
+            u["country"] = clean_str(body.get("country"), 60)
+        if body.get("lang") in LANGS:
+            u["lang"] = body["lang"]
+        write("users.json", users)
+
+
+def profile(email):
+    """The member's saved profile, or None if they never finished signing up."""
+    u = read("users.json", {}).get(email)
+    if not u or not u.get("role"):
+        return None
+    return {"name": u.get("name", ""), "role": u["role"], "level": u.get("level", ""), "country": u.get("country", ""),
+            "lang": u.get("lang", ""), "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time()))}
+
+
+# ---------------------------------------------------------------- sessions (kept on disk so a restart does not sign people out)
+def _sid_hash(sid):
+    return hashlib.sha256(sid.encode()).hexdigest()  # only a hash of the cookie value is stored
+
+
+def load_sessions():
+    now = time.time()
+    return {k: v for k, v in read("sessions.json", {}).items() if v.get("exp", 0) > now}
+
+
+def save_sessions(sessions):
+    write("sessions.json", sessions)
+
+
+# ---------------------------------------------------------------- access (list + coupon grants)
+def access_list():
+    return read("access.json", {}).get("emails", [])
+
+
+def set_access(email, on):
+    with lock:
+        emails = set(access_list())
+        (emails.add if on else emails.discard)(email)
+        write("access.json", {"emails": sorted(emails)})
+
+
+def grant_until(email):
+    g = read("grants.json", {}).get(email)
+    return g.get("until") if g else None   # 0 = forever
+
+
+def access_info(email, admins):
+    if email in admins:
+        return {"fullAccess": True, "source": "admin", "until": None}
+    if email in access_list():
+        return {"fullAccess": True, "source": "list", "until": None}
+    until = grant_until(email)
+    if until is not None and (until == 0 or until > time.time()):
+        return {"fullAccess": True, "source": "coupon", "until": until or None}
+    return {"fullAccess": False, "source": None, "until": None}
+
+
+def users_for_admin(admins):
+    users = read("users.json", {})
+    out = []
+    for email, u in users.items():
+        out.append({"email": email, **u, **access_info(email, admins)})
+    # people on the access list who never signed in yet
+    for email in access_list():
+        if email not in users:
+            out.append({"email": email, "name": "", "provider": "", "first_seen": None, "last_seen": None, **access_info(email, admins)})
+    out.sort(key=lambda x: -(x.get("last_seen") or 0))
+    return out
+
+
+# ---------------------------------------------------------------- coupons
+def coupons():
+    return read("coupons.json", {"coupons": []})["coupons"]
+
+
+def save_coupon(body):
+    code = clean_str(body.get("code"), 24).upper()
+    if not CODE_RE.match(code):
+        raise ValueError("Code: 3–24 characters, letters A–Z, digits and dashes.")
+    forever = bool(body.get("forever"))
+    days = int(body.get("days") or 0)
+    if not forever and not 1 <= days <= 3650:
+        raise ValueError("Days must be between 1 and 3650, or choose 'forever'.")
+    max_uses = int(body.get("max_uses") or 0)
+    if not 0 <= max_uses <= 100000:
+        raise ValueError("Max uses must be between 0 (unlimited) and 100000.")
+    expires = clean_str(body.get("expires"), 10)
+    if expires and not re.match(r"^\d{4}-\d{2}-\d{2}$", expires):
+        raise ValueError("Expiry must be a date (YYYY-MM-DD) or empty.")
+    with lock:
+        data = read("coupons.json", {"coupons": []})
+        if any(c["code"] == code for c in data["coupons"]):
+            raise ValueError(f"A coupon {code} already exists.")
+        data["coupons"].insert(0, {"code": code, "days": 0 if forever else days, "max_uses": max_uses, "expires": expires,
+                                   "note": clean_str(body.get("note"), 120), "created": int(time.time()), "active": True, "uses": []})
+        write("coupons.json", data)
+
+
+def set_coupon_active(code, active):
+    with lock:
+        data = read("coupons.json", {"coupons": []})
+        for c in data["coupons"]:
+            if c["code"] == code:
+                c["active"] = bool(active)
+        write("coupons.json", data)
+
+
+def delete_coupon(code):
+    with lock:
+        data = read("coupons.json", {"coupons": []})
+        data["coupons"] = [c for c in data["coupons"] if c["code"] != code]
+        write("coupons.json", data)
+
+
+def redeem(email, code):
+    code = clean_str(code, 24).upper()
+    now = time.time()
+    with lock:
+        data = read("coupons.json", {"coupons": []})
+        c = next((c for c in data["coupons"] if c["code"] == code), None)
+        if not c or not c.get("active", True):
+            raise ValueError("This code is not valid.")
+        if c["expires"] and datetime.now(timezone.utc).strftime("%Y-%m-%d") > c["expires"]:
+            raise ValueError("This code has expired.")
+        if any(u["email"] in (email, _deleted_tag(email)) for u in c["uses"]):
+            raise ValueError("You have already used this code.")
+        if c["max_uses"] and len(c["uses"]) >= c["max_uses"]:
+            raise ValueError("This code has reached its maximum number of uses.")
+        grants = read("grants.json", {})
+        cur = grants.get(email, {}).get("until")
+        if c["days"] == 0 or cur == 0:
+            until = 0
+        else:
+            until = int(max(cur or 0, now) + c["days"] * 86400)
+        grants[email] = {"until": until, "code": code}
+        c["uses"].append({"email": email, "at": int(now)})
+        write("grants.json", grants)
+        write("coupons.json", data)
+        return c["days"]
+
+
+# ---------------------------------------------------------------- custom courses
+def _has_content(html):
+    """True if editor HTML has text, an image, a table, a chart, a video or a PDF."""
+    if re.search(r"<(img|table|figure|hr)\b", html, re.I):
+        return True
+    return bool(re.sub(r"<[^>]*>|&nbsp;|\s", "", html))
+
+
+UPLOAD_DIR = os.path.join(ROOT, "uploads")
+IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
+
+
+MAX_SKILLS = 6  # per course; also in js/admin.js
+IMAGE_URL_RE = re.compile(r"/uploads/[A-Za-z0-9-]+\.(png|jpg|gif|webp)")
+MAX_IMAGE, MAX_PDF = 8 * 1024 * 1024, 25 * 1024 * 1024
+
+
+def save_upload(data):
+    """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name."""
+    ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
+    if not ext and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ext = "webp"
+    if not ext and data.startswith(b"%PDF-"):
+        ext = "pdf"
+    if not ext:
+        raise ValueError("Only PNG, JPEG, GIF or WebP images and PDF files can be uploaded.")
+    if ext != "pdf" and len(data) > MAX_IMAGE:
+        raise ValueError("Images can be at most 8 MB.")
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    name = f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
+    with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
+        f.write(data)
+    return "/uploads/" + name
+
+
+def _chapter_quizzes(ch):
+    """A chapter's quizzes. Older courses stored one optional quiz as a list of questions in "quiz"."""
+    if isinstance(ch.get("quizzes"), list):
+        return [q for q in ch["quizzes"] if isinstance(q, dict)]
+    old = ch.get("quiz") or []
+    return [{"title": "Chapter quiz", "questions": old}] if old else []
+
+
+LANG_NAMES = {"en": "English", "es": "Spanish", "fr": "French", "de": "German"}
+
+
+def _versions(c):
+    """A course's language versions {lang: {title, desc, chapters}}. Older courses had one (English) version inline."""
+    if isinstance(c.get("versions"), dict):
+        return c["versions"]
+    return {"en": {"title": c.get("title", ""), "desc": c.get("desc", ""), "chapters": c.get("chapters", [])}}
+
+
+def courses(include_drafts=False):
+    cs = read("courses.json", {"courses": []})["courses"]
+    for c in cs:  # serve every course in the current shape
+        if "versions" not in c:
+            c["versions"] = _versions(c)
+            for k in ("title", "desc", "chapters"):
+                c.pop(k, None)
+        for v in c["versions"].values():
+            for ch in v.get("chapters", []):
+                if "quizzes" not in ch:
+                    ch["quizzes"] = _chapter_quizzes(ch)
+                    ch.pop("quiz", None)
+    ratings = review_summary()
+    for c in cs:
+        c["rating"] = ratings.get(c["id"])
+    return cs if include_drafts else [c for c in cs if c.get("published")]
+
+
+def _version_error(where, s):
+    """"Spanish version: chapter 2 …", or "Chapter 2 …" when the course has one language."""
+    return ValueError(where + s if where else s[0].upper() + s[1:])
+
+
+def _clean_questions(raw, limit, where, place):
+    """The questions of a quiz or of the final exam. Empty slots are dropped, half-written ones refused."""
+    questions = []
+    for k, q in enumerate((raw or [])[:limit], 1):
+        text = clean_str(q.get("q"), 300)
+        opts = [clean_str(o, 200) for o in (q.get("options") or [])[:6] if clean_str(o)]
+        if not text and not opts:
+            continue  # an empty question slot
+        try:
+            a = int(q.get("a") or 0)
+        except (TypeError, ValueError):
+            a = -1
+        if not text or len(opts) < 2 or not 0 <= a < len(opts):
+            raise _version_error(where, f"{place}, question {k} is incomplete: it needs the question, "
+                                        "at least two answers and the correct one selected.")
+        questions.append({"q": text, "options": opts, "a": a, "why": clean_str(q.get("why"), 300)})
+    return questions
+
+
+def _clean_chapters(raw, where, publish):
+    err = lambda s: _version_error(where, s)
+    # Every chapter the admin created is kept, in order. Quizzes are optional.
+    chapters = []
+    for n, ch in enumerate((raw or [])[:60], 1):
+        lessons = []
+        for k, l in enumerate((ch.get("lessons") or [])[:60], 1):
+            html = str(l.get("html") or "")[:500000]  # rich text from the editor; cleaned again in the browser before display
+            body = clean_str(l.get("body"), 20000)  # older plain-text lessons
+            t = clean_str(l.get("title"), 120)
+            if not (t or _has_content(html) or body):
+                continue  # a completely empty lesson slot
+            lesson = {"title": t or f"Lesson {k}", "html": html}
+            if body and not html:
+                lesson = {"title": lesson["title"], "body": body}
+            lessons.append(lesson)
+        # A chapter has any number of quizzes (none is fine), each with a title and its questions.
+        quizzes = []
+        for m, qz in enumerate(_chapter_quizzes(ch)[:20], 1):
+            questions = _clean_questions(qz.get("questions"), 50, where, f"chapter {n}, quiz {m}")
+            if questions:  # a quiz without questions is dropped
+                quizzes.append({"title": clean_str(qz.get("title"), 120) or f"Quiz {len(quizzes) + 1}", "questions": questions})
+        chapters.append({"title": clean_str(ch.get("title"), 120) or f"Chapter {n}", "lessons": lessons, "quizzes": quizzes})
+    if publish:
+        if not chapters:
+            raise err("add at least one chapter before publishing.")
+        for i, ch in enumerate(chapters, 1):
+            if not ch["lessons"] and not ch["quizzes"]:
+                raise err(f"chapter {i} ({ch['title']}) is empty: add a lesson or a quiz, or remove the chapter.")
+    return chapters
+
+
+def _has_text(v):
+    """False for a version the admin added but never wrote anything in."""
+    def lesson(l):
+        return clean_str(l.get("title")) or _has_content(str(l.get("html") or "")) or clean_str(l.get("body"))
+    def asked(questions):
+        return any(clean_str(q.get("q")) or any(clean_str(o) for o in q.get("options") or []) for q in questions or [])
+    def quiz(qz):
+        return clean_str(qz.get("title")) or asked(qz.get("questions"))
+    return bool(clean_str(v.get("title")) or clean_str(v.get("desc")) or asked(v.get("exam")) or any(
+        clean_str(ch.get("title")) or any(lesson(l) for l in ch.get("lessons") or []) or any(quiz(q) for q in _chapter_quizzes(ch))
+        for ch in (v.get("chapters") or [])))
+
+
+def _clean_skills(raw):
+    """The skills of a course: up to 6, none twice ("CAN" and "can" are the same). They link it to other courses and to jobs."""
+    out = []
+    for s in raw if isinstance(raw, list) else []:
+        s = clean_str(" ".join(str(s).split()), 40)
+        if s and s.lower() not in (x.lower() for x in out):
+            out.append(s)
+    if len(out) > MAX_SKILLS:
+        raise ValueError(f"A course can have up to {MAX_SKILLS} skills. Remove {len(out) - MAX_SKILLS}.")
+    return out
+
+
+def _clean_course(b):
+    """One course = shared settings + one version per language the admin wrote. Languages without a version are
+    simply not offered to learners of that language: nothing is translated automatically."""
+    raw = b.get("versions") if isinstance(b.get("versions"), dict) else _versions(b)
+    publish = bool(b.get("published"))
+    versions = {}
+    several = sum(1 for l in LANGS if isinstance(raw.get(l), dict) and _has_text(raw[l])) > 1
+    for lang in LANGS:  # fixed order; unknown languages are ignored
+        v = raw.get(lang)
+        if not isinstance(v, dict) or not _has_text(v):
+            continue  # a version left completely empty is dropped
+        name = LANG_NAMES[lang]
+        where = f"{name} version: " if several else ""
+        title = clean_str(v.get("title"), 120)
+        if len(title) < 3:
+            raise ValueError(f"Give the {name} version of the course a title." if several else "Give the course a title.")
+        chapters = _clean_chapters(v.get("chapters"), where, publish)
+        versions[lang] = {"title": title, "desc": clean_str(v.get("desc"), 400), "chapters": chapters,
+                          "exam": _clean_questions(v.get("exam"), 100, where, "final exam")}  # empty: made from the quizzes
+    if not versions:
+        raise ValueError("Give the course a title.")
+    first = versions[next(iter(versions))]
+    slug = clean_str(b.get("id"), 44).lower()
+    if slug.startswith("c-"):
+        slug = slug[2:]
+    if not slug:
+        slug = re.sub(r"[^a-z0-9]+", "-", first["title"].lower()).strip("-")[:40]
+    if not SLUG_RE.match(slug):
+        raise ValueError("Course ID: 2–40 lowercase letters, digits or dashes.")
+    image = clean_str(b.get("image"), 120)  # the thumbnail: an uploaded picture, or none
+    if image and not IMAGE_URL_RE.fullmatch(image):
+        raise ValueError("The thumbnail must be an uploaded PNG, JPEG, GIF or WebP image.")
+    return {
+        "id": "c-" + slug, "image": image, "category": clean_str(b.get("category"), 60) or "Automotive Fundamentals",
+        "level": b.get("level") if b.get("level") in LEVELS else "Beginner", "premium": bool(b.get("premium")),
+        "hours": max(0.5, min(200.0, float(b.get("hours") or 1))), "icon": clean_str(b.get("icon"), 16) or "📘",
+        "skills": _clean_skills(b.get("skills")),
+        "published": publish, "versions": versions, "custom": True,
+    }
+
+def save_course(body, original_id=None):
+    c = _clean_course(body)
+    with lock:
+        data = read("courses.json", {"courses": []})
+        others = [x for x in data["courses"] if x["id"] != (original_id or c["id"])]
+        if any(x["id"] == c["id"] for x in others):
+            raise ValueError("Another course already uses this ID.")
+        old = next((x for x in data["courses"] if x["id"] == (original_id or c["id"])), None)
+        c["created"] = old["created"] if old else int(time.time())
+        c["updated"] = int(time.time())
+        if old:
+            data["courses"][data["courses"].index(old)] = c
+        else:
+            data["courses"].insert(0, c)
+        write("courses.json", data)
+        return c
+
+
+def delete_course(cid):
+    with lock:
+        data = read("courses.json", {"courses": []})
+        data["courses"] = [x for x in data["courses"] if x["id"] != cid]
+        write("courses.json", data)
+
+
+# ---------------------------------------------------------------- contact messages
+MAX_MESSAGES = 1000
+
+
+def messages():
+    return read("messages.json", {"messages": []})["messages"]
+
+
+def add_message(b):
+    name, email, text = clean_str(b.get("name"), 80), clean_str(b.get("email"), 120), clean_str(b.get("message"), 3000)
+    if not name or not EMAIL_RE.match(email):
+        raise ValueError("Enter your name and a valid e-mail address.")
+    if len(text) < 10:
+        raise ValueError("Write a message of at least 10 characters.")
+    if clean_str(b.get("website")):
+        return  # only robots fill in this hidden field: the message is dropped without telling them
+    with lock:
+        m = {"id": os.urandom(6).hex(), "t": int(time.time()), "name": name, "email": email, "topic": clean_str(b.get("topic"), 60) or "General question",
+             "lang": b.get("lang") if b.get("lang") in LANGS else "en", "text": text, "read": False}
+        write("messages.json", {"messages": ([m] + messages())[:MAX_MESSAGES]})
+
+
+def set_message_read(mid, value):
+    with lock:
+        ms = messages()
+        for m in ms:
+            if m["id"] == mid:
+                m["read"] = bool(value)
+        write("messages.json", {"messages": ms})
+
+
+def delete_message(mid):
+    with lock:
+        write("messages.json", {"messages": [m for m in messages() if m["id"] != mid]})
+
+
+# ---------------------------------------------------------------- analytics
+def log_event(visitor, email, etype, props):
+    if etype not in EVENTS or not re.match(r"^[A-Za-z0-9-]{8,64}$", visitor or ""):
+        return False
+    p = {}
+    for k, v in list((props or {}).items())[:6]:
+        k = clean_str(k, 20)
+        p[k] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else clean_str(v, 80)
+    line = json.dumps({"t": int(time.time()), "v": visitor, "u": email, "e": etype, "p": p}, ensure_ascii=False)
+    with lock:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(_path("events.jsonl"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    return True
+
+
+def _events(since):
+    try:
+        with open(_path("events.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("t", 0) >= since:
+                    yield e
+    except OSError:
+        return
+
+
+def stats(days):
+    days = max(1, min(365, int(days)))
+    now = time.time()
+    start, prev_start = now - days * 86400, now - 2 * days * 86400
+    day_key = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
+
+    daily_v, daily_pv = defaultdict(set), Counter()
+    visitors, prev_visitors, views, prev_views = set(), set(), 0, 0
+    signed_in = set()
+    pages, courses_c, course_v, sims, specs, countries_j = Counter(), Counter(), defaultdict(set), Counter(), Counter(), Counter()
+    counts = Counter()
+    for e in _events(prev_start):
+        if e["t"] < start:
+            prev_visitors.add(e["v"])
+            prev_views += e["e"] == "page_view"
+            continue
+        visitors.add(e["v"])
+        daily_v[day_key(e["t"])].add(e["v"])
+        if e.get("u"):
+            signed_in.add(e["u"])
+        counts[e["e"]] += 1
+        p = e.get("p") or {}
+        if e["e"] == "page_view":
+            views += 1
+            daily_pv[day_key(e["t"])] += 1
+            path = re.sub(r"^/(lesson|quiz)/([\w-]+).*", r"/course/\2", p.get("path") or "/")
+            pages[path] += 1
+        elif e["e"] == "course_open":
+            courses_c[p.get("course")] += 1
+            course_v[p.get("course")].add(e["v"])
+        elif e["e"] == "sim_open":
+            sims[p.get("sim")] += 1
+        elif e["e"] == "job_search":
+            if p.get("spec"):
+                specs[p["spec"]] += 1
+            if p.get("country"):
+                countries_j[p["country"]] += 1
+
+    series = []
+    for i in range(days - 1, -1, -1):
+        k = day_key(now - i * 86400)
+        series.append({"date": k, "visitors": len(daily_v.get(k, ())), "views": daily_pv.get(k, 0)})
+
+    users = read("users.json", {})
+    new_users = sum(1 for u in users.values() if (u.get("first_seen") or 0) >= start)
+    roles = Counter(u.get("role") for u in users.values() if u.get("role"))
+    levels = Counter(u.get("level") for u in users.values() if u.get("level"))
+    countries = Counter(u.get("country").strip().title() for u in users.values() if u.get("country"))
+    top = lambda c, n=8: [{"key": k, "count": v} for k, v in c.most_common(n) if k]
+    return {
+        "days": days,
+        "totals": {"visitors": len(visitors), "prevVisitors": len(prev_visitors), "views": views, "prevViews": prev_views,
+                   "signedIn": len(signed_in), "users": len(users), "newUsers": new_users,
+                   "aiQuestions": counts["ai_question"], "cvAnalyses": counts["cv_analyse"], "quizzes": counts["quiz"],
+                   "exams": counts["exam_pass"], "lessons": counts["lesson_done"], "challenges": counts["challenge"],
+                   "coupons": counts["coupon"], "posts": counts["post"]},
+        "series": series,
+        "pages": top(pages, 10),
+        "courses": [{"key": k, "count": v, "visitors": len(course_v[k])} for k, v in courses_c.most_common(10) if k],
+        "sims": top(sims), "jobSpecs": top(specs), "jobCountries": top(countries_j),
+        "roles": top(roles), "levels": top(levels), "countries": top(countries),
+    }
+
+
+# ---------------------------------------------------------------- learner state (progress, points, notes…), one file per member
+# The browser keeps a copy and sends it here; the server merges it with what other devices sent, so a member
+# finds the same progress on every device. Files: data/learners/<hash of e-mail>.json
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+KEY_RE = re.compile(r"^[\w@.:|-]{1,120}$")
+PLANS = ("free", "premium", "pro")
+
+
+def _hash(email, n=32):
+    return hashlib.sha256(email.encode()).hexdigest()[:n]
+
+
+def _learner_file(email):
+    return "learners/" + _hash(email) + ".json"
+
+
+def _deleted_tag(email):
+    return "deleted:" + _hash(email, 16)
+
+
+def _num(v, lo, hi):
+    return max(lo, min(hi, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _blank_state():
+    return {"points": 0, "progress": {}, "challenges": {}, "flags": {}, "notes": {}, "bookmarks": {},
+            "roadmap": None, "skills": [], "plan": "free", "updated": 0}
+
+
+def _clean_state(s):
+    """Only known fields, with checked types and sizes."""
+    s = s if isinstance(s, dict) else {}
+    out = _blank_state()
+    for k, p in list((s.get("progress") or {}).items())[:500]:
+        if not KEY_RE.match(str(k)) or not isinstance(p, dict):
+            continue
+        lessons = {str(x): True for x, v in list((p.get("lessons") or {}).items())[:3600]
+                   if v and re.match(r"^\d{1,3}-\d{1,3}$", str(x))}
+        quizzes = {str(x): _num(v, 0, 1) for x, v in list((p.get("quizzes") or {}).items())[:1200]
+                   if re.match(r"^\d{1,3}(-\d{1,3})?$", str(x)) and _num(v, 0, 1) is not None}
+        chapters = {str(x): True for x, v in list((p.get("chapters") or {}).items())[:60] if v and re.match(r"^\d{1,3}$", str(x))}
+        cert_at = p.get("certifiedAt") if isinstance(p.get("certifiedAt"), str) and DATE_RE.match(p["certifiedAt"]) else None
+        out["progress"][k] = {"lessons": lessons, "quizzes": quizzes, "exam": _num(p.get("exam"), 0, 1), "certifiedAt": cert_at,
+                              "chapters": chapters}  # chapters whose points were given
+    for k, v in list((s.get("challenges") or {}).items())[:200]:
+        if KEY_RE.match(str(k)) and _num(v, 0, 100000) is not None:
+            out["challenges"][k] = _num(v, 0, 100000)
+    for k, v in list((s.get("flags") or {}).items())[:100]:
+        if KEY_RE.match(str(k)) and (v is True or _num(v, 0, 1e6)):
+            out["flags"][k] = True if v is True else _num(v, 0, 1e6)
+    for field, size in (("notes", 1000), ("bookmarks", 1000)):
+        for k, v in list((s.get(field) or {}).items())[:size]:
+            if not KEY_RE.match(str(k)) or not isinstance(v, dict) or _num(v.get("t"), 0, 1e13) is None:
+                continue
+            out[field][k] = ({"t": int(v["t"]), "text": str(v.get("text") or "")[:5000]} if field == "notes"
+                             else {"t": int(v["t"]), "on": bool(v.get("on"))})
+    if isinstance(s.get("roadmap"), str) and KEY_RE.match(s["roadmap"]):
+        out["roadmap"] = s["roadmap"]
+    out["skills"] = [clean_str(x, 60) for x in (s.get("skills") or [])[:80] if clean_str(x, 60)]
+    out["plan"] = s.get("plan") if s.get("plan") in PLANS else "free"
+    out["points"] = int(_num(s.get("points"), 0, 1e7) or 0)
+    return out
+
+
+def _merge_state(old, new):
+    """Combine two copies: a lesson done on any device stays done, the best quiz score is kept, the newest note wins."""
+    m = json.loads(json.dumps(old))
+    for k, p in new["progress"].items():
+        o = m["progress"].setdefault(k, {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
+        o["lessons"].update(p["lessons"])
+        o.setdefault("chapters", {}).update(p["chapters"])
+        for q, v in p["quizzes"].items():
+            o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
+        if p["exam"] is not None:
+            o["exam"] = max(p["exam"], o.get("exam") or 0)
+        dates = [d for d in (o.get("certifiedAt"), p["certifiedAt"]) if d]
+        o["certifiedAt"] = min(dates) if dates else None
+    for k, v in new["challenges"].items():
+        m["challenges"][k] = max(v, m["challenges"].get(k, 0))
+    for k, v in new["flags"].items():
+        m["flags"][k] = True if v is True else max(v, m["flags"].get(k) or 0)
+    for field in ("notes", "bookmarks"):
+        for k, v in new[field].items():
+            if v["t"] >= m[field].get(k, {}).get("t", 0):
+                m[field][k] = v
+    for k in ("roadmap", "skills", "plan"):
+        m[k] = new[k]
+    return m
+
+
+def learner_state(email):
+    s = read(_learner_file(email), None)
+    return s if isinstance(s, dict) else None
+
+
+def state_for(email):
+    """The member's saved state, with the certificates issued by the server marked on their progress."""
+    s = learner_state(email) or _blank_state()
+    for c in certificates().values():
+        if c["email"] == email:
+            p = s["progress"].setdefault(_pkey(c["course"], c["lang"]), {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
+            p["cert"] = c["id"]
+            p["certifiedAt"] = p.get("certifiedAt") or c["date"]
+            if c.get("score") is not None:
+                p["exam"] = max(c["score"], p.get("exam") or 0)
+    return s
+
+
+def save_state(email, body):
+    """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other."""
+    incoming = _clean_state(body.get("state"))
+    delta = int(_num(body.get("pointsDelta"), 0, 2000) or 0)
+    with lock:
+        cur = learner_state(email)
+        if body.get("reset"):
+            merged = _blank_state()
+        elif cur is None:
+            merged = incoming            # first time this member syncs: the browser's copy is the starting point
+        else:
+            merged = _merge_state(cur, incoming)
+            merged["points"] = cur.get("points", 0) + delta
+        merged["updated"] = int(time.time())
+        write(_learner_file(email), merged)
+    return state_for(email)
+
+
+def _pkey(cid, lang):
+    return cid if lang == "en" else f"{cid}@{lang}"
+
+
+# ---------------------------------------------------------------- certificates (issued and checked by the server)
+CERT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def certificates():
+    return read("certificates.json", {})
+
+
+def _course_version(cid, lang, include_drafts=False):
+    c = next((x for x in courses(include_drafts) if x["id"] == cid), None)
+    if not c or lang not in c["versions"]:
+        raise ValueError("Course not found.")
+    return c, c["versions"][lang]
+
+
+def _display_name(email):
+    u = read("users.json", {}).get(email) or {}
+    return u.get("name") or email.split("@")[0]
+
+
+def issue_certificate(email, cid, lang, score, include_drafts=False):
+    c, v = _course_version(cid, lang, include_drafts)
+    with lock:
+        certs = certificates()
+        old = next((x for x in certs.values() if x["email"] == email and x["course"] == cid and x["lang"] == lang), None)
+        if old:
+            if score is not None and score > (old.get("score") or 0):
+                old["score"] = score
+                write("certificates.json", certs)
+            return old
+        while True:
+            r = "".join(CERT_ALPHABET[b % 32] for b in os.urandom(8))
+            cert_id = f"AX-{r[:4]}-{r[4:]}"
+            if cert_id not in certs:
+                break
+        certs[cert_id] = {"id": cert_id, "email": email, "name": _display_name(email), "course": cid, "lang": lang,
+                          "title": v["title"], "level": c["level"], "hours": c["hours"], "score": score,
+                          "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
+        write("certificates.json", certs)
+        return certs[cert_id]
+
+
+def verify_certificate(cert_id):
+    c = certificates().get(clean_str(cert_id, 20).upper())
+    if not c:
+        return None
+    return {k: c.get(k) for k in ("id", "name", "title", "level", "hours", "score", "date", "lang")}
+
+
+def grade_exam(email, cid, lang, answers, include_drafts=False):
+    """The final exam is graded here, so a certificate can only come from a real pass.
+    It has the admin's own questions, or else those of all quizzes. A course with neither gives its certificate once every
+    lesson is marked done."""
+    c, v = _course_version(cid, lang, include_drafts)
+    key = {(-1, 0, k): q["a"] for k, q in enumerate(v.get("exam") or [])} or {
+           (ci, qi, k): q["a"] for ci, ch in enumerate(v["chapters"]) for qi, qz in enumerate(ch["quizzes"])
+           for k, q in enumerate(qz["questions"])}
+    if not key:
+        done = (state_for(email)["progress"].get(_pkey(cid, lang)) or {}).get("lessons", {})
+        if not all(f"{ci}-{li}" in done for ci, ch in enumerate(v["chapters"]) for li in range(len(ch["lessons"]))):
+            raise ValueError("Complete every lesson first.")
+        return None, issue_certificate(email, cid, lang, None, include_drafts)
+    got = {}
+    for a in (answers or [])[:3000]:
+        try:
+            got[(int(a["c"]), int(a["q"]), int(a["k"]))] = int(a["a"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    if set(got) != set(key):
+        raise ValueError("Answer every question of the exam.")
+    score = round(sum(got[k] == key[k] for k in key) / len(key), 4)
+    return score, issue_certificate(email, cid, lang, score, include_drafts) if score >= 0.7 else None
+
+
+# ---------------------------------------------------------------- community forum (shared by all members)
+FORUM_CATS = ("Automotive Electronics", "ADAS & Autonomous Driving", "Embedded Systems", "Electric Vehicles",
+              "Automotive Software", "Career Advice", "Technical Problems")
+SEED_PATH = os.path.join(ROOT, "server", "forum_seed.json")
+
+
+def _forum():
+    data = read("forum.json", None)
+    if data is None:  # first start: the sample discussions
+        try:
+            with open(SEED_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {"threads": []}
+        write("forum.json", data)
+    return data
+
+
+def _new_id(prefix):
+    return prefix + os.urandom(5).hex()
+
+
+def _post_out(p, me):
+    h = _hash(me, 16) if me else None
+    return {"author": p["author"], "date": p["date"], "votes": p.get("base", 0) + len(p.get("voters", [])),
+            "voted": bool(h and h in p.get("voters", [])), "mine": bool(me and p.get("email") == me)}
+
+
+def forum_list(me):
+    out = []
+    for t in _forum()["threads"]:
+        out.append({"id": t["id"], "cat": t["cat"], "title": t["title"], "replies": len(t["replies"]),
+                    "answered": any(r.get("accepted") for r in t["replies"]), **_post_out(t, me)})
+    return out
+
+
+def _thread(data, tid):
+    t = next((x for x in data["threads"] if x["id"] == tid), None)
+    if not t:
+        raise LookupError("This discussion does not exist (any more).")
+    return t
+
+
+def forum_thread(tid, me):
+    t = _thread(_forum(), tid)
+    return {"id": t["id"], "cat": t["cat"], "title": t["title"], "body": t["body"], **_post_out(t, me),
+            "replies": [{"id": r["id"], "body": r["body"], "accepted": bool(r.get("accepted")), **_post_out(r, me)}
+                        for r in t["replies"]]}
+
+
+def _author(email):
+    if not profile(email):
+        raise ValueError("Finish creating your account before posting.")
+    return _display_name(email)
+
+
+def forum_post(email, body):
+    cat, title, text = body.get("cat"), clean_str(body.get("title"), 140), str(body.get("body") or "").strip()[:4000]
+    if cat not in FORUM_CATS:
+        raise ValueError("Choose a category.")
+    if len(title) < 5 or len(text) < 5:
+        raise ValueError("Write a title and some details (at least 5 characters each).")
+    with lock:
+        data = _forum()
+        t = {"id": _new_id("t"), "cat": cat, "title": title, "body": text, "author": _author(email), "email": email,
+             "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "base": 0, "voters": [], "replies": []}
+        data["threads"].insert(0, t)
+        write("forum.json", data)
+        return t["id"]
+
+
+def forum_reply(email, tid, body):
+    text = str(body.get("body") or "").strip()[:4000]
+    if len(text) < 2:
+        raise ValueError("Write your answer first.")
+    with lock:
+        data = _forum()
+        t = _thread(data, tid)
+        if len(t["replies"]) >= 500:
+            raise ValueError("This discussion is full.")
+        t["replies"].append({"id": _new_id("r"), "body": text, "author": _author(email), "email": email,
+                             "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "base": 0, "voters": []})
+        write("forum.json", data)
+
+
+def _target(t, rid):
+    if not rid:
+        return t
+    r = next((x for x in t["replies"] if x["id"] == rid), None)
+    if not r:
+        raise LookupError("This answer does not exist (any more).")
+    return r
+
+
+def forum_vote(email, tid, rid):
+    """Upvote, or take the vote back. One vote per member and post."""
+    with lock:
+        data = _forum()
+        p = _target(_thread(data, tid), rid)
+        h = _hash(email, 16)
+        voters = p.setdefault("voters", [])
+        voters.remove(h) if h in voters else voters.append(h)
+        write("forum.json", data)
+
+
+def forum_accept(email, tid, rid):
+    with lock:
+        data = _forum()
+        t = _thread(data, tid)
+        if t.get("email") != email:
+            raise PermissionError("Only the author of the question can accept an answer.")
+        r = _target(t, rid)
+        for x in t["replies"]:
+            x["accepted"] = x is r and not r.get("accepted")
+        write("forum.json", data)
+
+
+def forum_delete(email, is_admin, tid, rid=None):
+    with lock:
+        data = _forum()
+        t = _thread(data, tid)
+        p = _target(t, rid)
+        if not is_admin and p.get("email") != email:
+            raise PermissionError("You can only delete your own posts.")
+        if rid:
+            t["replies"].remove(p)
+        else:
+            data["threads"].remove(t)
+        write("forum.json", data)
+
+
+# ---------------------------------------------------------------- course ratings & reviews
+def _reviews():
+    return read("reviews.json", {})
+
+
+def review_summary():
+    out = {}
+    for cid, rs in _reviews().items():
+        if rs:
+            out[cid] = {"avg": round(sum(r["stars"] for r in rs) / len(rs), 1), "count": len(rs)}
+    return out
+
+
+def reviews_for(cid, me):
+    rs = sorted(_reviews().get(cid, []), key=lambda r: r["date"], reverse=True)
+    return [{"id": r["id"], "name": r["name"], "stars": r["stars"], "text": r["text"], "date": r["date"],
+             "lang": r.get("lang", "en"), "mine": bool(me and r["email"] == me)} for r in rs]
+
+
+def finished_course(email, cid):
+    """True once the member has a certificate (any language version) of the course."""
+    if any(c["email"] == email and c["course"] == cid for c in certificates().values()):
+        return True
+    progress = (learner_state(email) or {}).get("progress", {})
+    return any(p.get("certifiedAt") for k, p in progress.items() if k == cid or k.startswith(cid + "@"))
+
+
+def save_review(email, body):
+    cid = clean_str(body.get("course"), 50)
+    try:
+        stars = int(body.get("stars"))
+    except (TypeError, ValueError):
+        stars = 0
+    if not 1 <= stars <= 5:
+        raise ValueError("Choose 1 to 5 stars.")
+    if not any(c["id"] == cid for c in courses()):
+        raise ValueError("Course not found.")
+    if not finished_course(email, cid):
+        raise PermissionError("Finish the course to review it.")
+    with lock:
+        data = _reviews()
+        rs = [r for r in data.get(cid, []) if r["email"] != email]  # one review per member: a new one replaces the old
+        rs.append({"id": _new_id("v"), "email": email, "name": _author(email), "stars": stars,
+                   "text": str(body.get("text") or "").strip()[:1000], "lang": body.get("lang") if body.get("lang") in LANGS else "en",
+                   "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")})
+        data[cid] = rs
+        write("reviews.json", data)
+
+
+def delete_review(email, is_admin, cid, rid):
+    with lock:
+        data = _reviews()
+        rs = data.get(cid, [])
+        r = next((x for x in rs if x["id"] == rid), None)
+        if not r:
+            raise LookupError("Review not found.")
+        if not is_admin and r["email"] != email:
+            raise PermissionError("You can only delete your own review.")
+        rs.remove(r)
+        write("reviews.json", data)
+
+
+# ---------------------------------------------------------------- learner progress for the admin
+def _all_states():
+    folder = os.path.join(DATA_DIR, "learners")
+    try:
+        names = [n for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        s = read("learners/" + n, None)
+        if isinstance(s, dict):
+            s["_who"] = n[:-5]  # the file name is the hash of the member's e-mail
+            out.append(s)
+    return out
+
+
+def learning_stats():
+    """Per course and language version: how many learners started and finished, how many completed each lesson
+    and quiz, and where the learners who have not finished stopped (the last item they completed)."""
+    states, certs, ratings = _all_states(), list(certificates().values()), review_summary()
+    month_ago = time.time() - 30 * 86400
+    out = []
+    for c in courses(include_drafts=True):
+        for lang, v in c["versions"].items():
+            items = []
+            for ci, ch in enumerate(v["chapters"]):
+                items += [{"kind": "lesson", "key": f"{ci}-{li}", "chapter": ci + 1, "title": l["title"]} for li, l in enumerate(ch["lessons"])]
+                items += [{"kind": "quiz", "key": str(ci) if not qi else f"{ci}-{qi}", "chapter": ci + 1, "title": qz["title"]}
+                          for qi, qz in enumerate(ch["quizzes"])]
+            for it in items:
+                it.update(done=0, attempted=0, stopped=0)
+            certified = {_hash(x["email"]) for x in certs if x["course"] == c["id"] and x["lang"] == lang}
+            started = finished = active = 0
+            for s in states:
+                p = s.get("progress", {}).get(_pkey(c["id"], lang))
+                if not p or not (p.get("lessons") or p.get("quizzes")):
+                    continue
+                started += 1
+                active += s.get("updated", 0) >= month_ago
+                furthest = -1
+                for i, it in enumerate(items):
+                    if it["kind"] == "lesson":
+                        ok = bool(p["lessons"].get(it["key"]))
+                    else:
+                        score = p["quizzes"].get(it["key"])
+                        it["attempted"] += score is not None
+                        ok = score is not None and score >= 0.7
+                        if score is not None:
+                            furthest = max(furthest, i)
+                    if ok:
+                        it["done"] += 1
+                        furthest = max(furthest, i)
+                if p.get("certifiedAt") or s["_who"] in certified:
+                    finished += 1
+                elif furthest >= 0:
+                    items[furthest]["stopped"] += 1
+            scores = [x["score"] for x in certs if x["course"] == c["id"] and x["lang"] == lang and x.get("score") is not None]
+            out.append({"id": c["id"], "lang": lang, "title": v["title"], "icon": c["icon"], "published": c.get("published"),
+                        "started": started, "finished": finished, "active": active, "items": items,
+                        "certificates": sum(1 for x in certs if x["course"] == c["id"] and x["lang"] == lang),
+                        "examAvg": round(sum(scores) / len(scores), 3) if scores else None, "rating": ratings.get(c["id"])})
+    return {"courses": out, "learners": len(states)}
+
+
+# ---------------------------------------------------------------- the member's own data: export and deletion
+def export_account(email):
+    users = read("users.json", {})
+    forum = _forum()
+    mine = lambda p: p.get("email") == email
+    strip = lambda p: {k: v for k, v in p.items() if k not in ("email", "voters", "base")}
+    return {
+        "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "email": email,
+        "account": {k: v for k, v in (users.get(email) or {}).items()},
+        "fullAccessGrant": read("grants.json", {}).get(email),
+        "learning": learner_state(email),
+        "certificates": [c for c in certificates().values() if c["email"] == email],
+        "forumThreads": [strip({**t, "replies": [r for r in t["replies"] if mine(r)]}) for t in forum["threads"] if mine(t)],
+        "forumReplies": [{"thread": t["title"], **strip(r)} for t in forum["threads"] for r in t["replies"] if mine(r)],
+        "reviews": [{"course": cid, **{k: v for k, v in r.items() if k != "email"}} for cid, rs in _reviews().items() for r in rs if r["email"] == email],
+    }
+
+
+def delete_account(email):
+    """Removes the member's account and personal data. Forum posts stay (others replied to them) but lose the name.
+    The admin's full-access list is not changed: it is the admin's own list."""
+    tag, h = _deleted_tag(email), _hash(email, 16)
+    with lock:
+        users = read("users.json", {})
+        users.pop(email, None)
+        write("users.json", users)
+        try:
+            os.remove(_path(_learner_file(email)))
+        except OSError:
+            pass
+        grants = read("grants.json", {})
+        if grants.pop(email, None) is not None:
+            write("grants.json", grants)
+        write("certificates.json", {k: c for k, c in certificates().items() if c["email"] != email})
+        reviews = _reviews()
+        write("reviews.json", {cid: [r for r in rs if r["email"] != email] for cid, rs in reviews.items()})
+        forum = _forum()
+        for t in forum["threads"]:
+            for p in [t] + t["replies"]:
+                if p.get("email") == email:
+                    p.update(email=None, author="Deleted member")
+                if h in p.get("voters", []):
+                    p["voters"].remove(h)
+        write("forum.json", forum)
+        data = read("coupons.json", {"coupons": []})
+        for c in data["coupons"]:
+            for u in c["uses"]:
+                if u["email"] == email:
+                    u["email"] = tag  # keeps "one use per member" without keeping the address
+        write("coupons.json", data)
+        path = _path("events.jsonl")
+        if os.path.exists(path):
+            tmp = path + ".tmp"
+            with open(path, encoding="utf-8") as f, open(tmp, "w", encoding="utf-8") as g:
+                for line in f:
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if e.get("u") == email:
+                        e["u"] = None
+                    g.write(json.dumps(e, ensure_ascii=False) + "\n")
+            os.replace(tmp, path)

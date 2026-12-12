@@ -1,0 +1,680 @@
+"""AUTOLAXY server: static files + sign-in with Google / LinkedIn + full-access e-mail list.
+
+Standard library only. Run from the project folder:
+    python server/server.py
+Settings live in server/config.json (created from config.example.json on first run).
+"""
+import base64
+import http.cookies
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import datastore as ds  # noqa: E402
+import pages  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SERVER_DIR = os.path.join(ROOT, "server")
+CONFIG_PATH = os.path.join(SERVER_DIR, "config.json")
+TRACK_LIMIT = 120  # events per visitor-IP per minute
+
+# The only static files that are served. Everything else in the project folder (server, data, the Next.js
+# files, node_modules...) stays private, also when a new file or folder is added.
+PUBLIC_DIRS = ("/css/", "/js/", "/assets/", "/uploads/")
+PUBLIC_PAGE_RE = re.compile(r"/([a-z0-9-]+\.html)?")  # home, admin.html and the information pages
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+SESSION_TTL = 30 * 24 * 3600  # members stay logged in for 30 days
+STATE_TTL = 600
+
+PROVIDERS = {
+    "google": {
+        "auth": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "scope": "openid email profile",
+        "extra": {"prompt": "select_account"},
+    },
+    "linkedin": {
+        "auth": "https://www.linkedin.com/oauth/v2/authorization",
+        "token": "https://www.linkedin.com/oauth/v2/accessToken",
+        "userinfo": "https://api.linkedin.com/v2/userinfo",
+        "scope": "openid profile email",
+        "extra": {},
+    },
+}
+
+lock = threading.Lock()
+sessions = {}   # sha256(sid) -> {"user": {...}, "exp": ts}; also saved in data/sessions.json
+states = {}     # state -> {"provider": str, "exp": ts}
+hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memory only, never written to disk)
+
+# Rate limits: (requests, seconds). Stops guessing coupon codes, sign-in floods and spam.
+LIMITS = {
+    "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "dev": (20, 600), "state": (240, 60),
+    "post": (12, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
+    "account": (10, 600), "contact": (5, 3600),
+}
+
+
+# ---------------------------------------------------------------- config & data
+def load_config():
+    if not os.path.exists(CONFIG_PATH):
+        shutil.copy(os.path.join(SERVER_DIR, "config.example.json"), CONFIG_PATH)
+        print("Created server/config.json from config.example.json")
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg["admins"] = [e.strip().lower() for e in cfg.get("admins", []) if e.strip()]
+    return cfg
+
+
+def provider_ready(cfg, name):
+    p = cfg.get(name) or {}
+    return bool(p.get("client_id")) and bool(p.get("client_secret"))
+
+
+def http_json(url, data=None, headers=None):
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, headers=headers or {})
+    if body is not None:
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    req.add_header("Accept", "application/json")
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode())
+
+
+def jwt_payload(token):
+    """Reads an ID token's claims. Safe here because the token comes straight from the
+    provider's token endpoint over TLS, authenticated with our client secret (OIDC Core 3.1.3.7)."""
+    part = token.split(".")[1]
+    part += "=" * (-len(part) % 4)
+    return json.loads(base64.urlsafe_b64decode(part))
+
+
+# ---------------------------------------------------------------- request handler
+class Handler(SimpleHTTPRequestHandler):
+    server_version = "Autolaxy/1.0"
+    # Windows takes file types from the registry, where another program may have changed the one for PDFs.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".pdf": "application/pdf"}
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=ROOT, **kw)
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+    # ---- helpers
+    def cfg(self):
+        # Re-read config.json when it changes, so new admins work without a restart.
+        try:
+            m = os.path.getmtime(CONFIG_PATH)
+            if m != getattr(self.server, "cfg_mtime", None):
+                self.server.cfg, self.server.cfg_mtime = load_config(), m
+        except (OSError, ValueError) as e:
+            self.log_message("config.json not reloaded: %s", e)
+        return self.server.cfg
+
+    def blocked(self, path):
+        p = urllib.parse.unquote(path).replace("\\", "/").lower()
+        if "/." in p:
+            return True
+        if PUBLIC_PAGE_RE.fullmatch(p):
+            return False
+        return not p.startswith(PUBLIC_DIRS) or p.endswith("/")  # no folder listings
+
+    def base_url(self):
+        return self.cfg().get("base_url", "http://localhost:8000").rstrip("/")
+
+    def https(self):
+        return self.base_url().startswith("https://")
+
+    def client_ip(self):
+        # Behind a reverse proxy (HTTPS hosting) every request comes from the proxy; it passes the visitor's address on.
+        fwd = self.headers.get("X-Forwarded-For")
+        if self.cfg().get("behind_proxy") and fwd:
+            return fwd.split(",")[-1].strip()
+        return self.client_address[0]
+
+    def limited(self, bucket, who=None):
+        """True (and a 429 answer sent) when this visitor or account made too many requests of this kind."""
+        n, window = LIMITS[bucket]
+        now = time.time()
+        key = (bucket, who or self.client_ip())
+        with lock:
+            if len(hits) > 20000:
+                for k in [k for k, w in hits.items() if now - w[0] > 3600]:
+                    del hits[k]
+            w = hits.get(key)
+            if not w or now - w[0] > window:
+                w = hits[key] = [now, 0]
+            w[1] += 1
+            over = w[1] > n
+        if over:
+            self.send_json({"error": "Too many attempts. Please wait a few minutes and try again."}, 429,
+                           [("Retry-After", str(int(window - (now - w[0])) + 1))])
+        return over
+
+    def cookie(self, name, value, max_age, path="/"):
+        # Secure: only sent over HTTPS, set automatically when base_url starts with https://
+        return ("Set-Cookie", f"{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+                              + ("; Secure" if self.https() else ""))
+
+    def cookies(self):
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            pass
+        return c
+
+    def session(self):
+        sid = self.cookies().get("ax_sid")
+        if not sid:
+            return None, None
+        key = ds._sid_hash(sid.value)
+        with lock:
+            s = sessions.get(key)
+            if s and s["exp"] > time.time():
+                return sid.value, s
+            if sessions.pop(key, None):
+                ds.save_sessions(sessions)
+        return None, None
+
+    def send_json(self, obj, status=200, extra_headers=None):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_page(self, path):
+        """The home page and the information pages (/about.html…), written by pages.py. False when path is neither."""
+        m = re.fullmatch(r"/([a-z0-9-]{2,40})\.html", path)
+        if path in ("/", "/index.html"):
+            text = pages.render_home()
+        elif m and m.group(1) not in pages.RESERVED:
+            text = pages.render(m.group(1), drafts=self.me_email() in self.cfg()["admins"])
+        else:
+            return False
+        if text is None:
+            self.send_error(404)
+            return True
+        body = text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return True
+
+    def redirect(self, url, extra_headers=None):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+
+    def read_json(self, limit=10000):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            return None
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return None
+
+    def is_api_call(self):
+        # Browsers only send this custom header from our own scripts (blocks cross-site form posts).
+        return self.headers.get("X-Requested-With") == "autolaxy"
+
+    def me(self, s):
+        if not s:
+            return {"user": None}
+        u = s["user"]
+        ds.touch_user(u)
+        admins = self.cfg()["admins"]
+        prof = ds.profile(u["email"])
+        return {"user": u, "admin": u["email"] in admins, "registered": prof is not None, "profile": prof,
+                **ds.access_info(u["email"], admins)}
+
+    def start_session(self, user):
+        ds.touch_user(user, force=True)
+        sid = secrets.token_urlsafe(32)
+        with lock:
+            now = time.time()
+            for k in [k for k, v in sessions.items() if v["exp"] <= now]:
+                del sessions[k]
+            sessions[ds._sid_hash(sid)] = {"user": user, "exp": now + SESSION_TTL}
+            ds.save_sessions(sessions)
+        return self.cookie("ax_sid", sid, SESSION_TTL)
+
+    def drop_sessions(self, email):
+        with lock:
+            for k in [k for k, v in sessions.items() if v["user"]["email"] == email]:
+                del sessions[k]
+            ds.save_sessions(sessions)
+
+    def me_email(self):
+        _, s = self.session()
+        return s["user"]["email"] if s else None
+
+    def member(self):
+        """(email, is_admin) of the signed-in member, or sends 401 and returns (None, False)."""
+        _, s = self.session()
+        if not s:
+            self.send_json({"error": "Please sign in first."}, 401)
+            return None, False
+        email = s["user"]["email"]
+        return email, email in self.cfg()["admins"]
+
+    def guarded(self, fn, *a):
+        """Runs a data-layer call and turns its errors into JSON answers."""
+        try:
+            return fn(*a)
+        except PermissionError as e:
+            self.send_json({"error": str(e)}, 403)
+        except LookupError as e:
+            self.send_json({"error": str(e)}, 404)
+        except (ValueError, TypeError) as e:
+            self.send_json({"error": str(e)}, 400)
+        return Ellipsis  # marks "answer already sent"
+
+    # ---- routing
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/me":
+            return self.send_json(self.me(self.session()[1]))
+        if path == "/api/config":
+            c = self.cfg()
+            return self.send_json({"google": provider_ready(c, "google"), "linkedin": provider_ready(c, "linkedin"),
+                                   "devLogin": bool(c.get("dev_login"))})
+        if path == "/api/courses":
+            return self.send_json({"courses": ds.courses()})
+        if path == "/api/forum":
+            return self.send_json({"threads": ds.forum_list(self.me_email())})
+        m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
+        if m:
+            t = self.guarded(ds.forum_thread, m.group(1), self.me_email())
+            return None if t is Ellipsis else self.send_json(t)
+        if path == "/api/reviews":
+            return self.send_json({"reviews": ds.reviews_for(self.query().get("course", ""), self.me_email())})
+        m = re.fullmatch(r"/api/verify/([\w-]{1,20})", path)
+        if m:
+            if self.limited("verify"):
+                return
+            c = ds.verify_certificate(m.group(1))
+            return self.send_json({"certificate": c}, 200 if c else 404)
+        if path in ("/api/state", "/api/account/export"):
+            email, _ = self.member()
+            if not email:
+                return
+            if path == "/api/state":
+                return self.send_json({"state": ds.state_for(email)})
+            if self.limited("account", email):
+                return
+            return self.send_json(ds.export_account(email), extra_headers=[
+                ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
+        if path.startswith("/api/admin/"):
+            return self.admin_get(path)
+        m = re.fullmatch(r"/auth/(google|linkedin)", path)
+        if m:
+            if self.limited("auth"):
+                return
+            return self.auth_start(m.group(1))
+        m = re.fullmatch(r"/auth/(google|linkedin)/callback", path)
+        if m:
+            return self.auth_callback(m.group(1))
+        if self.blocked(path):
+            return self.send_error(404)
+        return None if self.send_page(path) else super().do_GET()
+
+    def do_HEAD(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if self.blocked(path) or path.startswith(("/api", "/auth")):
+            return self.send_error(404)
+        return None if self.send_page(path) else super().do_HEAD()
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not self.is_api_call():
+            return self.send_json({"error": "Forbidden"}, 403)
+        if path == "/auth/logout":
+            sid, _ = self.session()
+            if sid:
+                with lock:
+                    sessions.pop(ds._sid_hash(sid), None)
+                    ds.save_sessions(sessions)
+            return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
+        if path == "/auth/dev":
+            if self.limited("dev"):
+                return
+            return self.dev_login()
+        if path == "/api/track":
+            return self.track()
+        if path == "/api/contact":
+            if self.limited("contact"):
+                return
+            body = self.read_json(20000)
+            if not isinstance(body, dict):
+                return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+            return None if self.guarded(ds.add_message, body) is Ellipsis else self.send_json({"ok": True})
+        if path.startswith("/api/admin/"):
+            return self.admin_post(path)
+        if path.startswith(("/api/state", "/api/certificate", "/api/forum", "/api/reviews", "/api/account")):
+            return self.member_post(path)
+        if path in ("/api/profile", "/api/redeem"):
+            _, s = self.session()
+            if not s:
+                return self.send_json({"error": "Please sign in first."}, 401)
+            body = self.read_json() or {}
+            if path == "/api/profile":
+                ds.set_profile(s["user"]["email"], body)
+                return self.send_json({"ok": True})
+            if self.limited("redeem") or self.limited("redeem", s["user"]["email"]):
+                return
+            try:
+                days = ds.redeem(s["user"]["email"], body.get("code"))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+            return self.send_json({"days": days, **self.me(s)})
+        return self.send_json({"error": "Not found"}, 404)
+
+    def member_post(self, path):
+        """Signed-in members: progress sync, exams, forum, reviews, their own data."""
+        email, admin = self.member()
+        if not email:
+            return
+        body = self.read_json(800000 if path == "/api/state" else 20000)
+        if body is None:
+            return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        g = self.guarded
+        if path == "/api/state":
+            if self.limited("state", email):
+                return
+            # A page left open from another account must not save its progress into this one.
+            owner = body.get("account")
+            if owner and str(owner).lower() != email.lower():
+                return self.send_json({"error": "Signed in with another account."}, 409)
+            return self.send_json({"state": ds.save_state(email, body)})
+        if path == "/api/certificate":
+            if self.limited("exam", email):
+                return
+            r = g(ds.grade_exam, email, str(body.get("course", "")), str(body.get("lang", "en")), body.get("answers"), admin)
+            if r is Ellipsis:
+                return
+            score, cert = r
+            return self.send_json({"score": score, "pass": cert is not None,
+                                   "certificate": cert and {"id": cert["id"], "date": cert["date"], "score": cert.get("score")}})
+        if path == "/api/forum":
+            if self.limited("post", email):
+                return
+            tid = g(ds.forum_post, email, body)
+            return None if tid is Ellipsis else self.send_json({"id": tid})
+        m = re.fullmatch(r"/api/forum/(\w{1,20})/(reply|vote|accept)", path)
+        if m:
+            tid, action = m.groups()
+            if self.limited("vote" if action == "vote" else "post", email):
+                return
+            fn = {"reply": lambda: ds.forum_reply(email, tid, body), "vote": lambda: ds.forum_vote(email, tid, body.get("reply")),
+                  "accept": lambda: ds.forum_accept(email, tid, body.get("reply"))}[action]
+            if g(fn) is Ellipsis:
+                return
+            return self.send_json(ds.forum_thread(tid, email))
+        if path == "/api/reviews":
+            if self.limited("review", email):
+                return
+            if g(ds.save_review, email, body) is Ellipsis:
+                return
+            return self.send_json({"reviews": ds.reviews_for(str(body.get("course", "")), email)})
+        if path == "/api/account/delete":
+            if self.limited("account", email):
+                return
+            if str(body.get("confirm", "")).strip().lower() != email:
+                return self.send_json({"error": "Type your e-mail address to confirm."}, 400)
+            ds.delete_account(email)
+            self.drop_sessions(email)
+            return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
+        return self.send_json({"error": "Not found"}, 404)
+
+    def do_DELETE(self):
+        if not self.is_api_call():
+            return self.send_json({"error": "Forbidden"}, 403)
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/admin/"):
+            return self.admin_delete(path)
+        m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
+        if m or path == "/api/reviews":
+            email, admin = self.member()
+            if not email:
+                return
+            q = self.query()
+            if m:
+                if self.guarded(ds.forum_delete, email, admin, m.group(1), q.get("reply") or None) is Ellipsis:
+                    return
+                return self.send_json({"ok": True})
+            if self.guarded(ds.delete_review, email, admin, q.get("course", ""), q.get("id", "")) is Ellipsis:
+                return
+            return self.send_json({"reviews": ds.reviews_for(q.get("course", ""), email)})
+        return self.send_json({"error": "Not found"}, 404)
+
+    def query(self):
+        return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+
+    def track(self):
+        if self.limited("track"):
+            return
+        body = self.read_json(4000) or {}
+        _, s = self.session()
+        ok = ds.log_event(body.get("v"), s["user"]["email"] if s else None, body.get("e"), body.get("p"))
+        return self.send_json({"ok": ok}, 200 if ok else 400)
+
+    def end_headers(self):
+        # Always revalidate static files so updates show up on reload.
+        if not self.path.startswith(("/api", "/auth")):
+            self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # The site cannot be shown inside another site (clickjacking); lesson PDFs can be shown inside our own pages.
+        pdf = re.fullmatch(r"/uploads/[\w.-]+\.pdf", self.path.split("?")[0])
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if pdf else "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        if self.https():
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        super().end_headers()
+
+    # ---- OAuth / OpenID Connect
+    def auth_start(self, name):
+        c = self.cfg()
+        if not provider_ready(c, name):
+            return self.redirect(f"/#/profile?error={name}-not-configured")
+        p = PROVIDERS[name]
+        state = secrets.token_urlsafe(24)
+        with lock:
+            states[state] = {"provider": name, "exp": time.time() + STATE_TTL}
+        q = {"response_type": "code", "client_id": c[name]["client_id"], "scope": p["scope"], "state": state,
+             "redirect_uri": f"{self.base_url()}/auth/{name}/callback", **p["extra"]}
+        self.redirect(p["auth"] + "?" + urllib.parse.urlencode(q), [self.cookie("ax_state", state, STATE_TTL, "/auth")])
+
+    def auth_callback(self, name):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        state, code = q.get("state", ""), q.get("code", "")
+        cookie = self.cookies().get("ax_state")
+        with lock:
+            st = states.pop(state, None)
+        if q.get("error"):
+            return self.redirect(f"/#/profile?error=cancelled")
+        if not st or st["provider"] != name or st["exp"] < time.time() or not cookie or cookie.value != state or not code:
+            return self.redirect("/#/profile?error=state")
+        c = self.cfg()[name]
+        try:
+            tok = http_json(PROVIDERS[name]["token"], {
+                "grant_type": "authorization_code", "code": code, "client_id": c["client_id"],
+                "client_secret": c["client_secret"], "redirect_uri": f"{self.base_url()}/auth/{name}/callback"})
+            if name == "google":
+                info = jwt_payload(tok["id_token"])
+                if info.get("aud") != c["client_id"] or info.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
+                    raise ValueError("ID token not issued for this app")
+            else:
+                info = http_json(PROVIDERS[name]["userinfo"], headers={"Authorization": "Bearer " + tok["access_token"]})
+        except (urllib.error.URLError, KeyError, ValueError) as e:
+            self.log_message("%s sign-in failed: %s", name, e)
+            return self.redirect("/#/profile?error=provider")
+        email = (info.get("email") or "").lower()
+        if not email or info.get("email_verified") in (False, "false"):
+            return self.redirect("/#/profile?error=email")
+        user = {"email": email, "name": info.get("name") or email.split("@")[0],
+                "picture": info.get("picture") or "", "provider": name}
+        self.redirect("/#/profile", [self.start_session(user), self.cookie("ax_state", "", 0, "/auth")])
+
+    def dev_login(self):
+        """Test-only sign-in. Works only when dev_login is true in config.json and the request comes from this computer."""
+        # Behind a reverse proxy every request looks local, so a forwarded request is never accepted here.
+        if (not self.cfg().get("dev_login") or self.client_address[0] not in ("127.0.0.1", "::1")
+                or self.headers.get("X-Forwarded-For") or self.cfg().get("behind_proxy")):
+            return self.send_json({"error": "Dev login is disabled"}, 403)
+        body = self.read_json() or {}
+        email = (body.get("email") or "").strip().lower()
+        if not EMAIL_RE.match(email):
+            return self.send_json({"error": "Invalid e-mail"}, 400)
+        user = {"email": email, "name": body.get("name") or email.split("@")[0], "picture": "", "provider": "dev"}
+        return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
+
+    # ---- admin API
+    def require_admin(self):
+        _, s = self.session()
+        if not s or s["user"]["email"] not in self.cfg()["admins"]:
+            self.send_json({"error": "Admins only"}, 403)
+            return False
+        return True
+
+    def access_payload(self):
+        admins = self.cfg()["admins"]
+        return {"emails": ds.access_list(), "admins": admins, "users": ds.users_for_admin(admins)}
+
+    def admin_get(self, path):
+        if not self.require_admin():
+            return
+        q = self.query()
+        if path in ("/api/admin/access", "/api/admin/users"):
+            return self.send_json(self.access_payload())
+        if path == "/api/admin/stats":
+            return self.send_json(ds.stats(q.get("days", 30)))
+        if path == "/api/admin/courses":
+            return self.send_json({"courses": ds.courses(include_drafts=True)})
+        if path == "/api/admin/coupons":
+            return self.send_json({"coupons": ds.coupons()})
+        if path == "/api/admin/messages":
+            return self.send_json({"messages": ds.messages()})
+        if path == "/api/admin/pages":
+            return self.send_json({"pages": pages.all_pages()})
+        if path == "/api/admin/learning":
+            return self.send_json(ds.learning_stats())
+        return self.send_json({"error": "Not found"}, 404)
+
+    def admin_post(self, path):
+        if not self.require_admin():
+            return
+        if path == "/api/admin/upload":
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= ds.MAX_PDF:
+                self.close_connection = True  # the body is not read
+                return self.send_json({"error": "Images can be at most 8 MB, PDF files at most 25 MB."}, 400)
+            try:
+                return self.send_json({"url": ds.save_upload(self.rfile.read(n))})
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
+        body = self.read_json(6000000 if path in ("/api/admin/courses", "/api/admin/pages") else 10000)
+        if body is None:
+            return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        try:
+            if path == "/api/admin/access":
+                email = (body.get("email") or "").strip().lower()
+                if not EMAIL_RE.match(email):
+                    raise ValueError("Enter a valid e-mail address.")
+                ds.set_access(email, True)
+                return self.send_json(self.access_payload())
+            if path == "/api/admin/courses":
+                c = ds.save_course(body, body.get("originalId") or None)
+                return self.send_json({"course": c, "courses": ds.courses(include_drafts=True)})
+            if path == "/api/admin/pages":
+                return self.send_json({"page": pages.restore(body["restore"]) if body.get("restore") else pages.save(body)})
+            if path == "/api/admin/messages":
+                ds.set_message_read(body.get("id"), body.get("read"))
+                return self.send_json({"messages": ds.messages()})
+            if path == "/api/admin/coupons":
+                if "toggle" in body:
+                    ds.set_coupon_active(body.get("code"), body.get("toggle"))
+                else:
+                    ds.save_coupon(body)
+                return self.send_json({"coupons": ds.coupons()})
+        except (ValueError, TypeError, AttributeError) as e:
+            return self.send_json({"error": str(e)}, 400)
+        return self.send_json({"error": "Not found"}, 404)
+
+    def admin_delete(self, path):
+        if not self.require_admin():
+            return
+        q = self.query()
+        if path == "/api/admin/access":
+            email = q.get("email", "").strip().lower()
+            if not EMAIL_RE.match(email):
+                return self.send_json({"error": "Enter a valid e-mail address."}, 400)
+            ds.set_access(email, False)
+            return self.send_json(self.access_payload())
+        if path == "/api/admin/courses":
+            ds.delete_course(q.get("id", ""))
+            return self.send_json({"courses": ds.courses(include_drafts=True)})
+        if path == "/api/admin/pages":
+            if self.guarded(pages.delete, q.get("id", "")) is Ellipsis:
+                return
+            return self.send_json({"pages": pages.all_pages()})
+        if path == "/api/admin/messages":
+            ds.delete_message(q.get("id", ""))
+            return self.send_json({"messages": ds.messages()})
+        if path == "/api/admin/coupons":
+            ds.delete_coupon(q.get("code", ""))
+            return self.send_json({"coupons": ds.coupons()})
+        return self.send_json({"error": "Not found"}, 404)
+
+
+def main():
+    cfg = load_config()
+    host = cfg.get("host", "127.0.0.1")
+    port = int(os.environ.get("AUTOLAXY_PORT") or cfg.get("port", 8000))  # AUTOLAXY_PORT: run a second copy, e.g. for testing
+    # On Windows, address reuse would let two servers share one port silently; refuse instead.
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
+    try:
+        srv = ThreadingHTTPServer((host, port), Handler)
+    except OSError:
+        sys.exit(f"Port {port} is already in use. Is AUTOLAXY already running in another window?")
+    srv.cfg, srv.cfg_mtime = cfg, os.path.getmtime(CONFIG_PATH)
+    sessions.update(ds.load_sessions())  # members stay logged in across restarts
+    print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
+    print("  Google sign-in:   " + ("ready" if provider_ready(cfg, "google") else "not configured"))
+    print("  LinkedIn sign-in: " + ("ready" if provider_ready(cfg, "linkedin") else "not configured"))
+    print("  Admins:           " + (", ".join(cfg["admins"]) or "none — add your e-mail to server/config.json"))
+    print("  HTTPS:            " + ("yes (secure cookies)" if cfg.get("base_url", "").startswith("https://") else
+                                    "no — fine on this computer; use an https:// base_url when the site goes online"))
+    if cfg.get("dev_login"):
+        print("  WARNING: dev_login is ON (test sign-in without Google/LinkedIn). Turn it off for real use.")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

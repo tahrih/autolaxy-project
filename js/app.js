@@ -1,0 +1,1545 @@
+/* AUTOLAXY single-page app: hash router + page renderers. */
+(function(){
+  const app = document.getElementById("app");
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const st = () => Store.get();
+  const course = id => AX.courses.find(c => c.id === id);
+  const fmtDate = d => new Date(d + "T00:00:00").toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" });
+  const today = () => new Date().toISOString().slice(0,10);
+  let cleanup = null;
+
+  window.toast = msg => {
+    const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
+  };
+
+  /* ---------- router ---------- */
+  const routes = [
+    [/^\/?$/, home], [/^\/academy$/, academy], [/^\/course\/([\w-]+)$/, coursePage],
+    [/^\/lesson\/([\w-]+)\/(\d+)\/(\d+)$/, lessonPage], [/^\/quiz\/([\w-]+)\/(\d+)(?:\/(\d+))?$/, quizPage],
+    [/^\/exam\/([\w-]+)$/, examPage], [/^\/certificate\/([\w-]+)$/, certificatePage],
+    [/^\/news$/, newsPage], [/^\/article\/([\w-]+)$/, articlePage],
+    [/^\/simulators$/, simulatorsPage], [/^\/sim\/(can|ev|diag|gateway|arch|fusa|adas|autosar)$/, simPage],
+    [/^\/community$/, communityPage], [/^\/thread\/([\w-]+)$/, threadPage],
+    [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
+    [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage],
+    [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
+    [/^\/admin(\/.*)?$/, () => { location.replace("/admin.html"); }]
+  ];
+
+  /* ---------- server API ---------- */
+  let serverCfg = { google:false, linkedin:false, devLogin:false, offline:false };
+  async function api(method, url, body){
+    const r = await fetch(url, { method, credentials:"same-origin",
+      headers:{ "X-Requested-With":"autolaxy", ...(body ? { "Content-Type":"application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ("Server error " + r.status));
+    return j;
+  }
+  async function refreshAccount(){
+    try {
+      const [me, cfg] = await Promise.all([api("GET", "/api/me"), api("GET", "/api/config")]);
+      serverCfg = cfg; await Store.useAccount(me);   // also brings in the progress saved on the server
+      // the language saved with the account follows the member to any browser
+      if (!urlLang && me.profile && me.profile.lang && me.profile.lang !== I18N.lang) I18N.set(me.profile.lang, true);
+    } catch(e){
+      // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
+      serverCfg = { google:false, linkedin:false, devLogin:false, offline:true }; Store.useAccount(null);
+    }
+    await loadCourses();
+  }
+
+  /* Courses created in the admin area: published ones for everyone, drafts too for admins.
+     A course has one version per language the admin wrote (versions.en, versions.es, …). Learners only see
+     the courses that exist in their language; nothing is machine-translated. */
+  async function loadCourses(){
+    let list = [];
+    try {
+      list = (await api("GET", Store.isAdmin() ? "/api/admin/courses" : "/api/courses")).courses;
+    } catch(e){ /* offline: no courses */ }
+    AX.allCourses = list;
+    localizeCourses();
+    list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
+  }
+  const versionsOf = c => c.versions || { en:{ title:c.title, desc:c.desc, chapters:c.chapters } };
+  function localizeCourses(){
+    AX.courses = (AX.allCourses || []).map(c => {
+      const vs = versionsOf(c), v = vs[I18N.lang];
+      if (!v) return null;
+      const { versions, ...shared } = c;
+      return { ...shared, title:v.title, desc:v.desc || "", chapters:v.chapters, exam:v.exam || [], lang:I18N.lang, langs:Object.keys(vs) };
+    }).filter(Boolean);
+  }
+  /* The course in another language than the learner's: "not available" page. */
+  function otherLanguageCourse(id){
+    const raw = (AX.allCourses || []).find(c => c.id === id); if (!raw || course(id)) return false;
+    const vs = versionsOf(raw), langs = Object.keys(vs), v = vs[langs[0]];
+    setTitle(v.title);
+    render(head(`${esc(raw.icon)} <span translate="no">${esc(v.title)}</span>`, "", `<a href="#/academy">Academy</a>`) + `
+      <div class="card" style="max-width:40rem"><h3>This course is not available in your language</h3>
+        <p>It exists in: <b translate="no">${langs.map(l => esc(I18N.name(l))).join(", ")}</b>.</p>
+        <div class="row">${langs.map(l => `<button type="button" class="ghost" data-lang="${l}"><span>Switch to</span> <span translate="no">${esc(I18N.name(l))}</span></button>`).join("")}
+          <a class="btn ghost" href="#/academy">Back to the Academy</a></div></div>`);
+    app.querySelectorAll("[data-lang]").forEach(b => b.onclick = () => I18N.set(b.dataset.lang));
+    return true;
+  }
+  /* Language changed: courses, dates and every page are re-rendered in the new language. */
+  window.addEventListener("ax-lang", () => {
+    localizeCourses(); route();
+    if (st().user) api("POST", "/api/profile", { lang:I18N.lang }).catch(() => {});
+  });
+  // ?lang=xx in the address (the admin's Preview uses it) switches the language
+  const urlLang = new URLSearchParams(location.hash.split("?")[1] || "").get("lang");
+  if (urlLang) I18N.set(urlLang, true);
+
+  /* Anonymous usage statistics for the admin dashboard: a random visitor ID, no IP stored. */
+  const visitorId = (() => {
+    let v = localStorage.getItem("ax_vid");
+    if (!v){ v = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)); localStorage.setItem("ax_vid", v); }
+    return v;
+  })();
+  function track(e, p){
+    if (serverCfg.offline) return;
+    fetch("/api/track", { method:"POST", keepalive:true, credentials:"same-origin",
+      headers:{ "X-Requested-With":"autolaxy", "Content-Type":"application/json" },
+      body: JSON.stringify({ v:visitorId, e, p:p || {} }) }).catch(() => {});
+  }
+
+  /* Older plain-text lessons use a small markdown subset (see js/richtext.js). */
+  const md = s => AXRich.fromMarkdown(s);
+
+  /* Pages that wait for the server check this number: if the visitor moved on meanwhile, they draw nothing. */
+  let seq = 0;
+  const still = n => n === seq;
+  // progress synced from another device: refresh the points in the top bar
+  window.addEventListener("ax-state", () => updateChip());
+
+  function route(){
+    if (cleanup){ try { cleanup(); } catch(e){} cleanup = null; }
+    pagesSeen++; seq++;
+    const path = (location.hash.replace(/^#/, "") || "/").split("?")[0];
+    track("page_view", { path });
+    const hit = routes.find(([re]) => re.test(path));
+    const args = hit ? path.match(hit[0]).slice(1) : [];
+    app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path));   // course content uses more of the screen
+    (hit ? hit[1] : notFound)(...args);
+    document.querySelectorAll(".mainnav a").forEach(a => {
+      const seg = a.getAttribute("href").slice(2);
+      a.classList.toggle("active", path.startsWith("/" + seg) || (seg === "academy" && /^\/(course|lesson|quiz|exam|certificate)/.test(path))
+        || (seg === "simulators" && path.startsWith("/sim/")) || (seg === "news" && path.startsWith("/article")) || (seg === "community" && path.startsWith("/thread"))
+        || (seg === "challenges" && path.startsWith("/challenge")));
+    });
+    document.getElementById("mainNav").classList.remove("open");
+    document.getElementById("menuBtn").setAttribute("aria-expanded", "false");
+    updateChip();
+    setTimeout(I18N.reserve, 350);   // simulators draw some parts after the page opens
+    window.scrollTo(0, 0);
+    app.focus({ preventScroll:true });
+  }
+  window.addEventListener("hashchange", route);
+  /* Top menu: one line when every label fits, otherwise behind the ☰ button. Checked on resize and whenever
+     the labels change (language switch, profile chip), so long translations never wrap the bar onto two lines. */
+  const topbar = document.querySelector(".topbar");
+  function fitNav(){
+    const nav = document.getElementById("mainNav"), inner = topbar.querySelector(".topbar-inner");
+    const wasOpen = nav.classList.contains("open");
+    topbar.classList.remove("compact");
+    if (nav.scrollWidth > nav.clientWidth + 1 || inner.scrollWidth > inner.clientWidth + 1) topbar.classList.add("compact");
+    else if (wasOpen){ nav.classList.remove("open"); document.getElementById("menuBtn").setAttribute("aria-expanded", "false"); }
+  }
+  let fitQueued = false;
+  const queueFit = () => { if (fitQueued) return; fitQueued = true; requestAnimationFrame(() => { fitQueued = false; fitNav(); }); };
+  window.addEventListener("resize", queueFit);
+  window.addEventListener("ax-lang", queueFit);
+  new MutationObserver(queueFit).observe(topbar, { subtree:true, childList:true, characterData:true });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueFit);
+  document.getElementById("menuBtn").onclick = e => {
+    const nav = document.getElementById("mainNav"), open = !nav.classList.contains("open");
+    nav.classList.toggle("open", open); e.target.setAttribute("aria-expanded", String(open));
+  };
+
+  function updateChip(){
+    const u = st().user, chip = document.getElementById("profileChip");
+    chip.innerHTML = u ? `${u.picture ? `<img src="${esc(u.picture)}" alt="" width="20" height="20" referrerpolicy="no-referrer" style="border-radius:50%;vertical-align:middle;margin-right:.35rem">` : ""}${esc(u.name.split(" ")[0])} · ${st().points} pts${Store.hasFullAccess() ? " · ⭐" : ""}`
+      : "Log in";
+  }
+  function setTitle(t){ document.title = t ? `${I18N.t(t)} — AUTOLAXY` : `AUTOLAXY — ${I18N.t("Your Automotive Universe")}`; }
+  /* Back arrow at the top left of every page except home: returns to the previous page of the platform,
+     or, when the page was opened directly (link, bookmark), to its parent page. */
+  let pagesSeen = 0;
+  const curPath = () => (location.hash.replace(/^#/, "") || "/").split("?")[0];
+  function parentOf(path){
+    let m;
+    if ((m = path.match(/^\/(?:lesson|quiz|exam|certificate)\/([\w-]+)/))) return "#/course/" + m[1];
+    if (/^\/course\//.test(path)) return "#/academy";
+    if (/^\/article\//.test(path)) return "#/news";
+    if (/^\/sim\//.test(path)) return "#/simulators";
+    if (/^\/thread\//.test(path)) return "#/community";
+    if (/^\/challenge\//.test(path)) return "#/challenges";
+    if (/^\/verify\//.test(path)) return "#/verify";
+    return "#/";
+  }
+  function goBack(){
+    if (pagesSeen > 1 && history.length > 1) history.back();
+    else location.hash = parentOf(curPath());
+  }
+  const backBtn = () => curPath() === "/" ? "" :
+    `<button type="button" class="back-btn no-print" id="backBtn" title="Back to the previous page" aria-label="Back to the previous page">←</button>`;
+  function render(html){
+    app.innerHTML = backBtn() + html;
+    const b = document.getElementById("backBtn"); if (b) b.onclick = goBack;
+  }
+  function head(title, sub, crumbs){
+    return `<div class="page-head">${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>`;
+  }
+  function needUser(what){
+    return `<div class="notice"><a href="#/profile">Log in or create a free account</a> to ${what}.</div>`;
+  }
+  function notFound(){ setTitle("Not found"); render(head("Page not found", `<a href="#/">Back to the home page</a>`)); }
+
+  /* ---------- home ---------- */
+  function home(){
+    setTitle("");
+    const u = st().user;
+    // 4-column grid, every row full: the two main areas are wide and highlighted; "span2" tiles are wide only
+    const sections = [
+      ["🎓","Automotive Academy","#/academy","Structured courses from beginner to advanced, with quizzes, exams and certificates.", "wide"],
+      ["🖥️","Simulators","#/simulators","Build CAN messages, talk UDS to an ECU and plan EV range — no hardware needed.", "wide"],
+      ["🤖","AI Career Assistant","#/ai","Ask technical questions, analyse your CV and get a personal learning roadmap.", "span2"],
+      ["💼","Jobs & Careers","#/jobs","Automotive roles worldwide, matched to the skills you have learned."],
+      ["📰","News & Trends","#/news","Electric vehicles, ADAS, software-defined vehicles and regulations, explained."],
+      ["🌍","Community","#/community","Ask questions, share projects and earn reputation points.", "span2"],
+      ["🏆","Challenges","#/challenges","Monthly competitions, leaderboards and digital badges.", "span2"]
+    ];
+    const steps = [
+      ["📘","Learn","Follow structured courses with lessons and quizzes, at your own pace."],
+      ["🧪","Practise","Try what you learned in simulators that run in your browser: CAN, EV, diagnostics, ADAS and more."],
+      ["🚀","Get certified & hired","Earn a certificate anyone can check, then find the roles that need your new skills."]
+    ];
+    const stats = [[AX.sims.length, "Simulators"], [AX.roles.length, "Career roadmaps"], [Object.keys(AX.levels).length, "Learning levels"], [4, "Languages"]];
+    const inProgress = AX.courses.filter(c => Store.percent(c) > 0 && !(Store.prog(c.id)||{}).certifiedAt);
+    const news = AX.news.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+    const day = d => new Date(d + "T12:00:00").toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" });
+    render(`
+<section class="h-hero">
+  <div class="h-hero-text">
+    <p class="h-eyebrow"><span aria-hidden="true">🚗</span> <span>Automotive learning &amp; career platform</span></p>
+    <h1>Your automotive universe.</h1>
+    <p class="slogan">Learn. Simulate. Innovate. Drive Your Career.</p>
+    <p class="lede">AUTOLAXY helps enthusiasts, students, graduates and professionals discover the automotive industry, build real skills and find their next role — anywhere in the world.</p>
+    <div class="row h-cta">
+      ${u ? `<a class="btn big" href="#/academy">Continue learning</a>` : `<a class="btn big" href="#/profile?mode=signup">Sign up — it's free</a>`}
+      <a class="btn ghost big" href="#/sim/can">Try the CAN simulator</a>
+    </div>
+    <ul class="h-trust">
+      <li><span aria-hidden="true">✓</span> <span>Free to start</span></li>
+      <li><span aria-hidden="true">✓</span> <span>No hardware needed</span></li>
+      <li><span aria-hidden="true">✓</span> <span>Certificates anyone can check</span></li>
+    </ul>
+  </div>
+  <div class="h-visual" aria-hidden="true">
+    <div class="h-glow"></div>
+    <img src="assets/logo.jpg" alt="" width="360" height="360">
+    <div class="h-float f1"><span class="h-fi">🛰️</span><div><b>CAN frame sent</b><small class="mono" translate="no">ID 0x1A0 · 8 bytes</small></div></div>
+    <div class="h-float f2"><span class="h-fi">📈</span><div><b>Course progress</b><span class="progress"><span style="width:72%"></span></span></div></div>
+    <div class="h-float f3"><span class="h-fi">🎓</span><div><b>Certificate earned</b><small>Anyone can check it</small></div></div>
+  </div>
+</section>
+
+<section class="h-stats" aria-label="AUTOLAXY in numbers">
+  ${stats.map(([n, l]) => `<div><b>${n}</b><span>${l}</span></div>`).join("")}
+</section>
+
+${u && inProgress.length ? `<section class="section"><h2>Continue where you left off</h2><div class="grid">${inProgress.map(c => courseCard(c)).join("")}</div></section>` : ""}
+
+<section class="section">
+  <div class="h-head"><p class="h-kicker">How it works</p><h2>From curious to career-ready in three steps</h2></div>
+  <ol class="h-steps">
+    ${steps.map(([i, t, d], n) => `<li><span class="h-num">${n + 1}</span><span class="h-si" aria-hidden="true">${i}</span><h3>${t}</h3><p>${d}</p></li>`).join("")}
+  </ol>
+</section>
+
+<section class="section">
+  <div class="h-head"><p class="h-kicker">Explore</p><h2>Everything in one platform</h2></div>
+  <div class="h-bento">
+    ${sections.map(([i, t, h, d, w]) => `<a class="h-tile ${w || ""}" href="${h}"><span class="h-ti" aria-hidden="true">${i}</span><h3>${t}</h3><p>${d}</p><span class="h-go" aria-hidden="true">→</span></a>`).join("")}
+  </div>
+</section>
+
+<section class="section">
+  <div class="h-head row"><div><p class="h-kicker">Hands-on</p><h2>Learn by doing</h2></div><a class="h-more" href="#/simulators">See all simulators →</a></div>
+  <div class="h-sims">
+    ${AX.sims.map(s => `<a class="h-sim" href="#/sim/${s.id}"><span class="h-si" aria-hidden="true">${s.icon}</span><span class="h-sim-t">${s.title}</span><span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span></a>`).join("")}
+  </div>
+</section>
+
+<section class="section">
+  <div class="h-head"><p class="h-kicker">For every level</p><h2>Three learning levels</h2></div>
+  <div class="h-levels">${Object.entries(AX.levels).map(([k, v]) => `<a class="h-level ${k.toLowerCase()}" href="#/academy?level=${k}"><span class="tag ${k.toLowerCase()}">${k}</span><p>${v}</p><span class="small">${(n => n === 1 ? "1 course" : n + " courses")(AX.courses.filter(c => c.level === k).length)}</span></a>`).join("")}</div>
+</section>
+
+<section class="section">
+  <div class="h-head row"><div><p class="h-kicker">Industry news</p><h2>Latest from the automotive world</h2></div><a class="h-more" href="#/news">All news →</a></div>
+  <div class="h-news">${news.map(a => `<a class="h-tile" href="#/article/${a.id}"><span class="h-cat">${esc(a.cat)}</span><h3 translate="no">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
+</section>
+
+<section class="h-final">
+  ${u ? `<h2>Keep your career moving</h2><p>Pick up a course, try a new simulator or ask the AI assistant about your next step.</p><div class="row"><a class="btn big" href="#/academy">Go to the Academy</a><a class="btn ghost big" href="#/ai">Ask the AI assistant</a></div>`
+      : `<h2>Ready to start your automotive career?</h2><p>Create your free account in a minute: your progress, points and certificates follow you on every device.</p><div class="row"><a class="btn big" href="#/profile?mode=signup">Sign up — it's free</a><a class="btn ghost big" href="#/academy">Browse the Academy</a></div>`}
+</section>`);
+  }
+
+  /* ---------- academy ---------- */
+  const stars = n => "★★★★★".slice(0, Math.round(n)) + "☆☆☆☆☆".slice(0, 5 - Math.round(n));
+  const ratingTag = c => c.rating && c.rating.count
+    ? `<span class="tag rating" title="${c.rating.avg} / 5"><span aria-hidden="true">★</span> ${c.rating.avg.toLocaleString(I18N.locale())} (${c.rating.count})</span>` : "";
+  /* The heart of a course, for signed-in learners: a small round button on its card, one with text on its page. */
+  function favBtn(c, withText){
+    if (!st().user) return "";
+    const on = Store.bookmarked(c.id), label = on ? "Remove from favorites" : "Save to favorites";
+    return withText ? `<button type="button" class="fav-wide ghost" data-fav="${c.id}" data-wide="1" aria-pressed="${on}">${on ? "♥ In your favorites" : "♡ Save to favorites"}</button>`
+      : `<button type="button" class="fav" data-fav="${c.id}" aria-pressed="${on}" aria-label="${label}" title="${label}">${on ? "♥" : "♡"}</button>`;
+  }
+  app.addEventListener("click", e => {
+    const f = e.target.closest("[data-fav]"), d = e.target.closest("[data-pdf]");
+    if (f){
+      const c = course(f.dataset.fav); if (!c) return;
+      toast(Store.toggleBookmark(c.id) ? "Added to your favorites" : "Removed from your favorites");
+      const box = f.parentElement; f.outerHTML = favBtn(c, f.dataset.wide); box.querySelector("[data-fav]").focus();
+    }
+    if (d) notesDownload(d.dataset.pdf, d);
+  });
+  const thumb = c => c.image ? `<img class="c-thumb" src="${esc(c.image)}" alt="" loading="lazy">` : "";
+  /* A course card that says which skills it has in common with the learner or the course; list: from Store.recommend. */
+  const recCards = list => `<div class="grid">${list.map(x => courseCard(x.c, x.common)).join("")}</div>`;
+  const skillSet = skills => new Map(skills.map(s => [s.toLowerCase(), 1]));
+  function courseCard(c, common){
+    const pct = Math.round(Store.percent(c)*100), cert = (Store.prog(c.id)||{}).certifiedAt;
+    return `<div class="course-box"><a class="card" href="#/course/${c.id}">
+      ${c.premium && !Store.isPremium() ? `<span class="lock" title="Premium">🔒</span>` : ""}
+      ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3>${esc(c.title)}</h3>
+      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${ratingTag(c)}</div>
+      <p>${esc(c.desc)}</p>
+      ${Array.isArray(common) ? `<p class="small c-common"><span>Skills in common:</span> ${common.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</p>` : ""}
+      ${cert ? `<p class="small" style="color:var(--green)">✓ Certified</p>` : pct ? `<div class="progress"><span style="width:${pct}%"></span></div><p class="small">${pct}% complete</p>` : ""}
+    </a>${favBtn(c)}</div>`;
+  }
+
+  function academy(){
+    setTitle("Academy");
+    const q = new URLSearchParams(location.hash.split("?")[1] || "");
+    const f = { cat:q.get("cat")||"", level:q.get("level")||"", price:"", text:"" };
+    // courses that exist only in other languages are not shown, just counted
+    const elsewhere = (AX.allCourses || []).length - AX.courses.length;
+    const otherNote = elsewhere ? `<p class="small muted" style="margin-top:1rem">${elsewhere === 1 ? "1 more course is" : `${elsewhere} more courses are`} available in other languages. Change the language at the top of the page to see ${elsewhere === 1 ? "it" : "them"}.</p>` : "";
+    if (!AX.courses.length){
+      render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") +
+        `<div class="card"><h3>New courses are on the way</h3><p class="muted">No course is published in your language yet. Come back soon, or try the <a href="#/simulators">simulators</a> meanwhile.</p></div>` + otherNote);
+      return;
+    }
+    const rec = Store.recommend(Store.interests());
+    render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") + `
+      ${rec.length ? `<section id="rec" class="rec"><h2>Recommended for you</h2><p class="small muted">Chosen from the skills of your courses, your favorites, your CV and your target role.</p>${recCards(rec)}<h2>All courses</h2></section>` : ""}
+      <div class="filters">
+        <input id="fText" placeholder="Search courses" aria-label="Search courses">
+        <select id="fCat" aria-label="Category"><option value="">All categories</option>${AX.categories.map(c=>`<option>${esc(c)}</option>`).join("")}</select>
+        <select id="fLevel" aria-label="Level"><option value="">All levels</option>${Object.keys(AX.levels).map(l=>`<option>${l}</option>`).join("")}</select>
+        <select id="fPrice" aria-label="Price"><option value="">Free and Premium</option><option value="free">Free</option><option value="premium">Premium</option></select>
+      </div>
+      <div class="grid" id="list"></div>${otherNote}`);
+    const draw = () => {
+      const r = document.getElementById("rec"); if (r) r.hidden = !!(f.cat || f.level || f.price || f.text);   // someone who searches wants the results
+      const list = AX.courses.filter(c => (!f.cat || c.category === f.cat) && (!f.level || c.level === f.level)
+        && (!f.price || (f.price === "premium") === c.premium)
+        && (!f.text || (c.title + c.desc + c.category + c.skills.join(" ")).toLowerCase().includes(f.text.toLowerCase())));
+      document.getElementById("list").innerHTML = list.length ? list.map(c => courseCard(c)).join("") : `<p class="muted">No course matches these filters.</p>`;
+    };
+    const bind = (id, key) => { const el = document.getElementById(id); el.value = f[key]; el.oninput = () => { f[key] = el.value; draw(); }; };
+    bind("fText","text"); bind("fCat","cat"); bind("fLevel","level"); bind("fPrice","price");
+    draw();
+  }
+
+  /* Two reasons can close a chapter: the course is Premium, or a chapter before it is not finished yet. */
+  function canOpenChapter(c, ci){ return !c.premium || Store.isPremium() || ci === 0; }
+  const chapterOpen = (c, ci) => canOpenChapter(c, ci) && Store.chapterOpen(c, ci);
+  const lessonOpen = (c, ci, li) => canOpenChapter(c, ci) && Store.lessonOpen(c, ci, li);
+  const allChaptersDone = c => c.chapters.every((_, ci) => Store.chapterDone(c, ci));
+  /* The final exam: the questions the admin wrote for it, else those of all quizzes. Each keeps where it comes from
+     (chapter, quiz, number; chapter -1 = the admin's exam): the server grades the exam with it. */
+  const examQuestions = c => c.exam && c.exam.length ? c.exam.map((q, k) => ({ ...q, ref:{ c:-1, q:0, k } }))
+    : (c.chapters || []).flatMap((ch, ci) => Store.quizzesOf(ch).flatMap((qz, qi) => qz.questions.map((q, k) => ({ ...q, ref:{ c:ci, q:qi, k } }))));
+
+  /* The box at the top of a course: what comes next, and one big button that goes there. */
+  function courseHero(c, p, allDone, hasExam){
+    const steps = c.chapters.flatMap((ch, ci) => [...ch.lessons.map((l, li) => ({ ci, href:`#/lesson/${c.id}/${ci}/${li}`, name:l.title, done:!!p.lessons[ci+"-"+li] })),
+      ...Store.quizzesOf(ch).map((qz, qi) => ({ ci, quiz:qi + 1, href:`#/quiz/${c.id}/${ci}/${qi}`, name:qz.title, done:passed(p, ci, qi) }))]);
+    const box = (small, big, btn) => `<div class="course-hero"><div class="ch-t"><p class="small">${small}</p><p class="ch-b">${big}</p></div>${btn}</div>`;
+    const go = (href, text) => `<a class="btn big" href="${href}">${text} <span aria-hidden="true">›</span></a>`;
+    if (p.certifiedAt) return box("Well done!", "You finished this course.", go(`#/certificate/${c.id}`, "View certificate"));
+    if (!steps.length) return "";
+    if (allDone) return hasExam ? box("Last step", "Final exam", go(`#/exam/${c.id}`, "Start the exam"))
+      : c.premium && !Store.isPremium() ? "" : box("You completed every lesson.", "Your certificate is ready.", `<button type="button" class="big" id="getCertTop">Get my certificate</button>`);
+    const n = steps.filter(s => s.done).length, href = nextStep(c), s = steps.find(x => x.href === href); if (!s) return "";
+    if (!canOpenChapter(c, s.ci)) return box("You finished the free preview.", "The next chapters are Premium.", go("#/pricing", "Upgrade"));
+    const name = s.name ? `<span translate="no">${esc(s.name)}</span>` : `Quiz ${s.quiz}`;
+    return box(n ? `<span>${s.quiz ? "Next quiz" : "Next lesson"}</span> · <span>${n} of ${steps.length} done</span>` : `<span>${s.quiz ? "First quiz" : "First lesson"}</span>`, name, go(href, n || Store.percent(c) ? "Continue" : "Start the course"));
+  }
+
+  function coursePage(id){
+    const c = course(id); if (!c) return otherLanguageCourse(id) || notFound();
+    setTitle(c.title);
+    track("course_open", { course:id });
+    const p = Store.courseProgress(id), pct = Math.round(Store.percent(c)*100);
+    const allDone = c.chapters && allChaptersDone(c), hasExam = examQuestions(c).length > 0;
+    let body;
+    if (!c.chapters){
+      body = `<div class="notice">This course is in production. Here is the planned outline. Meanwhile, ask the <a href="#/ai">AI Learning Assistant</a> about any of these topics.</div>
+        <div class="card"><h3>Planned chapters</h3><ol>${c.outline.map(o => `<li>${esc(o)}</li>`).join("")}</ol></div>`;
+    } else {
+      const next = nextStep(c);
+      /* A lesson or quiz: the whole row is the link, with its state on the left and what a click does on the right. */
+      const row = (href, title, { can, done, score, open }) => {
+        const now = can && href === next && !allDone;
+        const word = !can ? (open ? "Locked" : "") : done ? "Review" : score !== undefined ? "Try again" : "Start";      // a closed chapter says it once, in its title
+        const inner = `<span class="step-ic" aria-hidden="true">${!can ? "🔒" : done ? "✓" : "▶"}</span><span class="step-t">${title}</span>
+          ${score !== undefined ? `<span class="${done ? "done-mark" : "muted small"}">${Math.round(score*100)}%</span>` : ""}
+          ${word ? `<span class="step-go"><span>${word}</span>${can ? `<span aria-hidden="true">›</span>` : ""}</span>` : ""}`;
+        return `<li class="step ${!can ? "shut" : done ? "done" : ""} ${now ? "now" : ""}">${can ? `<a href="${href}" ${now ? `aria-current="step"` : ""}>${inner}</a>`
+          : `<div ${open ? `title="Opens when the one before is finished"` : ""}>${inner}</div>`}</li>`;
+      };
+      body = c.chapters.map((ch, ci) => {
+        const open = chapterOpen(c, ci), wait = canOpenChapter(c, ci) && !open;   // wait: closed until the chapter before is finished
+        return `<div class="card chapter ${open ? "" : "closed"}"><h3>Chapter ${ci+1}: <span translate="no">${esc(ch.title)}</span> ${open ? "" : "🔒"}</h3>
+          ${wait ? `<p class="small muted">Finish chapter ${ci} to open this chapter.</p>` : ""}
+          <ol>${ch.lessons.map((l, li) => row(`#/lesson/${id}/${ci}/${li}`, `<span translate="no">${esc(l.title)}</span>`,
+              { open, can:open && Store.lessonOpen(c, ci, li), done:!!p.lessons[ci+"-"+li] })).join("")}
+            ${Store.quizzesOf(ch).map((qz, qi) => { const score = p.quizzes[Store.quizKey(ci, qi)];
+              return row(`#/quiz/${id}/${ci}/${qi}`, `<span aria-hidden="true">📝</span> ${qz.title ? `<span translate="no">${esc(qz.title)}</span>` : `<span>Quiz ${qi + 1}</span>`}`,
+                { open, can:open && Store.quizOpen(c, ci, qi), done:score >= 0.7, score }); }).join("")}
+          </ol></div>`;
+      }).join("") + (hasExam ? `
+        <div class="card"><h3>🎓 Final examination</h3>
+          ${p.certifiedAt ? `<p>${p.exam != null ? `Passed with ${Math.round(p.exam*100)}%.` : "Course completed."}</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
+            : allDone ? `<p>You finished every chapter. Score 70% or more to earn your certificate.</p><a class="btn" href="#/exam/${id}">Start the exam</a>`
+            : `<p class="muted">Finish every chapter to open the exam.</p>`}
+        </div>` : `
+        <div class="card"><h3>🎓 Certificate</h3>
+          ${p.certifiedAt ? `<p>Course completed.</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
+            : allDone ? `<p>You completed every lesson.</p>${c.premium && !Store.isPremium() ? `<a class="btn" href="#/pricing">Upgrade to get the certificate</a>` : `<button id="getCert">Get my certificate</button>`}`
+            : `<p class="muted">Complete every lesson to earn your certificate.</p>`}
+        </div>`);
+    }
+    const related = Store.recommend(skillSet(c.skills), { not:id, level:c.level, max:3 });
+    render(head(`${esc(c.icon)} ${esc(c.title)}`, esc(c.desc), `<a href="#/academy">Academy</a> › ${esc(c.category)}`) + `
+      <div class="split">
+        <div>${c.chapters ? courseHero(c, p, allDone, hasExam) : ""}${c.premium && !Store.isPremium() && c.chapters ? `<div class="notice">Premium course: chapter 1 is a free preview. <a href="#/pricing">Upgrade</a> to unlock everything and earn the certificate.</div>` : ""}
+          ${c.custom && !c.published ? `<div class="notice small">Draft: everything is open so that you can check it. Once the course is published, each lesson, quiz and chapter opens when the one before it is finished.</div>` : ""}${body}
+          ${c.chapters && !serverCfg.offline ? `<div class="card" id="reviews"><h3>Reviews</h3><p class="muted small">Loading…</p></div>` : ""}</div>
+        <aside class="card sidebar">${thumb(c)}
+          <div class="tags"><span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} ${c.hours == 1 ? "hour" : "hours"}</span>${ratingTag(c)}</div>
+          ${favBtn(c, true)}
+          <p class="small">${AX.levels[c.level]}</p>
+          ${c.chapters ? `<div class="progress"><span style="width:${pct}%"></span></div><p class="small">${pct}% complete</p>
+            <p class="small muted"><span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p>` : ""}
+          <h3>Skills you build</h3><div>${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>
+          <h3 style="margin-top:1rem">Jobs that use them</h3>
+          <p class="small">${(n => n === 1 ? "1 matching listing." : n + " matching listings.")(AX.jobs.filter(j => j.skills.some(s => c.skills.includes(s))).length)} <a href="#/jobs">See jobs</a></p>
+        </aside>
+      </div>
+      ${related.length ? `<section class="section rec"><h2>${p.certifiedAt ? "What to learn next" : "More courses with these skills"}</h2>${recCards(related)}</section>` : ""}`);
+    const gc = document.getElementById("getCert"), top = document.getElementById("getCertTop");
+    if (top) top.onclick = () => gc && gc.click();
+    if (gc) gc.onclick = async () => {
+      gc.disabled = true; if (top) top.disabled = true;
+      // signed-in members get their certificate from the server, with an ID anyone can check
+      if (st().user && !serverCfg.offline){
+        try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
+        catch(err){ gc.disabled = false; if (top) top.disabled = false; toast(err.message); return; }
+      }
+      if (!p.certifiedAt){ p.certifiedAt = today(); p.exam = null; track("exam_pass", { course:id }); }
+      Store.save(); location.hash = "#/certificate/" + id;
+    };
+    if (document.getElementById("reviews")) loadReviews(c);
+  }
+
+  /* ---------- ratings & reviews (members who finished the course can review it) ---------- */
+  async function loadReviews(c){
+    const my = seq, box = () => document.getElementById("reviews");
+    let list;
+    try { list = (await api("GET", "/api/reviews?course=" + encodeURIComponent(c.id))).reviews; }
+    catch(e){ if (still(my) && box()) box().remove(); return; }
+    if (still(my) && box()) drawReviews(c, list);
+  }
+  function drawReviews(c, list){
+    const el = document.getElementById("reviews"), mine = list.find(r => r.mine);
+    const done = Object.keys(st().progress).some(k => (k === c.id || k.startsWith(c.id + "@")) && st().progress[k].certifiedAt);
+    const avg = list.length ? list.reduce((n, r) => n + r.stars, 0) / list.length : 0;
+    const form = !st().user ? "" : !done ? `<p class="small muted">Finish the course to rate it.</p>` : `
+      <form id="rvF" class="review-form">
+        <p class="small" id="rvL" style="margin:0 0 .2rem">${mine ? "Change your rating" : "Your rating"}</p>
+        <div class="stars-in" role="radiogroup" aria-labelledby="rvL">
+          ${[5,4,3,2,1].map(n => `<input type="radio" name="rvS" id="rvS${n}" value="${n}" ${mine && mine.stars === n ? "checked" : ""} required><label for="rvS${n}" title="${n} / 5" aria-label="${n} / 5">★</label>`).join("")}</div>
+        <label for="rvT">Your review (optional)</label><textarea id="rvT" maxlength="1000" rows="3">${mine ? esc(mine.text) : ""}</textarea>
+        <button style="margin-top:.6rem">${mine ? "Update my review" : "Post my review"}</button></form>`;
+    el.innerHTML = `<h3>Reviews</h3>
+      ${list.length ? `<p class="rating-big"><span class="stars" aria-hidden="true">${stars(avg)}</span> <b>${avg.toLocaleString(I18N.locale(), { maximumFractionDigits:1 })}</b> <span class="muted small">${list.length === 1 ? "1 review" : list.length + " reviews"}</span></p>` : `<p class="muted small">No reviews yet.</p>`}
+      ${form}
+      ${list.slice(0, 30).map(r => `<div class="review"><p class="small"><span class="stars" aria-label="${r.stars} / 5">${stars(r.stars)}</span> <b translate="no">${esc(r.name)}</b> <span class="muted">· ${fmtDate(r.date)}</span>
+          ${r.mine || Store.isAdmin() ? `<button type="button" class="ghost small" data-rdel="${esc(r.id)}">Delete</button>` : ""}</p>
+        ${r.text ? `<p translate="no" style="white-space:pre-wrap">${esc(r.text)}</p>` : ""}</div>`).join("")}`;
+    const f = document.getElementById("rvF");
+    if (f) f.onsubmit = async e => {
+      e.preventDefault(); const b = f.querySelector("button"); b.disabled = true;
+      try { drawReviews(c, (await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector("[name=rvS]:checked").value, text:f.rvT.value, lang:I18N.lang })).reviews); toast("Thank you for your review!"); }
+      catch(err){ b.disabled = false; toast(err.message); }
+    };
+    el.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
+      if (!confirm(I18N.t("Delete this review?"))) return;
+      try { drawReviews(c, (await api("DELETE", `/api/reviews?course=${encodeURIComponent(c.id)}&id=${encodeURIComponent(b.dataset.rdel)}`)).reviews); }
+      catch(err){ toast(err.message); }
+    });
+  }
+  /* A chapter has its lessons, then any number of quizzes (none is fine). */
+  const passed = (p, ci, qi) => (p.quizzes[Store.quizKey(ci, qi)] || 0) >= 0.7;
+  /* The first lesson or quiz the learner still has to do. */
+  function nextStep(c){
+    const p = Store.courseProgress(c.id), ci = c.chapters.findIndex((_, i) => !Store.chapterDone(c, i));
+    if (ci < 0) return `#/course/${c.id}`;
+    const li = c.chapters[ci].lessons.findIndex((_, i) => !p.lessons[ci+"-"+i]);
+    return li >= 0 ? `#/lesson/${c.id}/${ci}/${li}` : `#/quiz/${c.id}/${ci}/${Store.quizzesOf(c.chapters[ci]).findIndex((_, qi) => !passed(p, ci, qi))}`;
+  }
+  /* Start of chapter ci (its first lesson, else its first quiz), or the course page. Still closed: the step that is missing. */
+  function chapterStart(c, ci){
+    const ch = c.chapters[ci];
+    if (!ch || !canOpenChapter(c, ci)) return `#/course/${c.id}`;
+    if (!Store.chapterOpen(c, ci)) return nextStep(c);
+    return ch.lessons.length ? `#/lesson/${c.id}/${ci}/0` : Store.quizzesOf(ch).length ? `#/quiz/${c.id}/${ci}/0` : `#/course/${c.id}`;
+  }
+  /* Where "continue" goes after the last lesson of chapter ci, or after quiz qi of it. */
+  function afterChapter(c, ci){ return afterQuiz(c, ci, -1); }
+  function afterQuiz(c, ci, qi){
+    if (qi + 1 < Store.quizzesOf(c.chapters[ci]).length) return Store.quizOpen(c, ci, qi + 1) ? `#/quiz/${c.id}/${ci}/${qi + 1}` : nextStep(c);
+    return chapterStart(c, ci + 1);
+  }
+  /* Lesson content comes from admins: always cleaned by AXRich before display. */
+  function lessonHtml(c, l){
+    if (l.html) return AXRich.clean(l.html);
+    return md(l.body);
+  }
+
+  let saveNote = null;   // writes down at once what was just typed in the notes of the open lesson
+  function lessonPage(id, ci, li){
+    const c = course(id); ci = +ci; li = +li;
+    const ch = c && c.chapters && c.chapters[ci], l = ch && ch.lessons[li];
+    if (!l) return otherLanguageCourse(id) || notFound();
+    if (!canOpenChapter(c, ci)) return lockedPage(c);
+    if (!Store.lessonOpen(c, ci, li)) return closedPage(c);
+    setTitle(l.title);
+    const p = Store.courseProgress(id), key = ci + "-" + li, nkey = Store.lessonKey(id, ci, li);
+    const next = () => li + 1 >= ch.lessons.length ? afterChapter(c, ci) : Store.lessonOpen(c, ci, li + 1) ? `#/lesson/${id}/${ci}/${li+1}` : nextStep(c);
+    render(head(esc(l.title), "", `<a href="#/academy">Academy</a> › <a href="#/course/${id}">${esc(c.title)}</a> › Chapter ${ci+1}`) + `
+      <article class="lesson-body rich" id="lessonBody">${lessonHtml(c, l)}</article>
+      <div class="row" style="margin-top:1.2rem">
+        <button id="done">${p.lessons[key] ? "✓ Completed — next" : "Mark complete and continue"}</button>
+        <a class="btn ghost" href="#/course/${id}">Back to course</a>
+        <a class="btn ghost" href="#/ai?ask=${encodeURIComponent("Explain in more detail: " + l.title)}">🤖 Ask the AI about this</a>
+        ${st().user ? `<button type="button" class="ghost" id="bmk" aria-pressed="false"></button>` : ""}
+      </div>
+      ${st().user ? `<details class="card notes-box" id="notesBox" ${Store.note(nkey) ? "open" : ""}>
+        <summary><b>📝 My notes</b> <span class="small muted">Only you can see them.</span></summary>
+        <textarea id="noteT" rows="6" maxlength="5000" aria-label="My notes" placeholder="Write down what you want to remember…">${esc(Store.note(nkey))}</textarea>
+        <p class="small muted" id="noteS" aria-live="polite"></p>
+        <div id="noteAll"></div></details>` : ""}`);
+    AXRich.render(document.getElementById("lessonBody"));
+    const bmk = document.getElementById("bmk");
+    if (bmk){
+      const folderOpen = () => !!document.querySelector("#noteAll details[open]");
+      const show = () => { const on = Store.bookmarked(nkey); bmk.textContent = on ? "★ Bookmarked" : "☆ Bookmark"; bmk.setAttribute("aria-pressed", String(on));
+        document.getElementById("noteAll").innerHTML = noteFolders(id).map(f => folderHtml(f, folderOpen())).join(""); };
+      bmk.onclick = () => { toast(Store.toggleBookmark(nkey) ? "Lesson bookmarked" : "Bookmark removed"); show(); };
+      show();
+      const ta = document.getElementById("noteT"), msg = document.getElementById("noteS"); let nt;
+      saveNote = () => { clearTimeout(nt); if (ta.value !== Store.note(nkey)){ Store.setNote(nkey, ta.value); msg.textContent = I18N.t("Saved"); show(); } };
+      ta.oninput = () => { clearTimeout(nt); msg.textContent = ""; nt = setTimeout(saveNote, 600); };
+      cleanup = () => { saveNote(); saveNote = null; };
+    }
+    document.getElementById("done").onclick = () => {
+      if (!p.lessons[key]){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); }
+      Store.save(); location.hash = next();
+    };
+  }
+
+  function lockedPage(c){
+    setTitle("Premium");
+    render(head("🔒 Premium content", `This part of “${esc(c.title)}” is included in Premium.`) + `<a class="btn" href="#/pricing">See plans</a> <a class="btn ghost" href="#/course/${c.id}">Back to course</a>`);
+  }
+
+  function closedPage(c){
+    setTitle("Still locked");
+    render(head("🔒 This part is still locked", "Lessons, quizzes and chapters open one after the other. Finish the one before first.", `<a href="#/course/${c.id}">${esc(c.title)}</a>`)
+      + `<a class="btn" href="${nextStep(c)}">Continue where you left off</a> <a class="btn ghost" href="#/course/${c.id}">Back to course</a>`);
+  }
+
+  /* Generic quiz renderer. onDone(score 0..1) */
+  function quizForm(questions, onDone, submitLabel){
+    const name = "q" + Math.random().toString(36).slice(2,7);
+    const html = `<form id="${name}">${questions.map((q, i) => `
+      <fieldset class="quiz-q" data-i="${i}" style="border:1px solid var(--line)"><legend translate="no"><b>${i+1}. ${esc(q.q)}</b></legend>
+      ${q.options.map((o, j) => `<label><input type="radio" name="${name}-${i}" value="${j}" required> <span translate="no">${esc(o)}</span></label>`).join("")}
+      <div class="explain" hidden></div></fieldset>`).join("")}
+      <button>${submitLabel || "Submit answers"}</button></form>`;
+    setTimeout(() => {
+      const form = document.getElementById(name);
+      form.onsubmit = e => {
+        e.preventDefault();
+        let right = 0;
+        questions.forEach((q, i) => {
+          const fs = form.querySelector(`[data-i="${i}"]`), sel = form.querySelector(`input[name="${name}-${i}"]:checked`), v = sel ? +sel.value : -1;
+          const ok = v === q.a; if (ok) right++;
+          fs.classList.add(ok ? "right" : "wrong");
+          const ex = fs.querySelector(".explain"); ex.hidden = false;
+          ex.innerHTML = (ok ? "✓ Correct. " : `✗ The answer is “<span translate="no">${esc(q.options[q.a])}</span>”. `) + `<span translate="no">${esc(q.why || "")}</span>`;
+          fs.querySelectorAll("input").forEach(x => x.disabled = true);
+        });
+        form.querySelector("button").remove();
+        const choices = questions.map((q, i) => { const sel = form.querySelector(`input[name="${name}-${i}"]:checked`); return sel ? +sel.value : -1; });
+        onDone(right / questions.length, form, choices);
+      };
+    });
+    return html;
+  }
+
+  function quizPage(id, ci, qi){
+    const c = course(id); ci = +ci; qi = +(qi || 0);
+    const ch = c && c.chapters && c.chapters[ci], qz = ch && Store.quizzesOf(ch)[qi];
+    if (!qz) return otherLanguageCourse(id) || notFound();
+    if (!canOpenChapter(c, ci)) return lockedPage(c);
+    if (!Store.quizOpen(c, ci, qi)) return closedPage(c);
+    const name = qz.title || "Quiz " + (qi + 1), key = Store.quizKey(ci, qi);
+    setTitle("Quiz: " + name);
+    const p = Store.courseProgress(id);
+    render(head(`📝 ${esc(name)}`, "Score 70% or more to pass this quiz.", `<a href="#/academy">Academy</a> › <a href="#/course/${id}">${esc(c.title)}</a> › Chapter ${ci+1}`) +
+      `<div>${quizForm(qz.questions, (score, form) => {
+        const best = Math.max(score, p.quizzes[key] || 0), firstPass = score >= 0.7 && !((p.quizzes[key]||0) >= 0.7);
+        p.quizzes[key] = best; Store.save(); track("quiz", { course:id, score:Math.round(score*100) });
+        if (firstPass) Store.rewardChapter(c, ci);
+        const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;
+        form.insertAdjacentHTML("beforeend", `<div class="notice ${score>=0.7?'ok':'bad'}"><b>${Math.round(score*100)}%</b> — ${score>=0.7?'Quiz passed!':'Not quite. Review the lessons and try again.'}</div>
+          <div class="row">${score >= 0.7 && more ? `<a class="btn" href="${next}">Continue</a>` : ""}
+          <a class="btn ghost" href="#/course/${id}">Back to course</a><a class="btn ghost" href="#/quiz/${id}/${ci}/${qi}" onclick="setTimeout(()=>dispatchEvent(new HashChangeEvent('hashchange')))">Retry</a></div>`);
+      })}</div>`);
+  }
+
+  function examPage(id){
+    const c = course(id); if (!c || !c.chapters) return otherLanguageCourse(id) || notFound();
+    if (c.premium && !Store.isPremium()) return lockedPage(c);
+    const p = Store.courseProgress(id);
+    const qs = examQuestions(c).sort(() => Math.random() - .5);
+    if (!qs.length || !allChaptersDone(c)){ location.hash = "#/course/" + id; return; }
+    setTitle("Exam: " + c.title);
+    render(head(`Final exam — ${esc(c.title)}`, `${qs.length} questions. 70% to pass.`, `<a href="#/course/${id}">${esc(c.title)}</a>`) +
+      (st().user ? "" : needUser("receive a certificate with your name")) +
+      `<div>${quizForm(qs, async (score, form, choices) => {
+        let pass = score >= 0.7, cert = null;
+        // signed-in members: the server checks the answers and issues the certificate with an ID anyone can verify
+        if (st().user && !serverCfg.offline){
+          try {
+            const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang, answers:qs.map((q, i) => ({ ...q.ref, a:choices[i] })) });
+            score = r.score; pass = r.pass; cert = r.certificate;
+          } catch(err){ toast(err.message); }
+        }
+        if (pass && !p.certifiedAt){ p.certifiedAt = cert ? cert.date : today(); p.exam = score; Store.addPoints(15, "exam passed"); track("exam_pass", { course:id }); }
+        else if (pass) p.exam = Math.max(p.exam||0, score);
+        if (cert) p.cert = cert.id;
+        Store.save();
+        form.insertAdjacentHTML("beforeend", `<div class="notice ${pass?'ok':'bad'}"><b>${Math.round(score*100)}%</b> — ${pass ? "Congratulations, you passed!" : "Not passed this time. Review and try again."}</div>
+          ${pass ? `<a class="btn" href="#/certificate/${id}">View your certificate</a>` : `<a class="btn ghost" href="#/course/${id}">Back to course</a>`}`);
+      }, "Submit exam")}</div>`);
+  }
+
+  function certificatePage(id){
+    const c = course(id), p = Store.prog(id);
+    if (!c || !p || !p.certifiedAt) return otherLanguageCourse(id) || notFound();
+    setTitle("Certificate");
+    const name = st().user ? st().user.name : "AUTOLAXY Learner";
+    const certId = p.cert || "AX-" + id.toUpperCase().slice(0,4) + "-" + p.certifiedAt.replace(/-/g,"");
+    const link = p.cert ? location.origin + "/#/verify/" + p.cert : "";
+    const hasExam = examQuestions(c).length > 0;
+    render(`<div class="cert">
+      <img src="assets/logo.jpg" alt="" width="90" height="90" style="border-radius:12px">
+      <p style="letter-spacing:.2em;font-weight:700;color:#127A66">CERTIFICATE OF COMPLETION</p>
+      <p>This certifies that</p><div class="name">${esc(name)}</div>
+      <p>has successfully completed the ${c.level.toLowerCase()} course</p>
+      <h1>${esc(c.title)}</h1>
+      <p>${p.exam != null ? `with a final exam score of <b>${Math.round(p.exam*100)}%</b> on` : "on"} ${fmtDate(p.certifiedAt)}.</p>
+      <p style="font-size:.85rem;color:#55646F">Certificate ID ${esc(certId)} · AUTOLAXY — Your Automotive Universe</p>
+      ${link ? `<p style="font-size:.8rem;color:#55646F;margin:0">Check it at <span translate="no">${esc(link)}</span></p>` : ""}
+    </div>
+    <div class="row no-print" style="justify-content:center"><button onclick="print()">🖨 Print or save as PDF</button>
+      ${link ? `<button type="button" class="ghost" id="copyLink">🔗 Copy the check link</button>` : ""}<a class="btn ghost" href="#/profile">My profile</a></div>
+    ${!link && st().user && !serverCfg.offline ? `<div class="notice small no-print" style="max-width:40rem;margin:1rem auto">This certificate has no check link yet.
+      ${hasExam ? `<a href="#/exam/${id}">Take the final exam again</a> to get one.` : `<button type="button" class="ghost small" id="getLink">Get a check link</button>`}</div>` : ""}`);
+    const cl = document.getElementById("copyLink");
+    if (cl) cl.onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch(e){ prompt("Copy this link:", link); } };
+    const gl = document.getElementById("getLink");
+    if (gl) gl.onclick = async () => {
+      try { const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang }); p.cert = r.certificate.id; Store.save(); certificatePage(id); }
+      catch(err){ toast(err.message); }
+    };
+  }
+
+  /* ---------- certificate check (public: employers open the link printed on a certificate) ---------- */
+  function verifyPage(id){
+    setTitle("Check a certificate");
+    render(head("Check a certificate", "Enter the ID printed on an AUTOLAXY certificate to confirm it is genuine.") + `
+      <form class="card row" id="vF" style="max-width:34rem">
+        <input id="vId" required maxlength="20" placeholder="AX-XXXX-XXXX" aria-label="Certificate ID" value="${esc(id || "")}" style="flex:1;min-width:10rem;text-transform:uppercase">
+        <button>Check</button></form>
+      <div id="vOut" style="max-width:34rem;margin-top:1rem"></div>`);
+    document.getElementById("vF").onsubmit = e => {
+      e.preventDefault(); const v = document.getElementById("vId").value.trim().toUpperCase();
+      if (v) location.hash = "#/verify/" + encodeURIComponent(v);
+    };
+    if (!id) return;
+    const out = document.getElementById("vOut"), my = seq;
+    out.innerHTML = `<p class="muted">Checking…</p>`;
+    fetch("/api/verify/" + encodeURIComponent(id), { credentials:"same-origin" }).then(async r => {
+      const j = await r.json().catch(() => ({}));
+      if (!still(my)) return;
+      const c = j.certificate;
+      if (c) out.innerHTML = `<div class="notice ok" style="margin-top:0"><b>✓ This certificate is genuine.</b></div>
+        <div class="card"><p class="small muted">Certificate ID <span class="mono" translate="no">${esc(c.id)}</span></p>
+          <p style="font-size:1.25rem;margin:.3rem 0"><b translate="no">${esc(c.name)}</b></p><p>completed the course</p>
+          <h3 translate="no">${esc(c.title)}</h3>
+          <div class="tags"><span class="tag ${esc(String(c.level).toLowerCase())}">${esc(c.level)}</span><span class="tag">${c.hours} h</span></div>
+          <p class="small"><span>${c.score != null ? `Final exam: ${Math.round(c.score * 100)}%` : "Completed every lesson"}</span> · <span>Issued ${fmtDate(c.date)}</span></p></div>`;
+      else out.innerHTML = `<div class="notice bad" style="margin-top:0">${r.status === 429 ? esc(j.error) : "<b>No certificate has this ID.</b> Check the spelling, or ask the holder for the link."}</div>`;
+    }).catch(() => { if (still(my)) out.innerHTML = `<div class="notice bad">Could not reach the server.</div>`; });
+  }
+
+  /* ---------- news ---------- */
+  function newsPage(){
+    setTitle("News");
+    const cats = [...new Set(AX.news.map(n => n.cat))];
+    let cat = "";
+    render(head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
+      <div class="notice small">Sample articles that show how this section works. A live version would pull from licensed news feeds.</div>
+      <div class="filters" id="cats"><button class="pill on" data-c="">All</button>${cats.map(c => `<button class="pill" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+      <div class="grid two" id="list"></div>`);
+    const draw = () => {
+      document.getElementById("list").innerHTML = AX.news.filter(n => !cat || n.cat === cat).map(n => `
+        <a class="card" href="#/article/${n.id}"><div class="tags"><span class="tag">${esc(n.cat)}</span><span class="tag">${fmtDate(n.date)}</span></div>
+        <h3>${esc(n.title)}</h3><p>${esc(n.summary)}</p></a>`).join("");
+    };
+    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => {
+      cat = b.dataset.c; document.querySelectorAll("#cats .pill").forEach(x => x.classList.toggle("on", x === b)); draw();
+    });
+    draw();
+  }
+
+  function articlePage(id){
+    const n = AX.news.find(x => x.id === id); if (!n) return notFound();
+    setTitle(n.title);
+    render(head(esc(n.title), esc(n.summary), `<a href="#/news">News</a> › ${esc(n.cat)} · ${fmtDate(n.date)}`) + `
+      <article class="lesson-body"><p>${esc(n.body)}</p></article>
+      <div class="card" style="max-width:52rem;margin-top:1rem">
+        <h3>🤖 AI explanation</h3>
+        <p class="small">Ask the local AI model to explain this article for your level.</p>
+        <button id="sum">Explain it simply</button>
+        <div class="report" id="out" style="margin-top:.8rem"></div>
+      </div>`);
+    document.getElementById("sum").onclick = async e => {
+      const out = document.getElementById("out"), btn = e.target;
+      if (!AI.allow()){ out.innerHTML = `Daily AI limit reached on the Free plan. <a href="#/pricing">Upgrade</a> for unlimited use.`; return; }
+      btn.disabled = true; out.textContent = "Thinking…";
+      try {
+        await AI.status();
+        await AI.chat([{ role:"system", content:AI.systemPrompt(st().user && st().user.level) },
+          { role:"user", content:`Summarise this automotive article in 3 bullet points, then explain one key term for a learner.\n\nTitle: ${n.title}\n\n${n.body}` }],
+          t => out.textContent = t);
+      } catch(err){ out.innerHTML = aiError(err); }
+      btn.disabled = false;
+    };
+  }
+
+  function aiError(err){
+    return `<div class="notice bad">Could not reach the local AI (Ollama). Make sure Ollama is running on this computer and a model is installed, e.g. <span class="mono">ollama pull qwen3.5:0.8b</span>. <span class="small muted">(${esc(err.message)})</span></div>`;
+  }
+
+  /* ---------- simulators ---------- */
+  const SIMS = AX.sims;
+  function simulatorsPage(){
+    setTitle("Simulators");
+    render(head("Automotive Simulators", "Instead of only watching videos, interact with automotive systems — without expensive equipment.") + `
+      <div class="grid">${SIMS.map(s => s.soon
+        ? `<div class="card" style="opacity:.6"><span class="icon">${s.icon}</span><h3>${s.title}</h3><div class="tags"><span class="tag">Coming soon</span></div><p>${s.desc}</p></div>`
+        : `<a class="card" href="#/sim/${s.id}"><span class="icon">${s.icon}</span><h3>${s.title}</h3><div class="tags"><span class="tag ${s.free?'free':'premium'}">${s.free?'Free':'Premium'}</span></div><p>${s.desc}</p></a>`).join("")}</div>`);
+  }
+  function simPage(id){
+    const s = SIMS.find(x => x.id === id);
+    setTitle(s.title);
+    if (!s.free && !Store.isPremium()){
+      render(head(`${s.icon} ${s.title}`, s.desc, `<a href="#/simulators">Simulators</a>`) + `<div class="notice">Advanced simulators are part of Premium. <a href="#/pricing">See plans</a> — in this prototype you can switch plans for free.</div>`);
+      return;
+    }
+    const intro = {
+      can:"Three ECUs share one bus. Change engine speed, watch the frames in the trace, then disconnect an ECU or corrupt a CRC and see how the network reacts.",
+      ev:"Change the conditions and watch consumption and range update. Then run a trip until the battery reaches reserve.",
+      diag:"Send UDS requests to the engine ECU, inject a fault, read the trouble codes and clear them.",
+      gateway:"The instrument cluster sits on the slow body CAN but needs data from the powertrain CAN. Build the gateway routing table to meet every goal.",
+      arch:"The same car wired three ways. Switch architecture, then add a new feature and compare what it costs.",
+      fusa:"First rate hazards to find their ASIL. Then inject faults into an electric power steering system and add safety mechanisms until every fault ends safely.",
+      adas:"Pick a scenario and the weather, choose sensors and functions, then run it. Can the car stop in time?",
+      autosar:"Connect the software components, generate the RTE, then map runnables to OS tasks and check the timing."
+    }[id];
+    render(head(`${s.icon} ${s.title}`, intro, `<a href="#/simulators">Simulators</a>`) + `<div id="sim" class="sim-panel" data-theme="dark"></div>`);
+    const mod = { can:CanSim, ev:EvSim, diag:DiagSim, gateway:GatewaySim, arch:ArchSim, fusa:FusaSim, adas:AdasSim, autosar:AutosarSim }[id];
+    mod.mount(document.getElementById("sim"));
+    track("sim_open", { sim:id });
+    cleanup = () => mod.unmount();
+  }
+
+  /* ---------- community ---------- */
+  /* The forum is shared by every member and kept on the server. */
+  const countPost = () => { const f = st().flags; f.posts = (f.posts || 0) + 1; };
+  function communityPage(){
+    setTitle("Community");
+    let cat = "", sort = "top", all = null;
+    const my = seq;
+    render(head("Automotive Community", "Ask questions, share projects and help others. Earn reputation points for every contribution.") + `
+      <div class="split"><div>
+        <div class="filters" id="cats"><button class="pill on" data-c="">All</button>${AX.forumCategories.map(c => `<button class="pill" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+        <div class="row" style="margin-bottom:.8rem"><span class="muted small">Sort:</span><button class="pill on" data-s="top">Top</button><button class="pill" data-s="new">Newest</button></div>
+        <div id="list"></div>
+      </div>
+      <aside class="card sidebar">
+        <h3>Start a discussion</h3>
+        ${st().user ? `<form id="newT">
+          <label for="tCat">Category</label><select id="tCat">${AX.forumCategories.map(c => `<option>${esc(c)}</option>`).join("")}</select>
+          <label for="tTitle">Title</label><input id="tTitle" required maxlength="140">
+          <label for="tBody">Details</label><textarea id="tBody" required maxlength="4000"></textarea>
+          <button style="margin-top:.7rem">Post (+5 points)</button></form>` : needUser("post")}
+        <h3 style="margin-top:1rem">Reputation</h3>
+        <p class="small">Earn points for completing course chapters, answering questions, sharing resources and joining challenges.</p>
+      </aside></div>`);
+    const listEl = () => document.getElementById("list");
+    const draw = () => {
+      if (!all) return;
+      const list = all.filter(t => !cat || t.cat === cat).sort((a,b) => sort === "top" ? b.votes - a.votes : b.date.localeCompare(a.date));
+      listEl().innerHTML = list.map(t => `
+        <a class="card" href="#/thread/${esc(t.id)}" style="margin-bottom:.7rem"><div class="thread">
+          <div class="votes"><b>${t.votes}</b><span class="small muted">votes</span></div>
+          <div><h3 translate="no">${esc(t.title)}</h3><div class="tags"><span class="tag">${esc(t.cat)}</span><span class="tag">${t.replies === 1 ? "1 reply" : t.replies + " replies"}</span>${t.answered?`<span class="tag free">Answered</span>`:""}</div>
+          <p class="small">by ${esc(t.author)} · ${fmtDate(t.date)}</p></div></div></a>`).join("") || `<p class="muted">No discussions here yet. Start one!</p>`;
+    };
+    listEl().innerHTML = `<p class="muted">Loading…</p>`;
+    api("GET", "/api/forum").then(r => { if (still(my)){ all = r.threads; draw(); } })
+      .catch(() => { if (still(my)) listEl().innerHTML = `<div class="notice bad">Could not load the discussions. Is the AUTOLAXY server running?</div>`; });
+    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => { cat = b.dataset.c; document.querySelectorAll("#cats .pill").forEach(x => x.classList.toggle("on", x === b)); draw(); });
+    document.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { sort = b.dataset.s; document.querySelectorAll("[data-s]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
+    const form = document.getElementById("newT");
+    if (form) form.onsubmit = async e => {
+      e.preventDefault(); const b = form.querySelector("button"); b.disabled = true;
+      try {
+        const r = await api("POST", "/api/forum", { cat:form.tCat.value, title:form.tTitle.value.trim(), body:form.tBody.value.trim() });
+        countPost(); Store.addPoints(5, "discussion started"); track("post", { cat:form.tCat.value }); location.hash = "#/thread/" + r.id;
+      } catch(err){ b.disabled = false; toast(err.message); }
+    };
+  }
+
+  function threadPage(id){
+    setTitle("Community");
+    render(head("…", "", `<a href="#/community">Community</a>`) + `<p class="muted">Loading…</p>`);
+    const my = seq;
+    api("GET", "/api/forum/" + encodeURIComponent(id)).then(t => { if (still(my)) drawThread(t); }).catch(() => { if (still(my)) notFound(); });
+  }
+  function drawThread(t){
+    setTitle(t.title);
+    const s = st(), admin = Store.isAdmin();
+    const voteBtn = (rid, p) => `<div class="votes"><button type="button" class="${p.voted?'on':''}" data-v="${esc(rid)}" aria-label="Upvote" aria-pressed="${p.voted}">▲</button><b>${p.votes}</b></div>`;
+    const del = (rid, p) => p.mine || admin ? `<button type="button" class="ghost small" data-del="${esc(rid)}">Delete</button>` : "";
+    render(head(`<span translate="no">${esc(t.title)}</span>`, "", `<a href="#/community">Community</a> › ${esc(t.cat)}`) + `
+      <div class="card"><div class="thread">${voteBtn("", t)}<div style="flex:1">
+        <p class="small muted"><span translate="no">${esc(t.author)}</span> · ${fmtDate(t.date)} ${del("", t)}</p><p style="white-space:pre-wrap" translate="no">${esc(t.body)}</p></div></div></div>
+      <h2 style="margin-top:1.5rem">${t.replies.length === 1 ? "1 reply" : t.replies.length + " replies"}</h2>
+      ${t.replies.map(r => `<div class="reply ${r.accepted?'accepted':''}"><div class="thread">${voteBtn(r.id, r)}<div style="flex:1">
+        <p class="small muted"><span translate="no">${esc(r.author)}</span> · ${fmtDate(r.date)} ${r.accepted ? `· <b style="color:var(--green)">✓ Accepted answer</b>` : ""} ${del(r.id, r)}</p>
+        <p style="white-space:pre-wrap" translate="no">${esc(r.body)}</p>
+        ${t.mine && !r.accepted && !r.mine ? `<button type="button" class="ghost small" data-acc="${esc(r.id)}">Accept this answer</button>` : ""}</div></div></div>`).join("")}
+      <div class="card" style="margin-top:1rem">
+        <h3>Your answer</h3>
+        ${s.user ? `<form id="rep"><textarea id="rBody" required maxlength="4000" aria-label="Your answer"></textarea><button style="margin-top:.6rem">Post answer (+10 points)</button></form>` : needUser("answer")}
+      </div>`);
+    const act = async (fn, after) => { try { const r = await fn(); after ? after(r) : drawThread(r); } catch(err){ toast(err.message); } };
+    app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
+      if (!s.user){ toast(I18N.t("Log in to vote")); return; }
+      act(() => api("POST", `/api/forum/${t.id}/vote`, { reply:b.dataset.v || null }));
+    });
+    app.querySelectorAll("[data-acc]").forEach(b => b.onclick = () => act(() => api("POST", `/api/forum/${t.id}/accept`, { reply:b.dataset.acc })));
+    app.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+      const rid = b.dataset.del;
+      if (!confirm(I18N.t(rid ? "Delete this answer?" : "Delete this discussion and all its answers?"))) return;
+      act(() => api("DELETE", `/api/forum/${t.id}` + (rid ? "?reply=" + encodeURIComponent(rid) : "")),
+        () => { if (rid) threadPage(t.id); else location.hash = "#/community"; toast(I18N.t("Deleted")); });
+    });
+    const f = document.getElementById("rep");
+    if (f) f.onsubmit = e => {
+      e.preventDefault(); const body = f.rBody.value.trim(); if (!body) return;
+      act(() => api("POST", `/api/forum/${t.id}/reply`, { body }), r => { countPost(); Store.addPoints(10, "answer posted"); drawThread(r); });
+    };
+  }
+
+  /* ---------- AI assistant ---------- */
+  function aiPage(){
+    setTitle("AI Assistant");
+    const ask = new URLSearchParams(location.hash.split("?")[1] || "").get("ask");
+    render(head("AI Automotive Career Assistant", "Your personal guide: ask technical questions, analyse your CV and plan your path to a target role.") + `
+      <div class="row" id="aiBar"><span class="ai-status"><span class="dot" id="aiDot"></span><span id="aiTxt">Checking local AI…</span></span>
+        <select id="aiModel" style="width:auto" aria-label="AI model"></select><span class="small muted" id="aiLeft"></span></div>
+      <div class="tabs" role="tablist">
+        <button class="on" data-tab="chat" role="tab">💬 Learning Assistant</button>
+        <button data-tab="cv" role="tab">📄 CV Analyzer</button>
+        <button data-tab="road" role="tab">🗺️ Career Roadmap</button>
+      </div>
+      <div id="tab"></div>`);
+    const left = () => { const n = AI.left(); document.getElementById("aiLeft").textContent = n === Infinity ? "Unlimited (Premium)" : `${n} AI requests left today (Free plan)`; };
+    AI.status().then(s => {
+      const dot = document.getElementById("aiDot"); if (!dot) return;
+      dot.className = "dot " + (s.ok ? "on" : "off");
+      document.getElementById("aiTxt").textContent = s.ok ? "Local AI connected (Ollama)" : "Local AI offline — start Ollama to enable AI answers";
+      const sel = document.getElementById("aiModel");
+      sel.innerHTML = s.models.map(m => `<option ${m===s.model?'selected':''}>${esc(m)}</option>`).join("") || `<option>no model</option>`;
+      sel.onchange = () => { st().ai.model = sel.value; Store.save(); };
+    });
+    left();
+    const tabs = { chat:chatTab, cv:cvTab, road:roadTab };
+    document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
+      document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("on", x === b)); tabs[b.dataset.tab](left);
+    });
+    chatTab(left, ask);
+  }
+
+  let chatHistory = [];
+  function chatTab(left, ask){
+    const lvl = (st().user && st().user.level) || "Beginner";
+    const examples = ["What is the difference between CAN and LIN?","Explain how an ADAS camera works.","What is the role of a Vehicle System Architect?","Explain ISO 26262 with practical examples."];
+    document.getElementById("tab").innerHTML = `
+      <div class="split"><div class="chat">
+        <div class="chat-log" id="log" aria-live="polite"></div>
+        <form class="chat-form" id="cf"><input id="ci" placeholder="Ask anything about automotive engineering…" aria-label="Your question" autocomplete="off"><button>Send</button><button type="button" class="ghost" id="stop" hidden>Stop</button></form>
+      </div>
+      <aside class="card">
+        <label for="lv">Explain at my level</label>
+        <select id="lv">${Object.keys(AX.levels).map(l => `<option ${l===lvl?'selected':''}>${l}</option>`).join("")}</select>
+        <h3 style="margin-top:1rem">Try asking</h3>
+        ${examples.map(x => `<button class="ghost small" style="margin:.2rem 0;text-align:left" data-ex="${esc(x)}">${esc(x)}</button>`).join("")}
+        <p class="small muted" style="margin-top:1rem">Answers come from a local model and can be wrong. Check important facts against course material.</p>
+        <button class="ghost small" id="clr">Clear conversation</button>
+      </aside></div>`;
+    const log = document.getElementById("log"), input = document.getElementById("ci");
+    const paint = () => {
+      log.innerHTML = chatHistory.length ? chatHistory.map(m => `<div class="msg ${m.role==='user'?'user':'bot'}">${esc(m.content)}</div>`).join("")
+        : `<div class="msg bot ui">Hi! I'm your automotive learning assistant. Ask me about CAN, ADAS, EVs, AUTOSAR, functional safety or careers.</div>`;
+      log.scrollTop = log.scrollHeight;
+    };
+    let ctrl = null;
+    const sendQ = async q => {
+      q = q.trim(); if (!q || ctrl) return;
+      if (!AI.allow()){ chatHistory.push({ role:"user", content:q }, { role:"assistant", content:"You have used today's free AI requests. Upgrade to Premium for unlimited questions." }); paint(); return; }
+      left(); track("ai_question", {});
+      chatHistory.push({ role:"user", content:q }, { role:"assistant", content:"…" }); paint();
+      const bot = chatHistory[chatHistory.length-1], msgs = [{ role:"system", content:AI.systemPrompt(document.getElementById("lv").value) }, ...chatHistory.slice(-9, -1)];
+      ctrl = new AbortController(); document.getElementById("stop").hidden = false;
+      try { await AI.chat(msgs, t => { bot.content = t; const el = log.lastElementChild; if (el) { el.textContent = t; log.scrollTop = log.scrollHeight; } }, ctrl.signal); }
+      catch(e){ if (e.name !== "AbortError"){ bot.content = "⚠ Could not reach the local AI. Start Ollama and make sure a model is installed."; } }
+      ctrl = null; const sb = document.getElementById("stop"); if (sb) sb.hidden = true; paint();
+    };
+    document.getElementById("cf").onsubmit = e => { e.preventDefault(); const q = input.value; input.value = ""; sendQ(q); };
+    document.getElementById("stop").onclick = () => ctrl && ctrl.abort();
+    document.getElementById("clr").onclick = () => { chatHistory = []; paint(); };
+    document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => sendQ(b.dataset.ex));
+    cleanup = () => ctrl && ctrl.abort();
+    paint();
+    if (ask) sendQ(ask);
+  }
+
+  function analyseCv(text){
+    const skills = Object.entries(AX.skillKeywords).filter(([, re]) => re.test(text)).map(([k]) => k);
+    const degree = (text.match(/\b(ph\.?d|doctorate|master'?s?|msc|m\.sc|meng|bachelor'?s?|bsc|b\.sc|beng|engineering degree|dipl[oô]me d'ing[ée]nieur|licence)\b[^\n.]{0,80}/i) || [""])[0].trim();
+    const yearsM = [...text.matchAll(/(\d{1,2})\+?\s*(years?|yrs?|ans)\b/gi)].map(m => +m[1]).filter(n => n < 45);
+    const years = yearsM.length ? Math.max(...yearsM) : null;
+    const langs = ["C","C++","Python","MATLAB"].filter(s => skills.includes(s));
+    const autoSkills = skills.filter(s => !["C","C++","Python","MATLAB","Git","Testing"].includes(s));
+    const knowledge = autoSkills.length >= 8 ? "Advanced" : autoSkills.length >= 4 ? "Intermediate" : autoSkills.length >= 1 ? "Basic" : "None detected";
+    const paths = AX.roles.map(r => {
+      const have = r.needs.filter(n => skills.includes(n));
+      return { role:r, have, missing:r.needs.filter(n => !skills.includes(n)), score:have.length / r.needs.length };
+    }).sort((a,b) => b.score - a.score).slice(0, 3);
+    const missingAll = [...new Set(paths.flatMap(p => p.missing))];
+    const courses = AX.courses.filter(c => c.skills.some(s => missingAll.includes(s))).slice(0, 5);
+    return { skills, degree, years, langs, knowledge, paths, missing:missingAll, courses };
+  }
+
+  async function readFile(file){
+    if (/\.pdf$/i.test(file.name)){
+      if (!window.pdfjsLib){
+        await new Promise((ok, fail) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"; s.onload = ok; s.onerror = () => fail(new Error("Could not load the PDF reader. Check your internet connection or paste the text instead.")); document.head.appendChild(s); });
+        pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      }
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      let out = "";
+      for (let i = 1; i <= Math.min(pdf.numPages, 10); i++){ const pg = await pdf.getPage(i); out += (await pg.getTextContent()).items.map(x => x.str).join(" ") + "\n"; }
+      return out;
+    }
+    return file.text();
+  }
+
+  function cvTab(left){
+    document.getElementById("tab").innerHTML = `
+      <div class="split"><div>
+        <div class="card">
+          <h3>Upload or paste your CV</h3>
+          <p class="small">Your CV is processed in this browser and by the AI model running on this computer. It is not uploaded to any server.</p>
+          <label for="cvFile">CV file (PDF or TXT)</label><input type="file" id="cvFile" accept=".pdf,.txt,.md">
+          <label for="cvText">…or paste the text</label><textarea id="cvText" style="min-height:10rem" placeholder="Education, skills, experience…"></textarea>
+          <div class="row" style="margin-top:.7rem"><button id="go">Analyse my CV</button><button class="ghost" id="sample">Use a sample CV</button></div>
+          <p class="small muted" id="cvMsg"></p>
+        </div>
+        <div id="cvOut"></div>
+      </div>
+      <aside class="card"><h3>What the analyser checks</h3><ul class="small muted" style="padding-left:1.1rem">
+        <li>Educational background</li><li>Technical skills</li><li>Programming languages</li><li>Automotive knowledge</li><li>Professional experience</li><li>Missing skills for your best-fit roles</li></ul></aside></div>`;
+    const msg = document.getElementById("cvMsg");
+    document.getElementById("sample").onclick = () => {
+      document.getElementById("cvText").value = "Bachelor's degree in Electrical Engineering, 2025.\nExperience: 1 year as junior engineer at an electronics company.\nSkills: C, MATLAB, CANoe, basic CAN bus analysis, Git.\nProjects: Arduino-based temperature logger; final-year project on battery monitoring.";
+    };
+    document.getElementById("cvFile").onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      msg.textContent = "Reading " + f.name + "…";
+      try { document.getElementById("cvText").value = (await readFile(f)).trim(); msg.textContent = "File read. Press “Analyse my CV”."; }
+      catch(err){ msg.textContent = err.message; }
+    };
+    document.getElementById("go").onclick = () => {
+      const text = document.getElementById("cvText").value.trim();
+      if (text.length < 40){ msg.textContent = "Add a bit more of your CV so the analysis is meaningful."; return; }
+      msg.textContent = "";
+      const r = analyseCv(text), u = st().user;
+      track("cv_analyse", { top:r.paths[0] ? r.paths[0].role.title : "" });
+      if (u){ u.skills = r.skills; Store.save(); }
+      document.getElementById("cvOut").innerHTML = `
+        <div class="card" style="margin-top:1rem">
+          <h2>Career report</h2>
+          <h3>Candidate profile</h3>
+          <table class="small">
+            <tr><td>Degree</td><td>${esc(r.degree || "Not detected")}</td></tr>
+            <tr><td>Experience</td><td>${r.years !== null ? r.years + " year(s)" : "Not detected"}</td></tr>
+            <tr><td>Programming</td><td>${r.langs.join(", ") || "None detected"}</td></tr>
+            <tr><td>Automotive knowledge</td><td>${r.knowledge}</td></tr>
+          </table>
+          <h3 style="margin-top:1rem">Skills found</h3><div>${r.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("") || `<span class="muted small">No known skills detected.</span>`}</div>
+          <h3 style="margin-top:1rem">Potential career paths</h3>
+          ${r.paths.map(p => `<div style="margin:.6rem 0"><div class="row" style="justify-content:space-between"><b>${p.role.title}</b><span class="mono small">${Math.round(p.score*100)}% match</span></div>
+            <div class="progress"><span style="width:${p.score*100}%"></span></div>
+            <div style="margin-top:.3rem">${p.missing.map(m => `<span class="skill-chip miss">${esc(m)}</span>`).join("")}</div></div>`).join("")}
+          <h3 style="margin-top:1rem">Suggested courses</h3>
+          <ul>${r.courses.map(c => `<li><a href="#/course/${c.id}">${esc(c.title)}</a> <span class="muted small">— ${c.skills.filter(s => r.missing.includes(s)).join(", ")}</span></li>`).join("") || "<li>You already cover the skills of your top paths. Look at the Advanced courses.</li>"}</ul>
+          ${u ? `<p class="small muted">Your detected skills were saved to your profile and are used for job matching.</p>` : ""}
+          <hr style="border-color:var(--line);margin:1rem 0">
+          <h3>🤖 AI career advice</h3>
+          <button id="aiCv">Write personal advice with AI</button>
+          <div class="report" id="aiCvOut" style="margin-top:.8rem"></div>
+        </div>`;
+      document.getElementById("aiCv").onclick = async e => {
+        const out = document.getElementById("aiCvOut");
+        if (!AI.allow()){ out.innerHTML = `Daily AI limit reached on the Free plan. <a href="#/pricing">Upgrade</a> for the full CV analyser.`; return; }
+        left(); e.target.disabled = true; out.textContent = "Reading your CV…";
+        try {
+          await AI.status();
+          await AI.chat([{ role:"system", content:"You are an automotive career coach. Be specific, encouraging and honest. Plain text, short sections." },
+            { role:"user", content:`CV text:\n${text.slice(0, 6000)}\n\nDetected skills: ${r.skills.join(", ")}\nBest-fit roles: ${r.paths.map(p=>p.role.title).join(", ")}\nMissing skills: ${r.missing.join(", ")}\n\nWrite: 1) a two-sentence profile summary, 2) the three strongest points, 3) the three most important gaps and how to close them in the next 3 months, 4) one tip for the CV itself.` }],
+            t => out.textContent = t);
+        } catch(err){ out.innerHTML = aiError(err); }
+        e.target.disabled = false;
+      };
+    };
+  }
+
+  /* A roadmap step links to the published course whose title matches the step (either contains the other), if any. */
+  function stepCourse(step){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const t = norm(step);
+    return AX.courses.find(c => { const n = norm(c.title); return c.published !== false && n.length > 2 && (n.includes(t) || t.includes(n)); });
+  }
+
+  function roadTab(left){
+    const s = st(), cur = s.roadmap || AX.roles[0].id;
+    document.getElementById("tab").innerHTML = `
+      <div class="split"><div>
+        <label for="role">Target position</label>
+        <select id="role" style="max-width:26rem">${AX.roles.map(r => `<option value="${r.id}" ${r.id===cur?'selected':''}>${r.title}</option>`).join("")}</select>
+        <div id="road" style="margin-top:1rem"></div>
+      </div>
+      <aside class="card"><h3>How it works</h3><p class="small">Choose the role you want. Each step links to a course. Steps turn green when you finish the course; the roadmap tracks your progress automatically.</p>
+      ${Store.isPremium() ? "" : `<p class="small">Premium adds AI-personalised advice for each roadmap.</p>`}</aside></div>`;
+    const draw = () => {
+      const r = AX.roles.find(x => x.id === document.getElementById("role").value);
+      s.roadmap = r.id; Store.save();
+      const steps = r.steps.map(([t]) => { const c = stepCourse(t), p = c && Store.prog(c.id); return { t, c, done: !!(p && p.certifiedAt), pct: c ? Store.percent(c) : 0 }; });
+      const doneN = steps.filter(x => x.done).length;
+      const teach = Store.recommend(skillSet(r.needs)).filter(x => !steps.some(y => y.c && y.c.id === x.c.id)).sort((a, b) => Object.keys(AX.levels).indexOf(a.c.level) - Object.keys(AX.levels).indexOf(b.c.level));
+      document.getElementById("road").innerHTML = `
+        <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${r.title}</h2><span class="mono">${doneN}/${steps.length} steps</span></div>
+        <div class="progress" style="margin:.7rem 0"><span style="width:${doneN/steps.length*100}%"></span></div>
+        <p class="small">Key skills: ${r.needs.map(n => `<span class="skill-chip ${Store.mySkills().includes(n)?'':'miss'}">${esc(n)}</span>`).join("")}</p></div>
+        <ol class="road" style="margin-top:1rem">${steps.map((x, i) => `<li class="${x.done?'done':''}" data-n="${i+1}">
+          <b>${esc(x.t)}</b><br>${x.c ? `<a href="#/course/${esc(x.c.id)}" class="small">${esc(x.c.title)}</a>
+          <span class="small muted"> · ${x.done ? "completed" : x.pct ? Math.round(x.pct*100) + "% done" : "not started"}</span>` : `<span class="small muted">Course coming soon</span>`}</li>`).join("")}</ol>
+        ${teach.length ? `<h3 style="margin-top:1.4rem">Courses that teach these key skills</h3>${recCards(teach)}` : ""}
+        ${Store.isPremium() ? `<button id="aiRoad" style="margin-top:1rem">🤖 Personal advice for this roadmap</button><div class="report" id="aiRoadOut" style="margin-top:.8rem"></div>` : ""}
+        <p style="margin-top:1rem"><a href="#/jobs">See ${r.title} jobs →</a></p>`;
+      const b = document.getElementById("aiRoad");
+      if (b) b.onclick = async () => {
+        const out = document.getElementById("aiRoadOut"); b.disabled = true; out.textContent = "Planning…";
+        try { await AI.status(); await AI.chat([{ role:"system", content:"You are an automotive career coach. Plain text, concise." },
+          { role:"user", content:`I want to become a ${r.title}. My current skills: ${Store.mySkills().join(", ") || "none yet"}. My roadmap: ${r.steps.map(x=>x[0]).join(" → ")}. Give a 12-week weekly study plan and one practical project idea.` }], t => out.textContent = t); }
+        catch(err){ out.innerHTML = aiError(err); }
+        b.disabled = false;
+      };
+    };
+    document.getElementById("role").onchange = draw;
+    draw();
+  }
+
+  /* ---------- jobs ---------- */
+  function jobsPage(){
+    setTitle("Jobs");
+    const mine = Store.mySkills();
+    const countries = [...new Set(AX.jobs.map(j => j.country))].sort(), specs = [...new Set(AX.jobs.map(j => j.spec))].sort();
+    const f = { text:"", country:"", spec:"", type:"", level:"", remote:false, sort:mine.length ? "match" : "new" };
+    render(head("Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY.") + `
+      <div class="notice small">Sample listings with fictional companies, to show how matching works. The live portal will aggregate jobs from authorised job APIs.</div>
+      ${mine.length ? `<div class="card" style="margin-bottom:1rem"><b>Your skills used for matching:</b> ${mine.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>`
+        : `<div class="notice">Finish courses or run the <a href="#/ai">CV Analyzer</a> to get AI job matching.</div>`}
+      <div class="filters">
+        <input id="jText" placeholder="Search title or skill" aria-label="Search jobs">
+        <select id="jCountry" aria-label="Country"><option value="">All countries</option>${countries.map(c => `<option>${c}</option>`).join("")}</select>
+        <select id="jSpec" aria-label="Specialisation"><option value="">All specialisations</option>${specs.map(c => `<option>${c}</option>`).join("")}</select>
+        <select id="jType" aria-label="Type"><option value="">All types</option><option>Full-time</option><option>Internship</option><option>Graduate</option></select>
+        <select id="jLevel" aria-label="Level"><option value="">All levels</option><option>Entry</option><option>Mid</option><option>Senior</option></select>
+        <label class="row" style="margin:0"><input type="checkbox" id="jRemote"> Remote only</label>
+        <select id="jSort" aria-label="Sort"><option value="match">Best match</option><option value="new">Default order</option></select>
+      </div>
+      <div class="grid two" id="list"></div>`);
+    const draw = () => {
+      const list = AX.jobs.map(j => ({ j, m: j.skills.filter(s => mine.includes(s)).length / j.skills.length }))
+        .filter(({j}) => (!f.text || (j.title + j.skills.join(" ") + j.company).toLowerCase().includes(f.text.toLowerCase()))
+          && (!f.country || j.country === f.country) && (!f.spec || j.spec === f.spec) && (!f.type || j.type === f.type)
+          && (!f.level || j.level === f.level) && (!f.remote || j.remote));
+      if (f.sort === "match") list.sort((a,b) => b.m - a.m);
+      document.getElementById("list").innerHTML = list.map(({j, m}) => `
+        <div class="card">
+          ${mine.length ? `<span class="lock mono" style="color:${m>=.5?'var(--green)':m>0?'var(--amber)':'var(--muted)'}">${Math.round(m*100)}% match</span>` : ""}
+          <h3 style="padding-right:5.5rem" translate="no">${esc(j.title)}</h3>
+          <p class="small" style="margin:0">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</p>
+          <div class="tags"><span class="tag">${j.type}</span><span class="tag">${j.level}</span>${j.remote?`<span class="tag free">Remote</span>`:""}<span class="tag">${esc(j.spec)}</span></div>
+          <div>${j.skills.map(s => `<span class="skill-chip ${mine.length && !mine.includes(s) ? 'miss' : ''}">${esc(s)}</span>`).join("")}</div>
+          <button class="ghost small" style="margin-top:.6rem" data-j="${j.id}">View details</button>
+          <div class="small muted" id="d-${j.id}" hidden style="margin-top:.5rem">Sample listing: the live portal links to the employer's application page.
+            ${j.skills.filter(s => !mine.includes(s)).length ? `To strengthen your application, study: ${AX.courses.filter(c => c.skills.some(s => j.skills.includes(s) && !mine.includes(s))).map(c => `<a href="#/course/${c.id}">${esc(c.title)}</a>`).join(", ")}.` : "You have every listed skill."}</div>
+        </div>`).join("") || `<p class="muted">No jobs match these filters.</p>`;
+      document.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { const d = document.getElementById("d-" + b.dataset.j); d.hidden = !d.hidden; });
+    };
+    let tt;
+    const bind = (id, key, prop="value") => { const el = document.getElementById(id); el[prop] = f[key]; el.oninput = () => {
+      f[key] = el[prop]; draw();
+      if (key === "spec" || key === "country"){ clearTimeout(tt); tt = setTimeout(() => track("job_search", { spec:f.spec, country:f.country }), 800); }
+    }; };
+    bind("jText","text"); bind("jCountry","country"); bind("jSpec","spec"); bind("jType","type"); bind("jLevel","level"); bind("jRemote","remote","checked"); bind("jSort","sort");
+    draw();
+  }
+
+  /* ---------- challenges ---------- */
+  function myChallengeTotal(){ return Object.values(st().challenges).reduce((a,b) => a + b, 0); }
+  function challengesPage(){
+    setTitle("Challenges");
+    const me = st().user ? st().user.name : "You";
+    const board = [...AX.leaders.map(([n,s]) => ({ n, s })), { n:me, s:myChallengeTotal(), me:true }].sort((a,b) => b.s - a.s);
+    render(head("Challenges & Certifications", "Monthly competitions. Answer fast and accurately to climb the leaderboard and earn badges.") + `
+      <div class="split"><div><div class="grid">${AX.challenges.map(c => {
+        const best = st().challenges[c.id];
+        return `<a class="card" href="#/challenge/${c.id}"><span class="icon">${c.icon}</span><h3>${c.title}</h3>
+          <div class="tags"><span class="tag">${c.month}</span><span class="tag">${c.questions.length} questions</span><span class="tag">${c.minutes} min</span></div>
+          <p>${best !== undefined ? `Your best: <b>${best} pts</b>` : "Not attempted yet"}</p></a>`; }).join("")}</div></div>
+      <aside class="card sidebar"><h3>🏆 Leaderboard — December 2026</h3>
+        <table class="lb small"><tr><th>#</th><th>Player</th><th>Points</th></tr>
+        ${board.map((r, i) => `<tr class="${r.me?'me':''}"><td>${i+1}</td><td>${esc(r.n)}${r.me?" (you)":""}</td><td>${r.s}</td></tr>`).join("")}</table>
+        <p class="small muted">Other players are sample entries in this prototype.</p></aside></div>`);
+  }
+
+  function challengePage(id){
+    const c = AX.challenges.find(x => x.id === id); if (!c) return notFound();
+    setTitle(c.title);
+    render(head(`${c.icon} ${c.title}`, `${c.questions.length} questions · ${c.minutes} minutes. 20 points per correct answer plus a time bonus.`, `<a href="#/challenges">Challenges</a>`) + `
+      <div id="cz"><button id="start">Start challenge</button></div>`);
+    document.getElementById("start").onclick = () => {
+      let left = c.minutes * 60, finished = false;
+      const box = document.getElementById("cz");
+      box.innerHTML = `<p class="mono" id="timer" style="font-size:1.4rem;color:var(--amber)"></p><div style="max-width:48rem">${quizForm(c.questions, (score, form) => {
+        finished = true; clearInterval(iv);
+        const correct = Math.round(score * c.questions.length), pts = correct*20 + (correct ? Math.round(left/4) : 0);
+        const best = st().challenges[id];
+        if (best === undefined || pts > best){ st().challenges[id] = pts; Store.save(); if (best === undefined) Store.addPoints(15, "challenge completed"); }
+        track("challenge", { id, score:pts });
+        form.insertAdjacentHTML("beforeend", `<div class="notice ok"><b>${correct}/${c.questions.length} correct · ${pts} points</b>${best !== undefined && pts <= best ? ` (your best is ${best})` : " — new personal best!"}</div><a class="btn" href="#/challenges">See the leaderboard</a>`);
+      }, "Finish")}</div>`;
+      const tick = () => {
+        const el = document.getElementById("timer"); if (!el){ clearInterval(iv); return; }
+        el.textContent = `⏱ ${Math.floor(left/60)}:${String(left%60).padStart(2,"0")}`;
+        if (left-- <= 0 && !finished){
+          clearInterval(iv);
+          const form = box.querySelector("form");
+          form.querySelectorAll("input[required]").forEach(x => x.required = false); // unanswered = wrong
+          toast("Time is up!"); form.requestSubmit();
+        }
+      };
+      const iv = setInterval(tick, 1000); tick();
+      cleanup = () => clearInterval(iv);
+    };
+  }
+
+  /* ---------- pricing ---------- */
+  function pricingPage(){
+    setTitle("Pricing");
+    const plan = st().plan;
+    render(head("Plans & Pricing", "Start free. Upgrade when you want advanced courses, simulators and unlimited AI.") + `
+      ${Store.hasFullAccess() ? `<div class="notice ok"><b>⭐ You have full access.</b> ${accessText()}</div>`
+        : `<div class="notice small">Prototype: payments are not connected yet. Switching plans here is free and only unlocks features in this browser.</div>${couponBox()}`}
+      <div class="grid">${AX.pricing.map(p => `<div class="card plan ${p.id===plan?'current':''}">
+        <h3>${p.name}</h3><div class="price">$${p.price.toFixed(2)}<small> / month</small></div>
+        <p>${p.blurb}</p><ul class="small" style="padding-left:1.1rem">${p.features.map(f => `<li>${f}</li>`).join("")}</ul>
+        ${Store.hasFullAccess() ? "" : p.id === plan ? `<button disabled>Current plan</button>` : `<button data-plan="${p.id}">${p.price ? "Switch (demo)" : "Switch to Free"}</button>`}
+      </div>`).join("")}</div>
+      <p class="small muted">Annual subscriptions will get a discount. Prices are initial hypotheses, not yet market-validated.</p>
+      <h2 style="margin-top:2rem">Free vs Premium</h2>
+      <div class="card"><table class="compare"><tr><th>Feature</th><th>Free</th><th>Premium</th></tr>
+        ${AX.comparison.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("")}</table></div>
+      <h2 style="margin-top:2rem">For companies</h2>
+      <div class="grid"><div class="card"><h3>Corporate training</h3><p>Training packages for engineering teams.</p></div>
+        <div class="card"><h3>Featured job ads</h3><p>Reach automotive talent worldwide.</p></div>
+        <div class="card"><h3>Sponsored content</h3><p>Educational content for automotive technology companies.</p></div></div>`);
+    document.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { st().plan = b.dataset.plan; Store.save(); toast(`You are now on the ${AX.pricing.find(p => p.id === b.dataset.plan).name} plan`); pricingPage(); updateChip(); });
+    bindCoupon(pricingPage);
+  }
+
+  /* ---------- coupon codes ---------- */
+  function accessText(){
+    const a = Store.account() || {};
+    if (a.source === "coupon") return a.until ? `Unlocked with a coupon until ${new Date(a.until*1000).toLocaleDateString(I18N.locale(), { day:"numeric", month:"long", year:"numeric" })}.` : "Unlocked for good with a coupon.";
+    if (a.source === "admin") return "You are an administrator.";
+    return "An administrator unlocked every feature for your account — no plan needed.";
+  }
+  function couponBox(){
+    if (serverCfg.offline) return "";
+    return `<form class="card row" id="cpF" style="margin:1rem 0;max-width:34rem">
+      <label for="cpC" style="margin:0;flex-basis:100%">Have a coupon code?</label>
+      <input id="cpC" required maxlength="24" autocomplete="off" placeholder="e.g. WELCOME30" style="flex:1;min-width:10rem;text-transform:uppercase">
+      <button>Redeem</button><span class="small" id="cpM" style="flex-basis:100%"></span></form>`;
+  }
+  function bindCoupon(after){
+    const f = document.getElementById("cpF"); if (!f) return;
+    f.onsubmit = async e => {
+      e.preventDefault(); const m = document.getElementById("cpM");
+      if (!st().user){ m.innerHTML = `Please <a href="#/profile">sign in</a> first, then redeem the code.`; return; }
+      try {
+        const r = await api("POST", "/api/redeem", { code:f.cpC.value });
+        Store.useAccount(r); track("coupon", {}); updateChip(); await loadCourses();
+        toast(r.days ? `Full access unlocked for ${r.days} days` : "Full access unlocked"); after();
+      } catch(err){ m.textContent = err.message; m.style.color = "var(--red)"; }
+    };
+  }
+
+  /* ---------- search (top bar 🔍, or press "/") ---------- */
+  const fold = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const plainText = new WeakMap();
+  function lessonText(l){
+    if (!plainText.has(l)){
+      const html = l.html ? AXRich.clean(l.html) : md(l.body || "");   // DOMParser never runs scripts
+      plainText.set(l, (new DOMParser().parseFromString(html, "text/html").body.textContent || "").replace(/\s+/g, " ").trim());
+    }
+    return plainText.get(l);
+  }
+  /* Escaped text with every searched word marked. */
+  function marked(text, words){
+    const f = fold(text), hits = [];
+    words.forEach(w => { for (let i = f.indexOf(w); i >= 0 && hits.length < 50; i = f.indexOf(w, i + w.length)) hits.push([i, i + w.length]); });
+    hits.sort((a, b) => a[0] - b[0]);
+    let out = "", at = 0;
+    hits.forEach(([a, b]) => { if (a < at) return; out += esc(text.slice(at, a)) + "<mark>" + esc(text.slice(a, b)) + "</mark>"; at = b; });
+    return out + esc(text.slice(at));
+  }
+  function snippet(text, words){
+    const i = Math.max(0, fold(text).indexOf(words[0]));
+    const a = Math.max(0, i - 70), b = Math.min(text.length, i + 130);
+    return (a ? "…" : "") + marked(text.slice(a, b), words) + (b < text.length ? "…" : "");
+  }
+  document.addEventListener("keydown", e => {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target; if (t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault(); if (curPath() !== "/search") location.hash = "#/search"; else document.getElementById("sQ").focus();
+  });
+  function searchPage(){
+    setTitle("Search");
+    const q0 = new URLSearchParams(location.hash.split("?")[1] || "").get("q") || "";
+    render(head("Search", "Courses, lessons, simulators, news, discussions, jobs and challenges.") + `
+      <input id="sQ" type="search" value="${esc(q0)}" placeholder="What are you looking for?" aria-label="Search the platform" autocomplete="off" class="search-big">
+      <div id="sOut" style="margin-top:1.2rem"></div>`);
+    const my = seq, inp = document.getElementById("sQ");
+    let forum = [];
+    if (!serverCfg.offline) api("GET", "/api/forum").then(r => { if (still(my)){ forum = r.threads; run(); } }).catch(() => {});
+    const both = (...xs) => xs.map(x => x + " " + I18N.t(x)).join(" ");   // the English text and its translation both match
+    const pages = [["Academy","#/academy"],["Simulators","#/simulators"],["News","#/news"],["Community","#/community"],["AI Assistant","#/ai"],
+      ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Check a certificate","#/verify"]];
+    // the information pages, with their titles in every language, are the links in the footer
+    const info = [...document.querySelectorAll(".sitefoot [data-page]")].map(a => ({ href:a.getAttribute("href"), label:a.textContent, all:Object.values(JSON.parse(a.dataset.l)).join(" ") }));
+    function run(){
+      const q = inp.value.trim(), out = document.getElementById("sOut");
+      history.replaceState(null, "", "#/search" + (q ? "?q=" + encodeURIComponent(q) : ""));
+      const words = fold(q).split(/\s+/).filter(Boolean);
+      if (q.length < 2){ out.innerHTML = `<p class="muted">Type at least 2 letters.</p>`; return; }
+      const has = text => { const t = fold(text); return words.every(w => t.includes(w)); };
+      const groups = [];
+      const add = (title, items) => { if (items.length) groups.push([title, items]); };
+      add("Pages", pages.filter(([l]) => has(both(l))).map(([l, h]) => `<a class="search-hit" href="${h}"><b>${l}</b></a>`)
+        .concat(info.filter(p => has(p.all)).map(p => `<a class="search-hit" href="${p.href}"><b translate="no">${marked(p.label, words)}</b></a>`)));
+      add("Courses", AX.courses.filter(c => has([c.title, c.desc, c.category, I18N.t(c.category), c.level, I18N.t(c.level), ...c.skills].join(" "))).map(c =>
+        `<a class="search-hit" href="#/course/${c.id}"><b><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${marked(c.title, words)}</span></b>
+          <span class="small muted"><span>${esc(c.category)}</span> · <span>${c.level}</span></span>${c.desc ? `<p class="small" translate="no">${snippet(c.desc, words)}</p>` : ""}</a>`));
+      const lessons = [];
+      AX.courses.forEach(c => (c.chapters || []).forEach((ch, ci) => ch.lessons.forEach((l, li) => {
+        const text = lessonText(l);
+        if (has(l.title + " " + text)) lessons.push(`<a class="search-hit" href="#/lesson/${c.id}/${ci}/${li}"><b><span translate="no">${marked(l.title, words)}</span>${lessonOpen(c, ci, li) ? "" : " 🔒"}</b>
+          <span class="small muted" translate="no">${esc(c.title)} › ${esc(ch.title)}</span>${text ? `<p class="small" translate="no">${snippet(text, words)}</p>` : ""}</a>`);
+      })));
+      add("Lessons", lessons);
+      add("Simulators", AX.sims.filter(s => !s.soon && has(both(s.title, s.desc))).map(s =>
+        `<a class="search-hit" href="#/sim/${s.id}"><b><span aria-hidden="true">${s.icon}</span> ${s.title}</b><p class="small">${s.desc}</p></a>`));
+      add("News", AX.news.filter(n => has(both(n.title, n.summary, n.cat) + " " + n.body)).map(n =>
+        `<a class="search-hit" href="#/article/${n.id}"><b>${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
+      add("Discussions", forum.filter(t => has(t.title + " " + both(t.cat))).map(t =>
+        `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted"><span>${esc(t.cat)}</span> · <span>${t.replies === 1 ? "1 reply" : t.replies + " replies"}</span></span></a>`));
+      add("Jobs", AX.jobs.filter(j => has(both(j.title, j.spec, j.type) + " " + [j.company, j.city, j.country, I18N.t(j.country), ...j.skills].join(" "))).map(j =>
+        `<a class="search-hit" href="#/jobs"><b translate="no">${marked(j.title, words)}</b><span class="small muted" translate="no">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</span></a>`));
+      add("Challenges", AX.challenges.filter(c => has(both(c.title))).map(c =>
+        `<a class="search-hit" href="#/challenge/${c.id}"><b><span aria-hidden="true">${c.icon}</span> ${c.title}</b></a>`));
+      const total = groups.reduce((n, g) => n + g[1].length, 0);
+      out.innerHTML = !total ? `<p class="muted">No results. Try another word.</p>`
+        : `<p class="small muted">${total === 1 ? "1 result" : total + " results"}</p>` + groups.map(([title, items]) => `<section class="search-group">
+            <h2>${title} <span class="count">${items.length}</span></h2><div class="search-list">${items.slice(0, 12).join("")}</div>
+            ${items.length > 12 ? `<p class="small muted">${items.length - 12} more. Add a word to narrow the search.</p>` : ""}</section>`).join("");
+    }
+    let t; inp.oninput = () => { clearTimeout(t); t = setTimeout(run, 150); };
+    inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
+    run();
+  }
+
+  /* ---------- profile ---------- */
+  /* Bookmarks and notes: one folder per course with everything the learner kept in it, in the order of the course.
+     Only the courses in the learner's language. onlyId: just the folder of that course. */
+  function noteFolders(onlyId){
+    const s = st(), keys = new Set([...Object.keys(s.bookmarks).filter(k => s.bookmarks[k].on), ...Object.keys(s.notes).filter(k => s.notes[k].text.trim())]);
+    const folders = new Map();
+    keys.forEach(k => {
+      const [pk, pos] = k.split("|"), [cid, lang] = pk.split("@");
+      if (!pos || (lang || "en") !== I18N.lang || (onlyId && cid !== onlyId)) return;   // no position: a favorite course
+      const c = course(cid), [ci, li] = pos.split("-").map(Number), l = c && c.chapters && c.chapters[ci] && c.chapters[ci].lessons[li];
+      if (!l) return;   // the lesson was removed from the course
+      if (!folders.has(cid)) folders.set(cid, { c, t:0, rows:[] });
+      const f = folders.get(cid);
+      f.rows.push({ ci, li, l, on:Store.bookmarked(k), note:Store.note(k).trim() });
+      f.t = Math.max(f.t, (s.bookmarks[k] || {}).t || 0, (s.notes[k] || {}).t || 0);
+    });
+    folders.forEach(f => f.rows.sort((a, b) => a.ci - b.ci || a.li - b.li));
+    return [...folders.values()].sort((a, b) => b.t - a.t);
+  }
+  function folderHtml(f, open){
+    const notes = f.rows.filter(r => r.note).length, marks = f.rows.filter(r => r.on).length;
+    const count = (n, one, many) => n ? `<span class="tag">${n === 1 ? one : n + " " + many}</span>` : "";
+    return `<details class="note-folder" ${open ? "open" : ""}>
+      <summary><span aria-hidden="true">📁</span> <b translate="no">${esc(f.c.title)}</b> ${count(notes, "1 note", "notes")} ${count(marks, "1 bookmark", "bookmarks")}</summary>
+      ${notes ? `<button type="button" class="ghost small" data-pdf="${f.c.id}">⬇ Download my notes (PDF)</button>` : ""}
+      <ul class="saved-list">${f.rows.map(r => `<li>
+        <span class="small muted">Chapter ${r.ci + 1}</span> <span class="small muted" aria-hidden="true">›</span>
+        <a href="#/lesson/${f.c.id}/${r.ci}/${r.li}">${r.on ? "★ " : ""}<span translate="no">${esc(r.l.title)}</span></a>
+        ${r.note ? `<p translate="no">${esc(r.note)}</p>` : ""}</li>`).join("")}</ul></details>`;
+  }
+  function savedLessons(){
+    const fs = noteFolders();
+    return fs.length ? fs.map(f => folderHtml(f, fs.length === 1)).join("")
+      : `<p class="small">Use ☆ Bookmark and 📝 My notes on any lesson. You find them here, in one folder per course.</p>`;
+  }
+  function download(blob, name){
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+  async function notesDownload(id, btn){
+    if (saveNote) saveNote();
+    const f = noteFolders(id)[0]; if (!f) return;
+    btn.disabled = true;
+    try {
+      download(await notesPdf({ title:f.c.title, sub:[I18N.t("My notes"), st().user.name, fmtDate(today())].join(" · "),
+        items:f.rows.filter(r => r.note).map(r => ({ label:I18N.t("Chapter " + (r.ci + 1)), head:r.l.title, text:r.note })) }),
+        id.replace(/^c-/, "") + "-notes.pdf");
+    } catch(e){ toast("The PDF could not be made."); }
+    btn.disabled = false;
+  }
+  function profilePage(){
+    const s = st(), u = s.user;
+    setTitle(u ? "My profile" : "Log in");
+    if (!u) return signInPage();
+    const mode = sessionStorage.getItem("ax_auth"); sessionStorage.removeItem("ax_auth");
+    if (!u.role){
+      // Signed in with Google/LinkedIn but not signed up on AUTOLAXY yet: create the account, once.
+      const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
+      render(head("Create your account", "One last step. You only do this once: next time, just log in.") + `
+        <form class="card" id="su" style="max-width:34rem">
+          ${mode === "login" ? `<div class="notice small" style="margin-top:0">No AUTOLAXY account was found for this e-mail yet, so let's create one.</div>` : ""}
+          <p class="small muted">${u.provider === "linkedin" ? "LinkedIn account" : u.provider === "google" ? "Google account" : "Test account"}: <b>${esc(u.email)}</b></p>
+          <label for="sName">Name (shown on certificates and posts)</label><input id="sName" required maxlength="60" autocomplete="name" value="${esc(u.name)}">
+          <label for="sRole">I am a…</label><select id="sRole">${roles.map(r => `<option value="${r}">${r}</option>`).join("")}</select>
+          <label for="sLevel">My level</label><select id="sLevel">${Object.entries(AX.levels).map(([k,v]) => `<option value="${k}">${k} — ${v}</option>`).join("")}</select>
+          <label for="sCountry">Country</label><input id="sCountry" maxlength="60" autocomplete="country-name">
+          <button style="margin-top:.8rem">Create my account</button>
+          <button type="button" class="ghost" id="suCancel" style="margin-top:.8rem">Cancel</button>
+        </form>`);
+      document.getElementById("su").onsubmit = async e => {
+        e.preventDefault(); const f = e.target, b = f.querySelector("button");
+        const prof = { name:f.sName.value.trim() || u.name, role:f.sRole.value, level:f.sLevel.value, country:f.sCountry.value.trim(), lang:I18N.lang };
+        b.disabled = true;
+        try { await api("POST", "/api/profile", prof); }
+        catch(err){ b.disabled = false; toast(err.message); return; }
+        Object.assign(u, prof);
+        track("signup", { role:u.role, level:u.level });
+        Store.save(); Store.addPoints(10, "welcome to AUTOLAXY"); profilePage(); updateChip();
+      };
+      document.getElementById("suCancel").onclick = async () => {
+        try { await api("POST", "/auth/logout"); } catch(e){}
+        Store.useAccount(null); await loadCourses(); updateChip(); profilePage();
+      };
+      return;
+    }
+    if (mode) toast(`Welcome back, ${u.name.split(" ")[0]}!`);
+    const certs = Store.completedCourses(), badges = Store.badges();
+    const started = AX.courses.filter(c => Store.percent(c) > 0);
+    render(head(`Hello, ${esc(u.name)}`, `${esc(u.role)} · ${esc(u.level)}${u.country ? " · " + esc(u.country) : ""} · Member since ${fmtDate(u.joined)}`) + `
+      <div class="card row" style="justify-content:space-between;margin-bottom:1rem">
+        <span class="row">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="40" height="40" referrerpolicy="no-referrer" style="border-radius:50%">` : ""}
+          <span>Signed in with <b>${u.provider === "linkedin" ? "LinkedIn" : u.provider === "google" ? "Google" : "test login"}</b> · ${esc(u.email)}
+          ${Store.hasFullAccess() ? `<br><span class="tag premium">⭐ Full access${Store.isAdmin() ? " · Admin" : ""}</span>` : ""}</span></span>
+        <span class="row">${Store.isAdmin() ? `<a class="btn small" href="/admin.html" target="_blank" rel="noopener">Admin area ↗</a>` : ""}<button class="ghost small" id="out">Sign out</button></span>
+      </div>
+      ${Store.hasFullAccess() ? (Store.account().source === "coupon" ? `<p class="small muted">${accessText()}</p>` : "") : couponBox()}
+      <div class="stats">
+        <div class="card"><div class="stat">${s.points}</div><div class="muted small">Reputation points</div></div>
+        <div class="card"><div class="stat">${certs.length}</div><div class="muted small">Certificates</div></div>
+        <div class="card"><div class="stat">${started.length}</div><div class="muted small">Courses started</div></div>
+        <div class="card"><div class="stat">${Store.hasFullAccess() ? "Full access" : AX.pricing.find(p=>p.id===s.plan).name}</div><div class="muted small">${Store.hasFullAccess() ? "Everything unlocked, no limits" : `Plan · <a href="#/pricing">change</a>`}</div></div>
+      </div>
+      <div class="grid two" style="margin-top:1rem">
+        <div class="card"><h3>My courses</h3>${started.length ? started.map(c => `<div style="margin:.6rem 0"><a href="#/course/${c.id}">${esc(c.title)}</a>
+          <div class="progress"><span style="width:${Store.percent(c)*100}%"></span></div></div>`).join("") : `<p>No course started yet. <a href="#/academy">Browse the Academy</a>.</p>`}</div>
+        <div class="card"><h3>Favorite courses</h3>${(favs => favs.length ? `<ul class="fav-list">${favs.map(c => `<li><a href="#/course/${c.id}" translate="no">${esc(c.title)}</a> ${favBtn(c)}</li>`).join("")}</ul>`
+          : `<p class="small">Use ♡ on a course to find it here.</p>`)(AX.courses.filter(c => Store.bookmarked(c.id)))}</div>
+        <div class="card"><h3>Certificates</h3>${certs.length ? `<ul>${certs.map(c => `<li><a href="#/certificate/${c.id}">${esc(c.title)}</a></li>`).join("")}</ul>` : `<p>Pass a final exam to earn your first certificate.</p>`}</div>
+        <div class="card"><h3>Badges</h3>${badges.map(b => `<span class="badge ${b.got?'':'locked'}" title="${b.got?'Earned':'Not earned yet'}">${b.icon} ${b.name}</span>`).join("")}</div>
+        <div class="card"><h3>My skills</h3>${Store.mySkills().map(x => `<span class="skill-chip">${esc(x)}</span>`).join("") || `<p class="small">Complete courses or run the <a href="#/ai">CV Analyzer</a>.</p>`}</div>
+        <div class="card" style="grid-column:1/-1"><h3>Bookmarks & notes</h3>${savedLessons()}</div>
+      </div>
+      <div class="grid two" style="margin-top:1rem;align-items:start">
+        <div class="card"><h3>Settings</h3>
+          <form id="ed"><label for="eLevel">Learning level (used by the AI assistant)</label>
+            <select id="eLevel">${Object.keys(AX.levels).map(l => `<option ${l===u.level?'selected':''}>${l}</option>`).join("")}</select>
+            <button style="margin-top:.6rem">Save</button></form>
+          <hr style="border-color:var(--line);margin:1rem 0">
+          <p class="small muted">Starts your learning again from zero: course progress, points, badges and notes. Certificates you already received stay valid.</p>
+          <button class="danger" id="wipe">Reset my progress</button>
+        </div>
+        <div class="card"><h3>My data</h3>
+          <p class="small">Download everything AUTOLAXY keeps about you: your profile, progress, certificates, posts and reviews.</p>
+          <button type="button" class="ghost" id="exp">⬇ Download my data</button>
+          <hr style="border-color:var(--line);margin:1rem 0">
+          <details id="delBox"><summary class="small"><b>Delete my account</b></summary>
+            <form id="delF"><p class="small">Your account, progress, certificates and reviews are deleted for good. Your forum posts stay, shown as written by a deleted member. This cannot be undone.</p>
+              <label for="delE">Type your e-mail address to confirm</label><input id="delE" type="email" required autocomplete="off">
+              <button class="danger" style="margin-top:.6rem">Delete my account</button></form></details>
+        </div>
+      </div>`);
+    document.getElementById("ed").onsubmit = e => {
+      e.preventDefault(); u.level = document.getElementById("eLevel").value; Store.save();
+      api("POST", "/api/profile", { level:u.level }).catch(() => {}); toast("Saved");
+    };
+    document.getElementById("wipe").onclick = async () => {
+      if (confirm(I18N.t("Reset your course progress, points, badges and notes? Your account and certificates stay. This cannot be undone."))){ await Store.reset(); chatHistory = []; updateChip(); profilePage(); }
+    };
+    document.getElementById("exp").onclick = async () => {
+      try {
+        download(new Blob([JSON.stringify(await api("GET", "/api/account/export"), null, 2)], { type:"application/json" }), "autolaxy-my-data.json");
+      } catch(err){ toast(err.message); }
+    };
+    document.getElementById("delF").onsubmit = async e => {
+      e.preventDefault(); const email = u.email;
+      if (document.getElementById("delE").value.trim().toLowerCase() !== email.toLowerCase()){ toast(I18N.t("The e-mail address does not match.")); return; }
+      try { await api("POST", "/api/account/delete", { confirm:email }); }
+      catch(err){ toast(err.message); return; }
+      Store.forget(email); chatHistory = []; await Store.useAccount(null); await loadCourses(); updateChip();
+      location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
+    };
+    document.getElementById("out").onclick = async () => {
+      try { await api("POST", "/auth/logout"); } catch(e){}
+      chatHistory = []; Store.useAccount(null); await loadCourses(); location.hash = "#/"; updateChip();
+    };
+    bindCoupon(profilePage);
+  }
+
+  function signInPage(){
+    const qp = new URLSearchParams(location.hash.split("?")[1] || "");
+    const err = qp.get("error"), signup = qp.get("mode") === "signup";
+    const msg = { cancelled:"Sign-in was cancelled.", state:"The sign-in link expired. Please try again.", provider:"Google or LinkedIn did not confirm the sign-in. Please try again.",
+      email:"Your account has no verified e-mail address.", "google-not-configured":"Google sign-in is not set up yet.", "linkedin-not-configured":"LinkedIn sign-in is not set up yet." }[err];
+    const verb = signup ? "Sign up with" : "Log in with";
+    const btn = (id, label, logo) => serverCfg[id]
+      ? `<a class="btn ghost" href="/auth/${id}" data-auth style="justify-content:center;width:100%;padding:.75rem;font-size:1rem">${logo} <span>${verb}</span> ${label}</a>`
+      : `<button class="ghost" disabled style="justify-content:center;width:100%;padding:.75rem;font-size:1rem">${logo} <span>${verb}</span> ${label}</button>`;
+    const gLogo = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+    const inLogo = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0A66C2"/><path fill="#fff" d="M7.1 9.5H4.6V19h2.5V9.5zM5.9 5.2a1.4 1.4 0 1 0 0 2.9 1.4 1.4 0 0 0 0-2.9zM19.4 13.6c0-2.5-1.3-4.3-3.8-4.3-1.3 0-2.1.7-2.5 1.3V9.5h-2.4V19h2.5v-4.7c0-1.2.3-2.4 1.8-2.4s1.5 1.4 1.5 2.5V19h2.5v-5.4z"/></svg>`;
+    render(head(signup ? "Create your AUTOLAXY account" : "Log in to AUTOLAXY",
+        signup ? "Sign up once with Google or LinkedIn. After that, you just log in." : "Welcome back. Log in with the Google or LinkedIn account you signed up with.") + `
+      <div class="card" style="max-width:26rem">
+        <div class="seg" role="tablist" style="width:100%;margin-bottom:1rem">
+          <button type="button" role="tab" aria-selected="${!signup}" class="${signup ? "" : "on"}" data-mode="login" style="flex:1">Log in</button>
+          <button type="button" role="tab" aria-selected="${signup}" class="${signup ? "on" : ""}" data-mode="signup" style="flex:1">Create account</button>
+        </div>
+        ${msg ? `<div class="notice bad small" style="margin-top:0">${msg}</div>` : ""}
+        <div style="display:grid;gap:.7rem">${btn("google", "Google", gLogo)}${btn("linkedin", "LinkedIn", inLogo)}</div>
+        ${serverCfg.offline ? `<div class="notice small">Sign-in needs the AUTOLAXY server. Start it with <span class="mono">python server/server.py</span>.</div>`
+          : !serverCfg.google && !serverCfg.linkedin ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add Google and LinkedIn keys to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>` : ""}
+        ${serverCfg.devLogin ? `<hr style="border-color:var(--line);margin:1rem 0">
+          <form id="dev"><p class="small" style="color:var(--amber)"><b>Test sign-in</b> (dev_login is on — turn it off for real use)</p>
+          <label for="dEmail">E-mail</label><input id="dEmail" type="email" required>
+          <button class="ghost small" style="margin-top:.6rem">${signup ? "Sign up" : "Log in"} for testing</button></form>` : ""}
+        <p class="small muted" style="margin-top:1rem">${signup ? "Already have an account?" : "New to AUTOLAXY?"} <a href="#/profile${signup ? "" : "?mode=signup"}">${signup ? "Log in" : "Create a free account"}</a></p>
+        <p class="small muted">We only receive your name, e-mail and profile picture. You stay logged in on this browser for 30 days.</p>
+      </div>`);
+    app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "signup" ? "#/profile?mode=signup" : "#/profile"; });
+    app.querySelectorAll("[data-auth]").forEach(a => a.addEventListener("click", () => sessionStorage.setItem("ax_auth", signup ? "signup" : "login")));
+    const dev = document.getElementById("dev");
+    if (dev) dev.onsubmit = async e => {
+      e.preventDefault(); sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
+      try { await Store.useAccount(await api("POST", "/auth/dev", { email:dev.dEmail.value })); await loadCourses(); updateChip(); profilePage(); }
+      catch(err){ toast(err.message); }
+    };
+  }
+
+
+  refreshAccount().then(route);
+})();

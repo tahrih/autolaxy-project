@@ -1,0 +1,34 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "autolaxy",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "server/server.py"
+      ],
+      "port": 8000
+    },
+    {
+      "name": "autolaxy-test",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "server/server.py"
+      ],
+      "env": {
+        "AUTOLAXY_PORT": "8010"
+      },
+      "port": 8010,
+      "url": "http://test.localhost:8010"
+    },
+    {
+      "name": "autolaxy-copy",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "C:/Users/pc/AppData/Local/Temp/claude/s/820985973341/scratchpad/copy/server/server.py"
+      ],
+      "port": 8011,
+      "url": "http://test.localhost:8011"
+    }
+  ]
+}

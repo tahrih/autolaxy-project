@@ -1,0 +1,196 @@
+/* Interface languages for the platform: English, Spanish, French, German.
+   The pages are written in English; this translates what they display, using the table in js/i18n-strings.js
+   (window.AX_TR: "English text" -> [Spanish, French, German]; "{0}" marks a variable part).
+   A MutationObserver translates everything that appears on the page, including updates by the simulators.
+   Not translated: anything inside [translate="no"], .rich (lesson content), editable areas and form values.
+   Course content is not translated here: admins write each language version of a course themselves. */
+(function(){
+  const LANGS = [["en", "English"], ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"]];
+  const CODES = LANGS.map(l => l[0]);
+  const LOCALES = { en:"en-GB", es:"es-ES", fr:"fr-FR", de:"de-DE" };
+  const KEY = "ax_lang";
+  const ATTRS = ["placeholder", "title", "aria-label", "alt"];
+  // .msg / .report hold AI answers; .rich holds lesson content
+  const SKIP = "script,style,textarea,code,pre,[translate=no],.rich,.msg:not(.ui),.report,[contenteditable],[contenteditable] *";
+
+  function initial(){
+    try { const s = localStorage.getItem(KEY); if (CODES.includes(s)) return s; } catch(e){}
+    const nav = (navigator.language || "en").slice(0, 2).toLowerCase();
+    return CODES.includes(nav) ? nav : "en";
+  }
+  let lang = initial();
+
+  // ---- lookup: exact strings, then patterns with {0}, {1}…
+  let exact = null, patterns = null;
+  const norm = s => s.replace(/\s+/g, " ").trim();
+  function build(){
+    exact = new Map(); patterns = [];
+    const tr = window.AX_TR || {};
+    for (const k of Object.keys(tr)){
+      if (/\{\d\}/.test(k)){
+        const re = new RegExp("^" + k.split(/(\{\d\})/).map(p => /^\{\d\}$/.test(p) ? "(.+?)" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("") + "$");
+        const order = (k.match(/\{\d\}/g) || []).map(x => +x[1]);
+        patterns.push({ re, order, tr:tr[k], len:k.replace(/\{\d\}/g, "").length });
+      } else exact.set(norm(k), tr[k]);
+    }
+    patterns.sort((a, b) => b.len - a.len);
+  }
+  function lookup(core){
+    if (!exact) build();
+    const i = CODES.indexOf(lang) - 1;
+    const hit = exact.get(core);
+    if (hit) return hit[i] || null;
+    for (const p of patterns){
+      const m = core.match(p.re);
+      if (m){
+        const t = p.tr[i]; if (!t) return null;
+        const vals = {}; p.order.forEach((n, j) => vals[n] = m[j + 1]);
+        return t.replace(/\{(\d)\}/g, (_, n) => { const v = vals[+n] ?? ""; return lookup(v) || v; });
+      }
+    }
+    return null;
+  }
+  /* Translate a whole string (keeps its leading/trailing spaces). */
+  function tr(s){
+    if (lang === "en" || !s || !/[A-Za-z]/.test(s)) return s;
+    const m = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    const out = lookup(norm(m[2]));
+    return out == null ? s : m[1] + out + m[3];
+  }
+
+  // ---- the page
+  const origText = new WeakMap(), lastText = new WeakMap(), origAttr = new WeakMap();
+  const skipped = el => !!(el && el.closest && el.closest(SKIP));
+  function doText(n){
+    if (skipped(n.parentElement)) return;
+    const cur = n.data;
+    const orig = lastText.has(n) && lastText.get(n) === cur ? origText.get(n) : cur;
+    const out = tr(orig);
+    origText.set(n, orig); lastText.set(n, out);
+    // an <option> without a value uses its text as value: keep the English value so the page code still works
+    const p = n.parentElement;
+    if (out !== orig && p && p.tagName === "OPTION" && !p.hasAttribute("value")) p.setAttribute("value", norm(orig));
+    if (out !== cur) n.data = out;
+  }
+  function doAttrs(el){
+    if (skipped(el)) return;
+    let o = origAttr.get(el); if (!o){ o = {}; origAttr.set(el, o); }
+    for (const a of ATTRS){
+      if (!el.hasAttribute(a)) continue;
+      const cur = el.getAttribute(a);
+      if (!o[a] || o[a].out !== cur) o[a] = { orig:cur };
+      const out = tr(o[a].orig); o[a].out = out;
+      if (out !== cur) el.setAttribute(a, out);
+    }
+  }
+  function walk(root){
+    if (root.nodeType === 3) return doText(root);
+    if (root.nodeType !== 1 || skipped(root)) return;
+    doAttrs(root);
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: n => n.nodeType === 1 && n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+    for (let n = w.nextNode(); n; n = w.nextNode()) n.nodeType === 3 ? doText(n) : doAttrs(n);
+  }
+  // class / hidden / open changes show or hide parts of a page (tabs, panels): heights are reserved again
+  const LAYOUT_ATTRS = ["class", "hidden", "open"];
+  const OBSERVE = { childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:[...ATTRS, ...LAYOUT_ATTRS] };
+  const inPage = t => t.closest && t.closest("#app, .sitefoot") && !t.closest(".sim-panel") && !t.closest(SKIP);
+  const obs = new MutationObserver(list => {
+    let pageChanged = false;
+    for (const m of list){
+      if (m.type === "characterData") doText(m.target);
+      else if (m.type === "attributes"){
+        if (LAYOUT_ATTRS.includes(m.attributeName)){ if (inPage(m.target)) pageChanged = true; }
+        else doAttrs(m.target);
+      }
+      else {
+        m.addedNodes.forEach(walk);
+        // new content in the page (not the simulators' live updates): reserve heights again
+        if (inPage(m.target)) pageChanged = true;
+      }
+    }
+    if (pageChanged) reserve();   // runs before the browser paints, so the page never shows a jump
+  });
+
+  /* ---- same layout in every language
+     Each block of text gets the height of its tallest translation (min-height), so switching language
+     changes only the words: titles, paragraphs, cards and the page keep the same size and position. */
+  const BLOCK_ROOTS = "#app, .sitefoot";
+  /* Every box around the text, up to the page: a longer word can also make a row of tags or buttons wrap. */
+  function blocksOf(n, root, out){
+    if (n.parentElement && n.parentElement.closest("select, datalist")) return;   // dropdown options are not laid out
+    for (let el = n.parentElement; el && el !== root; el = el.parentElement){
+      if (out.has(el)) continue;
+      const d = getComputedStyle(el).display;
+      if (d !== "inline" && d !== "contents" && d !== "none" && (d === "table" || !d.startsWith("table"))) out.set(el, 0);
+    }
+  }
+  function reserveIn(root){
+    // (a table ignores min-height: its height works as a minimum instead)
+    const prop = el => el.tagName === "TABLE" ? "height" : "minHeight";
+    root.querySelectorAll("[data-ax-minh]").forEach(el => { el.style[prop(el)] = el.dataset.axMinh === "-" ? "" : el.dataset.axMinh; el.removeAttribute("data-ax-minh"); });
+    const items = [], blocks = new Map();
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: n => n.nodeType === 1 ? (n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
+    for (let n = w.nextNode(); n; n = w.nextNode()){
+      if (!/[A-Za-z]/.test(n.data)) continue;
+      const orig = lastText.get(n) === n.data && origText.has(n) ? origText.get(n) : n.data;
+      if (!n.parentElement || !n.parentElement.getClientRects().length) continue;   // not displayed
+      items.push({ n, orig, cur:n.data }); blocksOf(n, root, blocks);
+    }
+    if (!items.length) return;
+    const saved = lang;
+    for (const l of CODES){
+      lang = l; items.forEach(x => { x.n.data = tr(x.orig); });
+      blocks.forEach((h, el) => { const hh = el.getBoundingClientRect().height; if (hh > h) blocks.set(el, hh); });
+    }
+    lang = saved; items.forEach(x => { x.n.data = x.cur; });
+    blocks.forEach((h, el) => { const p = prop(el); el.dataset.axMinh = el.style[p] || "-"; el.style[p] = Math.ceil(h) + "px"; });
+  }
+  function reserve(){
+    if (!window.AX_TR) return;
+    obs.disconnect();
+    try { document.querySelectorAll(BLOCK_ROOTS).forEach(reserveIn); }
+    finally { obs.takeRecords(); obs.observe(document.body, OBSERVE); }
+  }
+  let reserveTimer = null;
+  function queueReserve(){ clearTimeout(reserveTimer); reserveTimer = setTimeout(() => requestAnimationFrame(reserve), 60); }
+  window.addEventListener("resize", queueReserve);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueReserve);
+
+  function fillPicker(){
+    document.querySelectorAll("#langSel, [data-lang-sel]").forEach(sel => {   // top bar and footer
+      sel.setAttribute("translate", "no");
+      sel.innerHTML = LANGS.map(([c, n]) => `<option value="${c}" ${c === lang ? "selected" : ""}>${n}</option>`).join("");
+      sel.onchange = () => I18N.set(sel.value);
+    });
+    // links to the information pages carry their title in every language: {"en":"About us","es":…}
+    document.querySelectorAll("[data-l]").forEach(a => { const t = JSON.parse(a.dataset.l); a.textContent = t[lang] || t.en || Object.values(t)[0]; });
+  }
+
+  window.I18N = {
+    langs: LANGS,
+    get lang(){ return lang; },
+    name: c => (LANGS.find(l => l[0] === c) || [c, c])[1],
+    locale: () => LOCALES[lang],
+    t(s, ...args){ let out = tr(s); args.forEach((a, i) => out = out.split("{" + i + "}").join(a)); return out; },
+    set(l, quiet){
+      if (!CODES.includes(l) || l === lang) return;
+      lang = l;
+      try { localStorage.setItem(KEY, l); } catch(e){}
+      document.documentElement.lang = l;
+      fillPicker(); walk(document.body);
+      if (!quiet) window.dispatchEvent(new CustomEvent("ax-lang", { detail:l }));
+    },
+    translatePage: () => walk(document.body),
+    // keep every language at the same layout (called again shortly after a page opens, for parts drawn later)
+    reserve: () => queueReserve()
+  };
+
+  document.documentElement.lang = lang;
+  document.addEventListener("DOMContentLoaded", () => {
+    fillPicker(); walk(document.body);
+    obs.observe(document.body, OBSERVE);
+    queueReserve();
+  });
+})();

@@ -1,0 +1,126 @@
+# AUTOLAXY server — sign-in setup
+
+The server (`server/server.py`) serves the site, handles **Sign in with Google** and **Sign in with LinkedIn**, and keeps the list of e-mails that get **full access** (everything unlocked, no limits).
+
+Start it from the project folder:
+
+```powershell
+python server/server.py
+```
+
+Then open http://localhost:8000. (`npm run dev` starts this server together with Next.js and shows the same site on http://localhost:3000.) All settings are in `server/config.json` (created automatically on first run). The server re-reads it when it changes, so most edits need no restart. To run a second copy on another port, set `AUTOLAXY_PORT` first (`$env:AUTOLAXY_PORT = 8010`).
+
+> `server/config.json` contains secret keys. Never share it, upload it, or commit it to Git.
+
+---
+
+## 1. Make yourself an admin
+
+Open `server/config.json` and put your own Google or LinkedIn e-mail in `admins`:
+
+```json
+"admins": ["your.name@gmail.com"],
+```
+
+Admins always have full access. The admin site is separate from the platform: http://localhost:8000/admin.html (or the **Admin area ↗** button on your profile page). Sign in on the platform first. It has these sections:
+
+| Section | What you can do |
+|---|---|
+| **Dashboard** | Visitors and page views per day, which courses, simulators and pages people use, which job fields and countries they search, and who your members are (role, level, country). Switch between 7, 30 and 90 days. |
+| **Users & access** | Everyone who has signed in. Give or remove full access with one click, or add an e-mail before the person has signed up. |
+| **Courses** | Create, edit, publish and delete courses. The platform has no built-in courses: the Academy shows only the courses you publish here. Drafts are only visible to admins. |
+| **Pages** | Change the about, contact, privacy, terms and disclaimer pages, or add your own. Each page has one text per language, its own address (`/about.html`), and a column at the bottom of the site. Hide a page, delete one you added, or put the original text of the first five back. |
+| **Messages** | What visitors sent with the contact form: reply by e-mail, mark as read, delete. The number next to the menu entry counts the unread ones. |
+| **Learner progress** | For each course and language version: how many members started and finished, how many completed each lesson and passed each quiz, and where the ones who did not finish stopped. Also the certificates issued, the average exam score and the course rating. |
+| **Coupons** | Create codes that give full access for a number of days (or with no end date), with an optional maximum number of uses and last redemption date. Pause or delete codes and see who used them. Members type the code on the Pricing or Profile page. |
+
+### The course editor
+
+- **Course details** holds the title and the icon: type or paste any emoji, or pick one from the list. You can change both at any time; the course's link (its ID) stays the same so learners keep their progress.
+- The outline on the left lists the course details, then each chapter with its lessons and its quizzes. Every chapter you create is saved and published; an untitled chapter is named "Chapter N".
+- Lessons are written in a Word-style editor: title styles, font and size, bold / italic / underline, colours, alignment, lists, links, **images** (upload, drag in or paste), **tables** (click a cell for row and column tools) and **charts** (columns, bars, line or donut, from a small data table). Text pasted from Word keeps its formatting.
+- **Sizes**: click an image, video or PDF and drag its corner, or set the width in the bar above the text; a PDF also has a height. Charts too. The align buttons of the toolbar move the selected image, video, PDF, chart or table to the left, centre or right (click ✥ at the corner of a table to select it); one that fills the whole width is made narrower first. An image can also stand beside the text. On phones, videos, PDFs and tables use the full width.
+- **Tables**: click in a table, then drag the lines between columns and rows, or drag the corner for the whole table. The bar adds and deletes rows and columns, merges and splits cells, makes the columns equal and puts the automatic size back.
+- **▶ Video** embeds a YouTube or Vimeo player in the lesson: paste the link, or the code from YouTube's Share › Embed, and give it a title. A link with a start time (`&t=90s`) starts there. Pasting a video link on an empty line, or an embed code anywhere, does the same.
+- **Moving videos, PDFs and charts:** they are inserted where the cursor is. Drag them to any other place (a line shows where they will land), or click one and use ↑ Move up / ↓ Move down.
+- **📄 PDF** uploads a document (up to 25 MB) and gives it a title; you can also drag a PDF into the lesson. It is shown open inside the lesson; learners can also open it in a new tab or download it. Phones that cannot show a PDF inside a page only get the last two. Anyone who has a PDF's address can open it, even when the course is Premium.
+- **Quizzes are optional, and a chapter can have several.** Add one with "＋ Quiz" on any chapter, give it a title, and reorder quizzes with ↑ / ↓. Learners see a chapter's lessons first, then its quizzes in that order; each needs 70%. 
+- **Everything opens in order.** A published course starts with its first lesson; each lesson opens when the one before is done, the quizzes of a chapter when its lessons are done, the next chapter when every lesson is done and every quiz passed. Drafts are fully open, so you can check them.
+- **Final exam**: click "🎓 Final exam" at the end of the outline to write its questions (one exam per language version). It opens when every chapter is finished; 70% is needed for the certificate. Without your own questions the exam uses all quiz questions of the course; without quizzes either, the certificate is given once every lesson is done.
+- **Thumbnail**: choose a picture under "Course details" (best size 1280 × 720). It is shown on the course card and the course page; without one, the icon is shown.
+- **Preview ↗** saves the course and opens it on the platform. **Publish** puts it live; **Move to drafts** hides it again.
+- Career roadmaps link each step to a published course whose title matches the step (e.g. a course titled "Automotive Fundamentals"). Until then the step says "Course coming soon".
+
+Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.json`, `coupons.json`, `grants.json` (who redeemed which coupon, and until when), `sessions.json` (who is logged in), `learners/` (one file per member: course progress, points, badges, notes, bookmarks and favorite courses), `certificates.json`, `reviews.json`, `messages.json` (contact form), `pages.json` (the information pages, once you change one), `forum.json` (the community; it starts with the sample discussions in `server/forum_seed.json`) and `events.jsonl` (the visit log behind the dashboard). Images and PDFs you put in lessons are saved in the `uploads` folder. Back up both folders; delete `events.jsonl` to reset the statistics.
+
+### What members get from the server
+
+- **Points**: a learner gets 5 points, once, for a finished chapter: every lesson done and every quiz of the chapter passed (70%). Single lessons and quizzes give no points. Passing the final exam gives 15 points, once; the certificate of a course without an exam gives none. Other points: challenge 15, community answer 10, community post 5, welcome 10.
+- **Skills and recommendations**: in Course details, choose up to 6 skills for a course (type to search, Enter to add, ✕ to remove; you can write new ones). Published courses that share a skill are recommended: in the Academy (“Recommended for you”), on each course page, and in the career roadmap of the AI assistant. A course with no skill in common with others is never recommended.
+- **Course page**: a box at the top shows the next lesson or quiz with one big button (Start the course, Continue, Start the exam, Get my certificate, View certificate). In the chapters, the whole row of a lesson or quiz is clickable and says Start, Review, Try again or Locked; the next one is highlighted.
+- **Favorite courses**: members save a course with the heart on its card or page; their profile lists them.
+- **One notes folder per course**: each lesson has one box for notes. All notes and bookmarks of a course are in one folder, shown under the box and in the profile, and members can download it as a PDF.
+- **Progress on every device**: course progress, points, badges, lesson notes and bookmarks are saved on the server and merged, so a member finds the same state on their phone and their laptop.
+- **Certificates anyone can check**: the server grades the final exam and issues the certificate with an ID like `AX-7KQ2-M9XD`. The certificate shows a check link (`/#/verify/AX-…`) that an employer can open; the footer of every page also links to the check page.
+- **A shared community**: every member sees the same discussions. Authors and admins can delete posts (the admin sees a Delete button on every post).
+- **Ratings and reviews**: members who finished a course can give it 1–5 stars and a review; the average shows on the course card. Admins can delete any review.
+- **Their own data**: on the profile page, members can download everything kept about them (a JSON file) or delete their account. Deleting removes the account, progress, certificates and reviews; forum posts stay, shown as written by a deleted member; the e-mail is removed from the visit log and coupon records.
+- **Search** (🔍 in the top bar, or the / key) across courses, lesson text, simulators, news, discussions, jobs and challenges.
+
+The 14 courses that were built into earlier versions are kept in `archive/` (not loaded by the site), in case you want to copy their text into your own courses. Delete the folder if you don't need it.
+
+**About the statistics:** each browser gets a random ID, and the server records which pages and features it uses. No IP addresses are stored. Signed-in members' activity is linked to their e-mail. If the site goes public, mention this in your privacy policy.
+
+---
+
+## 2. Google keys
+
+1. Go to https://console.cloud.google.com/ and create a project (for example "AUTOLAXY").
+2. **APIs & Services → OAuth consent screen**: choose *External*, fill in the app name, support e-mail and developer e-mail. Add the scopes `openid`, `email`, `profile`. While the app is in *Testing* mode, add the Google accounts that may sign in under *Test users*. To let anyone sign in, use *Publish app*.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Web application**
+   - Authorized JavaScript origins: `http://localhost:8000`
+   - Authorized redirect URIs: `http://localhost:8000/auth/google/callback`
+4. Copy the **Client ID** and **Client secret** into `server/config.json`:
+
+```json
+"google": { "client_id": "1234…apps.googleusercontent.com", "client_secret": "GOCSPX-…" },
+```
+
+## 3. LinkedIn keys
+
+1. Go to https://www.linkedin.com/developers/apps and **Create app**. LinkedIn asks for a LinkedIn company page to link the app to.
+2. In the app's **Products** tab, add **Sign In with LinkedIn using OpenID Connect**.
+3. In the **Auth** tab, under *Authorized redirect URLs*, add `http://localhost:8000/auth/linkedin/callback`.
+4. Copy the **Client ID** and **Primary Client Secret** into `server/config.json`:
+
+```json
+"linkedin": { "client_id": "77ab…", "client_secret": "WPL_AP1.…" },
+```
+
+---
+
+## Information pages and Google AdSense
+
+The about, contact, privacy, terms and disclaimer pages, and the ones you add, are written in the admin site under **Pages** and linked at the bottom of every page. Nothing is translated automatically: change the text in all four languages. Where a language is missing, visitors see the English text. The first five pages describe how the platform works today, so update them when that changes (for example when you add payments, or replace the sample news and jobs), and have them checked for the country you work from; some countries also require the owner's name and address. The contact form saves its messages for the admin site; visitors can send 5 per hour.
+
+Before you apply for AdSense: put the site online under your own domain, and replace the sample news and job listings with real content. For visitors in Europe, switch on the consent message in AdSense (Privacy & messaging).
+
+## When you put the site online
+
+- Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. Add the same address's `/auth/google/callback` and `/auth/linkedin/callback` to the Google and LinkedIn settings. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
+- Serve it over **HTTPS** behind a reverse proxy such as Caddy (it gets the certificate for you): keep `"host": "127.0.0.1"`, point the proxy at `localhost:8000`, and set `"behind_proxy": true` so rate limits see each visitor's real address. Example Caddyfile:
+
+```
+autolaxy.com {
+    reverse_proxy localhost:8000
+}
+```
+
+- Keep `"dev_login": false`. That switch adds a test sign-in that needs no password. It only works from this computer, and never for requests coming through a proxy.
+- Rate limits stop guessing and spam: for example 8 coupon tries per 10 minutes, 12 forum posts per 10 minutes. They are in `LIMITS` at the top of `server/server.py`.
+
+## Limits of this prototype
+
+- The server checks identity, the full-access list and the final exam. Premium features are then unlocked in the browser, so a technical user could unlock them locally; the same goes for the order of the chapters. Points and quiz scores are reported by the browser, and the questions of quizzes and exams are sent to it with their answers. Real payments will need the premium content itself served by the server.
+- Data is kept in JSON files, which suits a few thousand members. A database (the Supabase step in the project plan) is the next step for more.
