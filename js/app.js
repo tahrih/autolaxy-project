@@ -18,7 +18,7 @@
     [/^\/?$/, home], [/^\/academy$/, academy], [/^\/course\/([\w-]+)$/, coursePage],
     [/^\/lesson\/([\w-]+)\/(\d+)\/(\d+)$/, lessonPage], [/^\/quiz\/([\w-]+)\/(\d+)(?:\/(\d+))?$/, quizPage],
     [/^\/exam\/([\w-]+)$/, examPage], [/^\/certificate\/([\w-]+)$/, certificatePage],
-    [/^\/news$/, newsPage], [/^\/article\/([\w-]+)$/, articlePage],
+    [/^\/news$/, newsPage], [/^\/article\/([\w-]+)$/, id => location.replace("/news/" + id)],   // articles have their own pages (server/news.py)
     [/^\/simulators$/, simulatorsPage], [/^\/sim\/(can|ev|diag|gateway|arch|fusa|adas|autosar)$/, simPage],
     [/^\/community$/, communityPage], [/^\/thread\/([\w-]+)$/, threadPage],
     [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
@@ -34,7 +34,7 @@
       headers:{ "X-Requested-With":"autolaxy", ...(body ? { "Content-Type":"application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || ("Server error " + r.status));
+    if (!r.ok){ const e = new Error(j.error || ("Server error " + r.status)); e.status = r.status; e.data = j; throw e; }
     return j;
   }
   async function refreshAccount(){
@@ -47,18 +47,28 @@
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
       serverCfg = { google:false, linkedin:false, devLogin:false, offline:true }; Store.useAccount(null);
     }
-    await loadCourses();
+    await Promise.all([loadCourses(), loadNews()]);
   }
+
+  /* News articles (written in the admin site, sent by automation tools or imported from feeds): the published
+     ones, newest first, without their text. Each article has its own page, /news/<id> (server/news.py). */
+  async function loadNews(){
+    try { AX.news = (await api("GET", "/api/news")).articles || []; } catch(e){ AX.news = []; }
+  }
+  /* English articles are for every visitor; an article in another language only for visitors using it. */
+  const newsFor = () => (AX.news || []).filter(n => n.lang === "en" || n.lang === I18N.lang || !n.lang);
 
   /* Courses created in the admin area: published ones for everyone, drafts too for admins.
      A course has one version per language the admin wrote (versions.en, versions.es, …). Learners only see
      the courses that exist in their language; nothing is machine-translated. */
   async function loadCourses(){
-    let list = [];
+    let list = [], home = null;
     try {
-      list = (await api("GET", Store.isAdmin() ? "/api/admin/courses" : "/api/courses")).courses;
+      const r = await api("GET", Store.isAdmin() ? "/api/admin/courses" : "/api/courses");
+      list = r.courses; home = Array.isArray(r.home) ? r.home : null;
     } catch(e){ /* offline: no courses */ }
     AX.allCourses = list;
+    AX.homeCourses = home;   // the admin's choice for the home page, in order; null = never chosen
     localizeCourses();
     list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
   }
@@ -68,7 +78,7 @@
       const vs = versionsOf(c), v = vs[I18N.lang];
       if (!v) return null;
       const { versions, ...shared } = c;
-      return { ...shared, title:v.title, desc:v.desc || "", chapters:v.chapters, exam:v.exam || [], lang:I18N.lang, langs:Object.keys(vs) };
+      return { ...shared, title:v.title, bio:v.bio || "", desc:v.desc || "", chapters:v.chapters, exam:v.exam || [], lang:I18N.lang, langs:Object.keys(vs) };
     }).filter(Boolean);
   }
   /* The course in another language than the learner's: "not available" page. */
@@ -122,7 +132,7 @@
     track("page_view", { path });
     const hit = routes.find(([re]) => re.test(path));
     const args = hit ? path.match(hit[0]).slice(1) : [];
-    app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path));   // course content uses more of the screen
+    app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path) || path === "/news");   // course content uses more of the screen
     (hit ? hit[1] : notFound)(...args);
     document.querySelectorAll(".mainnav a").forEach(a => {
       const seg = a.getAttribute("href").slice(2);
@@ -219,7 +229,11 @@
     ];
     const stats = [[AX.sims.length, "Simulators"], [AX.roles.length, "Career roadmaps"], [Object.keys(AX.levels).length, "Learning levels"], [4, "Languages"]];
     const inProgress = AX.courses.filter(c => Store.percent(c) > 0 && !(Store.prog(c.id)||{}).certifiedAt);
-    const news = AX.news.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+    // the courses the admin chose for the home page (at most 6, in their order), those that exist in the visitor's
+    // language and are published; never chosen: the newest published courses
+    const featured = (AX.homeCourses ? AX.homeCourses.map(id => course(id)) : AX.courses.slice().sort((a, b) => (b.created || 0) - (a.created || 0)))
+      .filter(c => c && c.published).slice(0, 6);
+    const news = newsFor().slice(0, 3);
     const day = d => new Date(d + "T12:00:00").toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" });
     render(`
 <section class="h-hero">
@@ -253,6 +267,11 @@
 
 ${u && inProgress.length ? `<section class="section"><h2>Continue where you left off</h2><div class="grid">${inProgress.map(c => courseCard(c)).join("")}</div></section>` : ""}
 
+${featured.length ? `<section class="section">
+  <div class="h-head row"><div><p class="h-kicker">Academy</p><h2>Featured courses</h2></div><a class="h-more" href="#/academy">See all courses →</a></div>
+  <div class="grid">${featured.map(c => courseCard(c)).join("")}</div>
+</section>` : ""}
+
 <section class="section">
   <div class="h-head"><p class="h-kicker">How it works</p><h2>From curious to career-ready in three steps</h2></div>
   <ol class="h-steps">
@@ -281,7 +300,7 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
 
 <section class="section">
   <div class="h-head row"><div><p class="h-kicker">Industry news</p><h2>Latest from the automotive world</h2></div><a class="h-more" href="#/news">All news →</a></div>
-  <div class="h-news">${news.map(a => `<a class="h-tile" href="#/article/${a.id}"><span class="h-cat">${esc(a.cat)}</span><h3 translate="no">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
+  <div class="h-news">${news.map(a => `<a class="h-tile${a.image ? " has-img" : ""}" href="/news/${esc(a.id)}">${a.image ? `<img class="h-nimg" src="${esc(a.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}<span class="h-cat">${esc(a.cat)}</span><h3 translate="no" lang="${esc(a.lang || "en")}">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
 </section>
 
 <section class="h-final">
@@ -292,8 +311,6 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
 
   /* ---------- academy ---------- */
   const stars = n => "★★★★★".slice(0, Math.round(n)) + "☆☆☆☆☆".slice(0, 5 - Math.round(n));
-  const ratingTag = c => c.rating && c.rating.count
-    ? `<span class="tag rating" title="${c.rating.avg} / 5"><span aria-hidden="true">★</span> ${c.rating.avg.toLocaleString(I18N.locale())} (${c.rating.count})</span>` : "";
   /* The heart of a course, for signed-in learners: a small round button on its card, one with text on its page. */
   function favBtn(c, withText){
     if (!st().user) return "";
@@ -314,15 +331,29 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
   /* A course card that says which skills it has in common with the learner or the course; list: from Store.recommend. */
   const recCards = list => `<div class="grid">${list.map(x => courseCard(x.c, x.common)).join("")}</div>`;
   const skillSet = skills => new Map(skills.map(s => [s.toLowerCase(), 1]));
+  /* Reviews of a course, always shown: stars and count, or "No reviews yet." */
+  const ratingLine = c => c.rating && c.rating.count
+    ? `<span class="c-stars" aria-hidden="true">${stars(c.rating.avg)}</span> <b>${c.rating.avg.toLocaleString(I18N.locale())}</b> <span class="muted">(${c.rating.count === 1 ? "1 review" : `${c.rating.count} reviews`})</span>`
+    : `<span class="muted">No reviews yet.</span>`;
+  /* Progress, always shown, also once the course is finished: the bar stays full with "Certified". */
+  const progressLine = c => {
+    const cert = (Store.prog(c.id) || {}).certifiedAt, pct = cert ? 100 : Math.round(Store.percent(c)*100);
+    return `<div class="progress${cert ? " full" : ""}"><span style="width:${pct}%"></span></div>
+      <p class="small c-prog-t">${cert ? `<span>${pct}% complete</span> · <span class="ok-text">✓ Certified</span>` : pct ? `<span>${pct}% complete</span>` : `<span class="muted">Not started</span>`}</p>`;
+  };
   function courseCard(c, common){
-    const pct = Math.round(Store.percent(c)*100), cert = (Store.prog(c.id)||{}).certifiedAt;
+    const shared = Array.isArray(common) ? skillSet(common) : null;   // recommended cards: the skills in common stand out
     return `<div class="course-box"><a class="card" href="#/course/${c.id}">
       ${c.premium && !Store.isPremium() ? `<span class="lock" title="Premium">🔒</span>` : ""}
       ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3>${esc(c.title)}</h3>
-      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${ratingTag(c)}</div>
-      <p>${esc(c.desc)}</p>
-      ${Array.isArray(common) ? `<p class="small c-common"><span>Skills in common:</span> ${common.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</p>` : ""}
-      ${cert ? `<p class="small" style="color:var(--green)">✓ Certified</p>` : pct ? `<div class="progress"><span style="width:${pct}%"></span></div><p class="small">${pct}% complete</p>` : ""}
+      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}</div>
+      ${c.bio ? `<p class="c-bio" translate="no">${esc(c.bio)}</p>` : ""}
+      <div class="c-meta">
+        <p class="small c-rate">${ratingLine(c)}</p>
+        ${c.skills.length ? `<p class="c-skills">${c.skills.map(s => shared && shared.has(s.toLowerCase())
+          ? `<span class="skill-chip common" title="In common with your interests">✓ ${esc(s)}</span>` : `<span class="skill-chip">${esc(s)}</span>`).join("")}</p>` : ""}
+        ${c.chapters ? progressLine(c) : ""}
+      </div>
     </a>${favBtn(c)}</div>`;
   }
 
@@ -352,7 +383,7 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       const r = document.getElementById("rec"); if (r) r.hidden = !!(f.cat || f.level || f.price || f.text);   // someone who searches wants the results
       const list = AX.courses.filter(c => (!f.cat || c.category === f.cat) && (!f.level || c.level === f.level)
         && (!f.price || (f.price === "premium") === c.premium)
-        && (!f.text || (c.title + c.desc + c.category + c.skills.join(" ")).toLowerCase().includes(f.text.toLowerCase())));
+        && (!f.text || (c.title + c.bio + c.desc + c.category + c.skills.join(" ")).toLowerCase().includes(f.text.toLowerCase())));
       document.getElementById("list").innerHTML = list.length ? list.map(c => courseCard(c)).join("") : `<p class="muted">No course matches these filters.</p>`;
     };
     const bind = (id, key) => { const el = document.getElementById(id); el.value = f[key]; el.oninput = () => { f[key] = el.value; draw(); }; };
@@ -386,11 +417,12 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     return box(n ? `<span>${s.quiz ? "Next quiz" : "Next lesson"}</span> · <span>${n} of ${steps.length} done</span>` : `<span>${s.quiz ? "First quiz" : "First lesson"}</span>`, name, go(href, n || Store.percent(c) ? "Continue" : "Start the course"));
   }
 
+  const courseTab = {};   // the tab open on each course page (content, about, reviews), kept while the site is open
   function coursePage(id){
     const c = course(id); if (!c) return otherLanguageCourse(id) || notFound();
     setTitle(c.title);
     track("course_open", { course:id });
-    const p = Store.courseProgress(id), pct = Math.round(Store.percent(c)*100);
+    const p = Store.courseProgress(id);
     const allDone = c.chapters && allChaptersDone(c), hasExam = examQuestions(c).length > 0;
     let body;
     if (!c.chapters){
@@ -431,23 +463,64 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
         </div>`);
     }
     const related = Store.recommend(skillSet(c.skills), { not:id, level:c.level, max:3 });
-    render(head(`${esc(c.icon)} ${esc(c.title)}`, esc(c.desc), `<a href="#/academy">Academy</a> › ${esc(c.category)}`) + `
-      <div class="split">
-        <div>${c.chapters ? courseHero(c, p, allDone, hasExam) : ""}${c.premium && !Store.isPremium() && c.chapters ? `<div class="notice">Premium course: chapter 1 is a free preview. <a href="#/pricing">Upgrade</a> to unlock everything and earn the certificate.</div>` : ""}
-          ${c.custom && !c.published ? `<div class="notice small">Draft: everything is open so that you can check it. Once the course is published, each lesson, quiz and chapter opens when the one before it is finished.</div>` : ""}${body}
-          ${c.chapters && !serverCfg.offline ? `<div class="card" id="reviews"><h3>Reviews</h3><p class="muted small">Loading…</p></div>` : ""}</div>
-        <aside class="card sidebar">${thumb(c)}
-          <div class="tags"><span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} ${c.hours == 1 ? "hour" : "hours"}</span>${ratingTag(c)}</div>
+    /* Layout: on the left the title, bio, key facts and the next step, then three tabs (content, about, reviews);
+       on the right a short card with the thumbnail, the learner's progress and the skills. */
+    const count = (n, one, many) => n === 1 ? one : many.replace("{0}", n);
+    const nLessons = c.chapters ? c.chapters.reduce((n, ch) => n + ch.lessons.length, 0) : 0;
+    const nQuizzes = c.chapters ? c.chapters.reduce((n, ch) => n + Store.quizzesOf(ch).length, 0) : 0;
+    const facts = [
+      `<span class="tag ${c.level.toLowerCase()}">${c.level}</span>`, `<span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span>`,
+      `<span class="c-fact">⏱ <span>${count(c.hours, "1 hour", "{0} hours")}</span></span>`,
+      ...(c.chapters ? [`<span class="c-fact">📚 <span>${count(c.chapters.length, "1 chapter", "{0} chapters")}</span> · <span>${count(nLessons, "1 lesson", "{0} lessons")}</span>${nQuizzes ? ` · <span>${count(nQuizzes, "1 quiz", "{0} quizzes")}</span>` : ""}</span>`] : []),
+      ...(c.chapters && hasExam ? [`<span class="c-fact">🎓 <span>Final exam and certificate</span></span>`] : c.chapters ? [`<span class="c-fact">🎓 <span>Certificate</span></span>`] : [])
+    ].join("");
+    const reviews = c.chapters && !serverCfg.offline;
+    const jobs = AX.jobs.filter(j => j.skills.some(s => c.skills.includes(s))).length;
+    const aboutTab = `
+      ${c.desc ? `<div class="c-desc" translate="no">${c.desc.split(/\n\s*\n/).map(t => `<p>${esc(t.trim()).replace(/\n/g, "<br>")}</p>`).join("")}</div>` : ""}
+      <div class="c-about-grid">
+        ${c.skills.length ? `<div><h3>Skills you build</h3><div class="c-skills">${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div></div>` : ""}
+        <div><h3>Level</h3><p><span class="tag ${c.level.toLowerCase()}">${c.level}</span> <span class="small">${AX.levels[c.level]}</span></p></div>
+        <div><h3>Jobs that use them</h3><p class="small">${count(jobs, "1 matching listing.", "{0} matching listings.")} <a href="#/jobs">See jobs</a></p></div>
+        ${c.chapters ? `<div><h3>How it works</h3><p class="small"><span>Lessons, quizzes and chapters open one after the other.</span> <span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p></div>` : ""}
+      </div>`;
+    const tabs = [["content", "Course content", `
+        ${c.premium && !Store.isPremium() && c.chapters ? `<div class="notice">Premium course: chapter 1 is a free preview. <a href="#/pricing">Upgrade</a> to unlock everything and earn the certificate.</div>` : ""}
+        ${c.custom && !c.published ? `<div class="notice small">Draft: everything is open so that you can check it. Once the course is published, each lesson, quiz and chapter opens when the one before it is finished.</div>` : ""}${body}`],
+      ["about", "About", aboutTab],
+      ...(reviews ? [["reviews", `Reviews${c.rating && c.rating.count ? ` <span class="c-count">${c.rating.count}</span>` : ""}`, `<div class="card" id="reviews"><p class="muted small">Loading…</p></div>`]] : [])];
+    const tab = courseTab[id] && tabs.some(t => t[0] === courseTab[id]) ? courseTab[id] : "content";
+    render(`
+      <div class="split c-page">
+        <div class="c-main">
+          <div class="page-head c-head">
+            <div class="crumbs"><a href="#/academy">Academy</a> › ${esc(c.category)}</div>
+            <h1>${esc(c.icon)} <span translate="no">${esc(c.title)}</span></h1>
+            ${c.bio ? `<p class="c-lede" translate="no">${esc(c.bio)}</p>` : ""}
+            <div class="c-facts">${facts}<span class="c-rate">${reviews ? `<button type="button" class="c-rate-link" id="toReviews" title="Go to the reviews">${ratingLine(c)}</button>` : ratingLine(c)}</span></div>
+          </div>
+          ${c.chapters ? courseHero(c, p, allDone, hasExam) : ""}
+          <div class="c-tabs" role="tablist" aria-label="Course">${tabs.map(([k, label]) =>
+            `<button type="button" role="tab" id="ctab-${k}" aria-controls="cpanel-${k}" aria-selected="${k === tab}" tabindex="${k === tab ? 0 : -1}">${label}</button>`).join("")}</div>
+          ${tabs.map(([k, , html]) => `<div class="c-panel" role="tabpanel" id="cpanel-${k}" aria-labelledby="ctab-${k}" ${k === tab ? "" : "hidden"}>${html}</div>`).join("")}
+        </div>
+        <aside class="card sidebar c-side">${thumb(c) || `<div class="c-side-icon" aria-hidden="true">${esc(c.icon)}</div>`}
+          ${c.chapters ? `<h3>Your progress</h3>${progressLine(c)}` : ""}
           ${favBtn(c, true)}
-          <p class="small">${AX.levels[c.level]}</p>
-          ${c.chapters ? `<div class="progress"><span style="width:${pct}%"></span></div><p class="small">${pct}% complete</p>
-            <p class="small muted"><span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p>` : ""}
-          <h3>Skills you build</h3><div>${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>
-          <h3 style="margin-top:1rem">Jobs that use them</h3>
-          <p class="small">${(n => n === 1 ? "1 matching listing." : n + " matching listings.")(AX.jobs.filter(j => j.skills.some(s => c.skills.includes(s))).length)} <a href="#/jobs">See jobs</a></p>
+          ${c.skills.length ? `<h3>Skills you build</h3><div class="c-skills">${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>` : ""}
         </aside>
       </div>
       ${related.length ? `<section class="section rec"><h2>${p.certifiedAt ? "What to learn next" : "More courses with these skills"}</h2>${recCards(related)}</section>` : ""}`);
+    // the tabs: click or arrow keys; the open tab is remembered for this course while the site is open
+    const tabBtns = [...app.querySelectorAll(".c-tabs [role=tab]")];
+    const show = (k, focus) => { courseTab[id] = k;
+      tabBtns.forEach(b => { const on = b.id === "ctab-" + k; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
+      app.querySelectorAll(".c-panel").forEach(pn => pn.hidden = pn.id !== "cpanel-" + k); };
+    tabBtns.forEach((b, i) => {
+      b.onclick = () => show(b.id.slice(5));
+      b.onkeydown = e => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (e.key === "Home" || e.key === "End"){ e.preventDefault(); show(tabBtns[e.key === "Home" ? 0 : tabBtns.length - 1].id.slice(5), true); }
+        if (d){ e.preventDefault(); show(tabBtns[(i + d + tabBtns.length) % tabBtns.length].id.slice(5), true); } };
+    });
     const gc = document.getElementById("getCert"), top = document.getElementById("getCertTop");
     if (top) top.onclick = () => gc && gc.click();
     if (gc) gc.onclick = async () => {
@@ -461,6 +534,8 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       Store.save(); location.hash = "#/certificate/" + id;
     };
     if (document.getElementById("reviews")) loadReviews(c);
+    const tr = document.getElementById("toReviews");   // the rating in the sidebar scrolls to the reviews (a #link would change the page)
+    if (tr) tr.onclick = () => { show("reviews"); const t = document.getElementById("ctab-reviews"); if (t){ t.scrollIntoView({ behavior:"smooth", block:"center" }); t.focus({ preventScroll:true }); } };
   }
 
   /* ---------- ratings & reviews (members who finished the course can review it) ---------- */
@@ -468,7 +543,13 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     const my = seq, box = () => document.getElementById("reviews");
     let list;
     try { list = (await api("GET", "/api/reviews?course=" + encodeURIComponent(c.id))).reviews; }
-    catch(e){ if (still(my) && box()) box().remove(); return; }
+    catch(e){   // no reviews to show: the tab goes too, and the course content opens
+      if (!still(my) || !box()) return;
+      const t = document.getElementById("ctab-reviews"), pn = document.getElementById("cpanel-reviews");
+      if (t && t.getAttribute("aria-selected") === "true") document.getElementById("ctab-content").click();
+      if (t) t.remove(); if (pn) pn.remove(); else box().remove();
+      return;
+    }
     if (still(my) && box()) drawReviews(c, list);
   }
   function drawReviews(c, list){
@@ -482,8 +563,7 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
           ${[5,4,3,2,1].map(n => `<input type="radio" name="rvS" id="rvS${n}" value="${n}" ${mine && mine.stars === n ? "checked" : ""} required><label for="rvS${n}" title="${n} / 5" aria-label="${n} / 5">★</label>`).join("")}</div>
         <label for="rvT">Your review (optional)</label><textarea id="rvT" maxlength="1000" rows="3">${mine ? esc(mine.text) : ""}</textarea>
         <button style="margin-top:.6rem">${mine ? "Update my review" : "Post my review"}</button></form>`;
-    el.innerHTML = `<h3>Reviews</h3>
-      ${list.length ? `<p class="rating-big"><span class="stars" aria-hidden="true">${stars(avg)}</span> <b>${avg.toLocaleString(I18N.locale(), { maximumFractionDigits:1 })}</b> <span class="muted small">${list.length === 1 ? "1 review" : list.length + " reviews"}</span></p>` : `<p class="muted small">No reviews yet.</p>`}
+    el.innerHTML = `${list.length ? `<p class="rating-big"><span class="stars" aria-hidden="true">${stars(avg)}</span> <b>${avg.toLocaleString(I18N.locale(), { maximumFractionDigits:1 })}</b> <span class="muted small">${list.length === 1 ? "1 review" : list.length + " reviews"}</span></p>` : `<p class="muted small">No reviews yet.</p>`}
       ${form}
       ${list.slice(0, 30).map(r => `<div class="review"><p class="small"><span class="stars" aria-label="${r.stars} / 5">${stars(r.stars)}</span> <b translate="no">${esc(r.name)}</b> <span class="muted">· ${fmtDate(r.date)}</span>
           ${r.mine || Store.isAdmin() ? `<button type="button" class="ghost small" data-rdel="${esc(r.id)}">Delete</button>` : ""}</p>
@@ -517,6 +597,19 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     return ch.lessons.length ? `#/lesson/${c.id}/${ci}/0` : Store.quizzesOf(ch).length ? `#/quiz/${c.id}/${ci}/0` : `#/course/${c.id}`;
   }
   /* Where "continue" goes after the last lesson of chapter ci, or after quiz qi of it. */
+  /* The step before a lesson or quiz, in course order (each chapter: its lessons, then its quizzes); on the first step of
+     a chapter, the last one of the chapter before. null on the very first step. It is always open: what comes before an
+     open step was done. */
+  function prevStep(c, ci, kind, i){
+    const steps = c.chapters.flatMap((ch, k) => [
+      ...ch.lessons.map((l, li) => ({ ci:k, kind:"lesson", i:li, href:`#/lesson/${c.id}/${k}/${li}`, title:l.title })),
+      ...Store.quizzesOf(ch).map((qz, qi) => ({ ci:k, kind:"quiz", i:qi, href:`#/quiz/${c.id}/${k}/${qi}`, title:qz.title || `Quiz ${qi + 1}` }))]);
+    const at = steps.findIndex(s => s.ci === ci && s.kind === kind && s.i === i);
+    return at > 0 ? steps[at - 1] : null;
+  }
+  /* "← Previous" with the title of that lesson or quiz (written by the admin: not translated). */
+  const prevLink = s => s ? `<a class="btn ghost prev-step" href="${s.href}" title="${esc(s.title)}"><span aria-hidden="true">←</span> <span>Previous</span>
+      <span class="prev-t" translate="no">${s.kind === "quiz" ? "📝 " : ""}${esc(s.title)}</span></a>` : "";
   function afterChapter(c, ci){ return afterQuiz(c, ci, -1); }
   function afterQuiz(c, ci, qi){
     if (qi + 1 < Store.quizzesOf(c.chapters[ci]).length) return Store.quizOpen(c, ci, qi + 1) ? `#/quiz/${c.id}/${ci}/${qi + 1}` : nextStep(c);
@@ -540,8 +633,9 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     const next = () => li + 1 >= ch.lessons.length ? afterChapter(c, ci) : Store.lessonOpen(c, ci, li + 1) ? `#/lesson/${id}/${ci}/${li+1}` : nextStep(c);
     render(head(esc(l.title), "", `<a href="#/academy">Academy</a> › <a href="#/course/${id}">${esc(c.title)}</a> › Chapter ${ci+1}`) + `
       <article class="lesson-body rich" id="lessonBody">${lessonHtml(c, l)}</article>
-      <div class="row" style="margin-top:1.2rem">
-        <button id="done">${p.lessons[key] ? "✓ Completed — next" : "Mark complete and continue"}</button>
+      <div class="step-nav">${prevLink(prevStep(c, ci, "lesson", li))}
+        <button id="done">${p.lessons[key] ? "✓ Completed — next" : "Mark complete and continue"}</button></div>
+      <div class="row" style="margin-top:.8rem">
         <a class="btn ghost" href="#/course/${id}">Back to course</a>
         <a class="btn ghost" href="#/ai?ask=${encodeURIComponent("Explain in more detail: " + l.title)}">🤖 Ask the AI about this</a>
         ${st().user ? `<button type="button" class="ghost" id="bmk" aria-pressed="false"></button>` : ""}
@@ -549,7 +643,8 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       ${st().user ? `<details class="card notes-box" id="notesBox" ${Store.note(nkey) ? "open" : ""}>
         <summary><b>📝 My notes</b> <span class="small muted">Only you can see them.</span></summary>
         <textarea id="noteT" rows="6" maxlength="5000" aria-label="My notes" placeholder="Write down what you want to remember…">${esc(Store.note(nkey))}</textarea>
-        <p class="small muted" id="noteS" aria-live="polite"></p>
+        <div class="note-tools"><p class="small muted" id="noteS" aria-live="polite"></p>
+          <button type="button" class="ghost small note-del" id="noteDel" data-ndel="${esc(nkey)}" ${Store.note(nkey).trim() ? "" : "hidden"}><span aria-hidden="true">🗑</span> <span>Delete this note</span></button></div>
         <div id="noteAll"></div></details>` : ""}`);
     AXRich.render(document.getElementById("lessonBody"));
     const bmk = document.getElementById("bmk");
@@ -560,9 +655,12 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       bmk.onclick = () => { toast(Store.toggleBookmark(nkey) ? "Lesson bookmarked" : "Bookmark removed"); show(); };
       show();
       const ta = document.getElementById("noteT"), msg = document.getElementById("noteS"); let nt;
-      saveNote = () => { clearTimeout(nt); if (ta.value !== Store.note(nkey)){ Store.setNote(nkey, ta.value); msg.textContent = I18N.t("Saved"); show(); } };
-      ta.oninput = () => { clearTimeout(nt); msg.textContent = ""; nt = setTimeout(saveNote, 600); };
-      cleanup = () => { saveNote(); saveNote = null; };
+      const del = document.getElementById("noteDel");
+      saveNote = () => { clearTimeout(nt); if (ta.value !== Store.note(nkey)){ Store.setNote(nkey, ta.value); msg.textContent = I18N.t("Saved"); show(); } del.hidden = !ta.value.trim(); };
+      ta.oninput = () => { clearTimeout(nt); msg.textContent = ""; del.hidden = !ta.value.trim(); nt = setTimeout(saveNote, 600); };
+      // a note deleted here or in the list below: the text box follows when it was this lesson's note
+      refreshNotes = k => { if (k === nkey){ clearTimeout(nt); ta.value = ""; del.hidden = true; msg.textContent = ""; } show(); };
+      cleanup = () => { saveNote(); saveNote = null; refreshNotes = null; };
     }
     document.getElementById("done").onclick = () => {
       if (!p.lessons[key]){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); }
@@ -581,12 +679,20 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       + `<a class="btn" href="${nextStep(c)}">Continue where you left off</a> <a class="btn ghost" href="#/course/${c.id}">Back to course</a>`);
   }
 
-  /* Generic quiz renderer. onDone(score 0..1) */
+  /* a copy in random order (Fisher–Yates) */
+  function shuffled(list){
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+
+  /* Generic quiz renderer. onDone(score 0..1). The answers of each question are shown in a new random order
+     every time; each radio keeps the answer's original index as its value, so grading is unchanged. */
   function quizForm(questions, onDone, submitLabel){
     const name = "q" + Math.random().toString(36).slice(2,7);
     const html = `<form id="${name}">${questions.map((q, i) => `
       <fieldset class="quiz-q" data-i="${i}" style="border:1px solid var(--line)"><legend translate="no"><b>${i+1}. ${esc(q.q)}</b></legend>
-      ${q.options.map((o, j) => `<label><input type="radio" name="${name}-${i}" value="${j}" required> <span translate="no">${esc(o)}</span></label>`).join("")}
+      ${shuffled(q.options.map((o, j) => [o, j])).map(([o, j]) => `<label><input type="radio" name="${name}-${i}" value="${j}" required> <span translate="no">${esc(o)}</span></label>`).join("")}
       <div class="explain" hidden></div></fieldset>`).join("")}
       <button>${submitLabel || "Submit answers"}</button></form>`;
     setTimeout(() => {
@@ -610,7 +716,46 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     return html;
   }
 
-  function quizPage(id, ci, qi){
+  /* ---------- attempts at a quiz or at the final exam (rules: Store.attempts) ----------
+     A learner can leave a quiz or the exam at any time to look at the lessons: that uses no attempt. */
+  const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  /* Counts down in el until `until` (ms), then calls done. Stops by itself once el has left the page. */
+  function countdown(el, until, done){
+    const iv = setInterval(tick, 1000);
+    function tick(){
+      if (!document.body.contains(el)) return clearInterval(iv);
+      const left = until - Date.now();
+      if (left <= 0){ clearInterval(iv); done(); } else el.textContent = mmss(left);
+    }
+    tick();
+  }
+  /* The bar above a quiz or the exam: a way out, and which attempt this is (a: Store.attempts, null once passed). */
+  const attemptBar = (back, leave, a, prev = "") => `<div class="att-bar">
+      <a class="btn ghost small" href="${back}"><span aria-hidden="true">←</span> <span>${leave}</span></a>${prev}
+      <span class="small muted">${a ? `<b class="att-n">${`Attempt {0} of {1}`.replace("{0}", a.used + 1).replace("{1}", Store.TRIES)}</b> · ` : ""}<span>Leaving before you submit does not use an attempt.</span></span>
+    </div>`;
+  const leftText = n => n === 1 ? "1 attempt left" : `{0} attempts left`.replace("{0}", n);
+  /* Every attempt used: what to do meanwhile, and the time left. */
+  const lockNotice = (what, until) => `<div class="notice bad att-lock" role="status">
+      <b>${what === "exam" ? "You used your 3 attempts at the exam." : "You used your 3 attempts at this quiz."}</b>
+      <span>Review the lessons, then try again in</span> <b class="att-cd" translate="no">${mmss(until - Date.now())}</b></div>`;
+  /* The lessons of a chapter, to look at again during a quiz (all are open: a quiz opens once they are done). */
+  const reviewLessons = (c, ci) => `<details class="card att-review"><summary><b>📖 <span>Review the lessons of this chapter</span></b></summary>
+      <ul>${c.chapters[ci].lessons.map((l, li) => `<li><a href="#/lesson/${c.id}/${ci}/${li}" translate="no">${esc(l.title)}</a></li>`).join("")}</ul></details>`;
+
+  /* A submitted quiz, shown again: every question with the learner's answer, right or wrong, and the explanation. */
+  function quizReview(questions, picks){
+    return `<div class="quiz-review">${questions.map((q, i) => { const v = picks[i], ok = v === q.a;
+      return `<fieldset class="quiz-q ${ok ? "right" : "wrong"}" disabled><legend translate="no"><b>${i+1}. ${esc(q.q)}</b></legend>
+        ${q.options.map((o, j) => `<label class="${j === q.a ? "is-answer" : ""}"><input type="radio" ${j === v ? "checked" : ""} disabled> <span translate="no">${esc(o)}</span></label>`).join("")}
+        <div class="explain">${ok ? "✓ Correct. " : v < 0 ? `✗ <span>Not answered.</span> <span>The answer is</span> “<span translate="no">${esc(q.options[q.a])}</span>”. ` : `✗ The answer is “<span translate="no">${esc(q.options[q.a])}</span>”. `}<span translate="no">${esc(q.why || "")}</span></div>
+      </fieldset>`; }).join("")}</div>`;
+  }
+  /* "1. 40% · 13 Dec 2026, 10:02": the learner's attempts at a quiz, newest last. */
+  const attemptLog = log => log && log.length ? `<details class="att-log"><summary class="small"><span>Your attempts</span> (${log.length})</summary><ol>${log.map(e =>
+      `<li><b class="${e.s >= 0.7 ? "ok-text" : ""}">${Math.round(e.s * 100)}%</b> <span class="muted small" translate="no">· ${new Date(e.t).toLocaleString(I18N.locale(), { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" })}</span></li>`).join("")}</ol></details>` : "";
+
+  function quizPage(id, ci, qi, fresh){
     const c = course(id); ci = +ci; qi = +(qi || 0);
     const ch = c && c.chapters && c.chapters[ci], qz = ch && Store.quizzesOf(ch)[qi];
     if (!qz) return otherLanguageCourse(id) || notFound();
@@ -618,16 +763,61 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     if (!Store.quizOpen(c, ci, qi)) return closedPage(c);
     const name = qz.title || "Quiz " + (qi + 1), key = Store.quizKey(ci, qi);
     setTitle("Quiz: " + name);
-    const p = Store.courseProgress(id);
-    render(head(`📝 ${esc(name)}`, "Score 70% or more to pass this quiz.", `<a href="#/academy">Academy</a> › <a href="#/course/${id}">${esc(c.title)}</a> › Chapter ${ci+1}`) +
-      `<div>${quizForm(qz.questions, (score, form) => {
-        const best = Math.max(score, p.quizzes[key] || 0), firstPass = score >= 0.7 && !((p.quizzes[key]||0) >= 0.7);
-        p.quizzes[key] = best; Store.save(); track("quiz", { course:id, score:Math.round(score*100) });
+    const p = Store.courseProgress(id), wasPassed = (p.quizzes[key] || 0) >= 0.7;
+    const a = Store.attempts(p, key);
+    const top = head(`📝 ${esc(name)}`, "Score 70% or more to pass this quiz.", `<a href="#/academy">Academy</a> › <a href="#/course/${id}">${esc(c.title)}</a> › Chapter ${ci+1}`);
+    // a new attempt: questions and answers in a new order. After a passing attempt it starts over: 3 new attempts.
+    const again = resetFirst => { if (resetFirst) Store.resetAttempts(p, key); quizPage(id, ci, qi, true); scrollTo(0, 0); };
+    const prev = prevLink(prevStep(c, ci, "quiz", qi)).replace('class="btn ghost prev-step"', 'class="btn ghost small prev-step"');
+    const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;
+    // the answers of the last attempt, kept until the next one (only while the quiz has the same number of questions)
+    const saved = (p.answers || {})[key], hasSaved = saved && saved.picks && saved.picks.length === qz.questions.length;
+    if (hasSaved && (!fresh || !a.left)){
+      const ok = saved.score >= 0.7, locked = !a.left;
+      render(top + `<div class="att-bar"><a class="btn ghost small" href="#/course/${id}"><span aria-hidden="true">←</span> <span>Back to course</span></a>${prev}</div>
+        <div class="card att-last">
+          <p class="att-last-h"><span>Your last attempt</span>: <b class="${ok ? "ok-text" : "bad-text"}">${Math.round(saved.score * 100)}%</b>
+            — <span>${ok ? "Quiz passed!" : wasPassed ? "Below 70% this time." : "Not passed yet."}</span>${p.quizzes[key] > saved.score ? ` <span class="small muted">(<span>best</span> ${Math.round(p.quizzes[key] * 100)}%)</span>` : ""}</p>
+          ${locked ? lockNotice("quiz", a.until) : ""}
+          <div class="row">${wasPassed && more ? `<a class="btn" href="${next}">Continue</a>` : ""}
+            <button type="button" class="${wasPassed ? "ghost " : ""}quiz-retry" ${locked ? "disabled" : ""}>Retry</button>
+            <span class="small muted">${ok ? "You start again with 3 attempts." : a.left ? leftText(a.left) : ""}</span></div>
+          ${attemptLog(saved.log)}
+        </div>
+        ${reviewLessons(c, ci)}
+        <h2 class="att-review-h">Your answers</h2>${quizReview(qz.questions, saved.picks)}`);
+      const btn = app.querySelector(".quiz-retry");
+      btn.onclick = () => again(ok);
+      if (locked) countdown(app.querySelector(".att-cd"), a.until, () => { btn.disabled = false; const n = app.querySelector(".att-lock"); if (n) n.remove(); });
+      return;
+    }
+    if (!a.left){
+      render(top + lockNotice("quiz", a.until) + `<div class="row"><a class="btn ghost" href="#/course/${id}">Back to course</a>${prev}</div>` + reviewLessons(c, ci));
+      return countdown(app.querySelector(".att-cd"), a.until, () => again(false));
+    }
+    const order = shuffled(qz.questions.map((_, i) => i));   // the questions in a new order; answers are saved by their place in the quiz
+    render(top + attemptBar(`#/course/${id}`, "Leave the quiz", a, prev) + reviewLessons(c, ci) +
+      `<div>${quizForm(order.map(i => qz.questions[i]), (score, form, choices) => {
+        const best = Math.max(score, p.quizzes[key] || 0), firstPass = score >= 0.7 && !wasPassed;
+        p.quizzes[key] = best; track("quiz", { course:id, score:Math.round(score*100) });
+        const picks = qz.questions.map(() => -1); order.forEach((i, k) => { picks[i] = choices[k]; });
+        const t = Date.now();
+        p.answers = p.answers || {};
+        const before = p.answers[key] || {};
+        p.answers[key] = { t, score, picks, log:[...(before.log || []), { t, s:score }].slice(-20), since:before.since || 0 };
+        if (score < 0.7) Store.failAttempt(p, key); else Store.save();   // a retake after a pass counts too (from its reset)
         if (firstPass) Store.rewardChapter(c, ci);
-        const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;
+        const now = score >= 0.7 ? null : Store.attempts(p, key);
+        const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;   // after the result: passing may open the next step
         form.insertAdjacentHTML("beforeend", `<div class="notice ${score>=0.7?'ok':'bad'}"><b>${Math.round(score*100)}%</b> — ${score>=0.7?'Quiz passed!':'Not quite. Review the lessons and try again.'}</div>
+          ${now && !now.left ? lockNotice("quiz", now.until) : ""}
           <div class="row">${score >= 0.7 && more ? `<a class="btn" href="${next}">Continue</a>` : ""}
-          <a class="btn ghost" href="#/course/${id}">Back to course</a><a class="btn ghost" href="#/quiz/${id}/${ci}/${qi}" onclick="setTimeout(()=>dispatchEvent(new HashChangeEvent('hashchange')))">Retry</a></div>`);
+          <a class="btn ghost" href="#/course/${id}">Back to course</a>
+          <button type="button" class="ghost quiz-retry" ${now && !now.left ? "disabled" : ""}>Retry</button>
+          <span class="small muted">${!now ? "You start again with 3 attempts." : now.left ? leftText(now.left) : ""}</span></div>`);
+        const btn = form.querySelector(".quiz-retry");
+        btn.onclick = () => again(!now);   // passed: the retry starts a new round of attempts
+        if (now && !now.left) countdown(form.querySelector(".att-cd"), now.until, () => { btn.disabled = false; form.querySelector(".att-lock").remove(); });
       })}</div>`);
   }
 
@@ -638,23 +828,47 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     const qs = examQuestions(c).sort(() => Math.random() - .5);
     if (!qs.length || !allChaptersDone(c)){ location.hash = "#/course/" + id; return; }
     setTitle("Exam: " + c.title);
-    render(head(`Final exam — ${esc(c.title)}`, `${qs.length} questions. 70% to pass.`, `<a href="#/course/${id}">${esc(c.title)}</a>`) +
+    const a = p.certifiedAt ? null : Store.attempts(p, "exam");   // once passed, no limit
+    const top = head(`Final exam — ${esc(c.title)}`, `${qs.length} questions. 70% to pass.`, `<a href="#/course/${id}">${esc(c.title)}</a>`);
+    const again = () => { examPage(id); scrollTo(0, 0); };   // a new attempt: questions and answers in a new order
+    const locked = until => {
+      render(top + lockNotice("exam", until) + `<div class="row"><a class="btn ghost" href="#/course/${id}">Review the course</a></div>`);
+      countdown(app.querySelector(".att-cd"), until, again);
+    };
+    if (a && !a.left) return locked(a.until);
+    render(top + attemptBar(`#/course/${id}`, "Leave the exam", a) +
       (st().user ? "" : needUser("receive a certificate with your name")) +
       `<div>${quizForm(qs, async (score, form, choices) => {
-        let pass = score >= 0.7, cert = null;
-        // signed-in members: the server checks the answers and issues the certificate with an ID anyone can verify
+        let pass = score >= 0.7, cert = null, fromServer = false;
+        // signed-in members: the server checks the answers, counts the attempts and issues the certificate with an ID anyone can verify
         if (st().user && !serverCfg.offline){
           try {
             const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang, answers:qs.map((q, i) => ({ ...q.ref, a:choices[i] })) });
-            score = r.score; pass = r.pass; cert = r.certificate;
-          } catch(err){ toast(err.message); }
+            score = r.score; pass = r.pass; cert = r.certificate; fromServer = true;
+            if (Array.isArray(r.tries)) Store.failAttempt(p, "exam", r.tries);   // the server's times of the failed attempts
+          } catch(err){
+            if (err.status === 429 && err.data && Array.isArray(err.data.tries)){   // every attempt already used (e.g. on another device)
+              Store.failAttempt(p, "exam", err.data.tries);
+              const w = Store.attempts(p, "exam");
+              return locked(w.left ? Date.now() + (err.data.wait || 0) * 1000 : w.until);
+            }
+            toast(err.message);
+          }
         }
+        if (!fromServer && !pass && !p.certifiedAt) Store.failAttempt(p, "exam");
         if (pass && !p.certifiedAt){ p.certifiedAt = cert ? cert.date : today(); p.exam = score; Store.addPoints(15, "exam passed"); track("exam_pass", { course:id }); }
         else if (pass) p.exam = Math.max(p.exam||0, score);
         if (cert) p.cert = cert.id;
         Store.save();
+        const now = pass || !a ? null : Store.attempts(p, "exam");   // a is null when the course was already certified
         form.insertAdjacentHTML("beforeend", `<div class="notice ${pass?'ok':'bad'}"><b>${Math.round(score*100)}%</b> — ${pass ? "Congratulations, you passed!" : "Not passed this time. Review and try again."}</div>
-          ${pass ? `<a class="btn" href="#/certificate/${id}">View your certificate</a>` : `<a class="btn ghost" href="#/course/${id}">Back to course</a>`}`);
+          ${now && !now.left ? lockNotice("exam", now.until) : ""}
+          ${pass ? `<a class="btn" href="#/certificate/${id}">View your certificate</a>` : `<div class="row"><a class="btn ghost" href="#/course/${id}">Back to course</a>
+            <button type="button" class="ghost exam-retry" ${now && !now.left ? "disabled" : ""}>Retry</button>
+            ${now && now.left ? `<span class="small muted">${leftText(now.left)}</span>` : ""}</div>`}`);
+        const btn = form.querySelector(".exam-retry");
+        if (btn) btn.onclick = again;
+        if (btn && now && !now.left) countdown(form.querySelector(".att-cd"), now.until, () => { btn.disabled = false; form.querySelector(".att-lock").remove(); });
       }, "Submit exam")}</div>`);
   }
 
@@ -666,16 +880,9 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     const certId = p.cert || "AX-" + id.toUpperCase().slice(0,4) + "-" + p.certifiedAt.replace(/-/g,"");
     const link = p.cert ? location.origin + "/#/verify/" + p.cert : "";
     const hasExam = examQuestions(c).length > 0;
-    render(`<div class="cert">
-      <img src="assets/logo.jpg" alt="" width="90" height="90" style="border-radius:12px">
-      <p style="letter-spacing:.2em;font-weight:700;color:#127A66">CERTIFICATE OF COMPLETION</p>
-      <p>This certifies that</p><div class="name">${esc(name)}</div>
-      <p>has successfully completed the ${c.level.toLowerCase()} course</p>
-      <h1>${esc(c.title)}</h1>
-      <p>${p.exam != null ? `with a final exam score of <b>${Math.round(p.exam*100)}%</b> on` : "on"} ${fmtDate(p.certifiedAt)}.</p>
-      <p style="font-size:.85rem;color:#55646F">Certificate ID ${esc(certId)} · AUTOLAXY — Your Automotive Universe</p>
-      ${link ? `<p style="font-size:.8rem;color:#55646F;margin:0">Check it at <span translate="no">${esc(link)}</span></p>` : ""}
-    </div>
+    // A4 landscape when printed (js/certificate.js); the <style> leaves with the page, so other pages print as usual
+    render(`<style>${AXCert.PAGE}</style>` + AXCert.html({ name, title:c.title, level:c.level, score:p.exam != null ? Math.round(p.exam*100) : null,
+        date:fmtDate(p.certifiedAt), id:certId, link, lang:c.lang || I18N.lang }) + `
     <div class="row no-print" style="justify-content:center"><button onclick="print()">🖨 Print or save as PDF</button>
       ${link ? `<button type="button" class="ghost" id="copyLink">🔗 Copy the check link</button>` : ""}<a class="btn ghost" href="#/profile">My profile</a></div>
     ${!link && st().user && !serverCfg.offline ? `<div class="notice small no-print" style="max-width:40rem;margin:1rem auto">This certificate has no check link yet.
@@ -719,48 +926,41 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
   }
 
   /* ---------- news ---------- */
-  function newsPage(){
-    setTitle("News");
-    const cats = [...new Set(AX.news.map(n => n.cat))];
-    let cat = "";
-    render(head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
-      <div class="notice small">Sample articles that show how this section works. A live version would pull from licensed news feeds.</div>
-      <div class="filters" id="cats"><button class="pill on" data-c="">All</button>${cats.map(c => `<button class="pill" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>
-      <div class="grid two" id="list"></div>`);
-    const draw = () => {
-      document.getElementById("list").innerHTML = AX.news.filter(n => !cat || n.cat === cat).map(n => `
-        <a class="card" href="#/article/${n.id}"><div class="tags"><span class="tag">${esc(n.cat)}</span><span class="tag">${fmtDate(n.date)}</span></div>
-        <h3>${esc(n.title)}</h3><p>${esc(n.summary)}</p></a>`).join("");
-    };
-    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => {
-      cat = b.dataset.c; document.querySelectorAll("#cats .pill").forEach(x => x.classList.toggle("on", x === b)); draw();
-    });
-    draw();
+  /* A news card, linking to the article's own page (/news/<id>, made by server/news.py for search engines).
+     Titles and summaries come from admins, tools and feeds: escaped, and never machine-translated. */
+  const newsCover = (n, cls) => n.image ? `<img class="${cls}" src="${esc(n.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : `<div class="${cls} nw-noimg" aria-hidden="true"><span>📰</span></div>`;
+  const newsMeta = n => `<span>${fmtDate(n.date)}</span> · <span>${n.mins || 1} min read</span>${n.sample ? ` · <span class="tag">Sample</span>` : ""}`;
+  function newsCard(n, lead){
+    return `<a class="nw-card${lead ? " lead" : ""}" href="/news/${esc(n.id)}">${newsCover(n, "nw-img")}
+      <div class="nw-text"><span class="h-cat">${esc(n.cat)}</span>
+        <h3 translate="no" lang="${esc(n.lang || "en")}">${esc(n.title)}</h3>
+        <p translate="no" lang="${esc(n.lang || "en")}">${esc(n.summary)}</p>
+        <span class="small muted nw-meta">${newsMeta(n)}</span></div></a>`;
   }
 
-  function articlePage(id){
-    const n = AX.news.find(x => x.id === id); if (!n) return notFound();
-    setTitle(n.title);
-    render(head(esc(n.title), esc(n.summary), `<a href="#/news">News</a> › ${esc(n.cat)} · ${fmtDate(n.date)}`) + `
-      <article class="lesson-body"><p>${esc(n.body)}</p></article>
-      <div class="card" style="max-width:52rem;margin-top:1rem">
-        <h3>🤖 AI explanation</h3>
-        <p class="small">Ask the local AI model to explain this article for your level.</p>
-        <button id="sum">Explain it simply</button>
-        <div class="report" id="out" style="margin-top:.8rem"></div>
-      </div>`);
-    document.getElementById("sum").onclick = async e => {
-      const out = document.getElementById("out"), btn = e.target;
-      if (!AI.allow()){ out.innerHTML = `Daily AI limit reached on the Free plan. <a href="#/pricing">Upgrade</a> for unlimited use.`; return; }
-      btn.disabled = true; out.textContent = "Thinking…";
-      try {
-        await AI.status();
-        await AI.chat([{ role:"system", content:AI.systemPrompt(st().user && st().user.level) },
-          { role:"user", content:`Summarise this automotive article in 3 bullet points, then explain one key term for a learner.\n\nTitle: ${n.title}\n\n${n.body}` }],
-          t => out.textContent = t);
-      } catch(err){ out.innerHTML = aiError(err); }
-      btn.disabled = false;
+  function newsPage(){
+    setTitle("News");
+    const list = newsFor(), cats = [...new Set(list.map(n => n.cat))];
+    let cat = "", shown = 13;
+    render(head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
+      ${cats.length > 1 ? `<div class="filters" id="cats" role="group" aria-label="Categories"><button type="button" class="pill on" data-c="" aria-pressed="true">All</button>${cats.map(c =>
+        `<button type="button" class="pill" data-c="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join("")}</div>` : ""}
+      <div id="list"></div>`);
+    const draw = () => {
+      const items = list.filter(n => !cat || n.cat === cat), [first, ...rest] = items.slice(0, shown);
+      document.getElementById("list").innerHTML = !items.length ? `<div class="card"><p class="muted" style="margin:0">No news yet. Come back soon.</p></div>`
+        : newsCard(first, true) + (rest.length ? `<div class="nw-grid">${rest.map(n => newsCard(n)).join("")}</div>` : "")
+          + (items.length > shown ? `<p style="text-align:center;margin-top:1.2rem"><button type="button" class="ghost" id="more">More news</button></p>` : "");
+      const more = document.getElementById("more");
+      if (more) more.onclick = () => { shown += 12; draw(); };
     };
+    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => {
+      cat = b.dataset.c; shown = 13;
+      document.querySelectorAll("#cats .pill").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b)); });
+      draw();
+    });
+    draw();
   }
 
   function aiError(err){
@@ -1300,21 +1500,21 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
     const both = (...xs) => xs.map(x => x + " " + I18N.t(x)).join(" ");   // the English text and its translation both match
     const pages = [["Academy","#/academy"],["Simulators","#/simulators"],["News","#/news"],["Community","#/community"],["AI Assistant","#/ai"],
       ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Check a certificate","#/verify"]];
-    // the information pages, with their titles in every language, are the links in the footer
-    const info = [...document.querySelectorAll(".sitefoot [data-page]")].map(a => ({ href:a.getAttribute("href"), label:a.textContent, all:Object.values(JSON.parse(a.dataset.l)).join(" ") }));
+    // the information pages, with their titles in every language, are the links in the top menu and the footer
+    const info = [...document.querySelectorAll("#mainNav [data-page], .sitefoot [data-page]")].map(a => ({ href:a.getAttribute("href"), label:a.textContent, all:Object.values(JSON.parse(a.dataset.l)).join(" ") }));
     function run(){
       const q = inp.value.trim(), out = document.getElementById("sOut");
       history.replaceState(null, "", "#/search" + (q ? "?q=" + encodeURIComponent(q) : ""));
       const words = fold(q).split(/\s+/).filter(Boolean);
-      if (q.length < 2){ out.innerHTML = `<p class="muted">Type at least 2 letters.</p>`; return; }
+      if (q.length < 2){ out.innerHTML = ""; return; }   // nothing to show yet
       const has = text => { const t = fold(text); return words.every(w => t.includes(w)); };
       const groups = [];
       const add = (title, items) => { if (items.length) groups.push([title, items]); };
       add("Pages", pages.filter(([l]) => has(both(l))).map(([l, h]) => `<a class="search-hit" href="${h}"><b>${l}</b></a>`)
         .concat(info.filter(p => has(p.all)).map(p => `<a class="search-hit" href="${p.href}"><b translate="no">${marked(p.label, words)}</b></a>`)));
-      add("Courses", AX.courses.filter(c => has([c.title, c.desc, c.category, I18N.t(c.category), c.level, I18N.t(c.level), ...c.skills].join(" "))).map(c =>
+      add("Courses", AX.courses.filter(c => has([c.title, c.bio, c.desc, c.category, I18N.t(c.category), c.level, I18N.t(c.level), ...c.skills].join(" "))).map(c =>
         `<a class="search-hit" href="#/course/${c.id}"><b><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${marked(c.title, words)}</span></b>
-          <span class="small muted"><span>${esc(c.category)}</span> · <span>${c.level}</span></span>${c.desc ? `<p class="small" translate="no">${snippet(c.desc, words)}</p>` : ""}</a>`));
+          <span class="small muted"><span>${esc(c.category)}</span> · <span>${c.level}</span></span>${c.bio || c.desc ? `<p class="small" translate="no">${snippet(c.bio || c.desc, words)}</p>` : ""}</a>`));
       const lessons = [];
       AX.courses.forEach(c => (c.chapters || []).forEach((ch, ci) => ch.lessons.forEach((l, li) => {
         const text = lessonText(l);
@@ -1324,8 +1524,8 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       add("Lessons", lessons);
       add("Simulators", AX.sims.filter(s => !s.soon && has(both(s.title, s.desc))).map(s =>
         `<a class="search-hit" href="#/sim/${s.id}"><b><span aria-hidden="true">${s.icon}</span> ${s.title}</b><p class="small">${s.desc}</p></a>`));
-      add("News", AX.news.filter(n => has(both(n.title, n.summary, n.cat) + " " + n.body)).map(n =>
-        `<a class="search-hit" href="#/article/${n.id}"><b>${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
+      add("News", newsFor().filter(n => has(n.title + " " + n.summary + " " + both(n.cat))).map(n =>
+        `<a class="search-hit" href="/news/${esc(n.id)}"><b translate="no">${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
       add("Discussions", forum.filter(t => has(t.title + " " + both(t.cat))).map(t =>
         `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted"><span>${esc(t.cat)}</span> · <span>${t.replies === 1 ? "1 reply" : t.replies + " replies"}</span></span></a>`));
       add("Jobs", AX.jobs.filter(j => has(both(j.title, j.spec, j.type) + " " + [j.company, j.city, j.country, I18N.t(j.country), ...j.skills].join(" "))).map(j =>
@@ -1356,7 +1556,7 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       if (!l) return;   // the lesson was removed from the course
       if (!folders.has(cid)) folders.set(cid, { c, t:0, rows:[] });
       const f = folders.get(cid);
-      f.rows.push({ ci, li, l, on:Store.bookmarked(k), note:Store.note(k).trim() });
+      f.rows.push({ k, ci, li, l, on:Store.bookmarked(k), note:Store.note(k).trim() });
       f.t = Math.max(f.t, (s.bookmarks[k] || {}).t || 0, (s.notes[k] || {}).t || 0);
     });
     folders.forEach(f => f.rows.sort((a, b) => a.ci - b.ci || a.li - b.li));
@@ -1371,8 +1571,22 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
       <ul class="saved-list">${f.rows.map(r => `<li>
         <span class="small muted">Chapter ${r.ci + 1}</span> <span class="small muted" aria-hidden="true">›</span>
         <a href="#/lesson/${f.c.id}/${r.ci}/${r.li}">${r.on ? "★ " : ""}<span translate="no">${esc(r.l.title)}</span></a>
-        ${r.note ? `<p translate="no">${esc(r.note)}</p>` : ""}</li>`).join("")}</ul></details>`;
+        ${r.note ? `<p translate="no">${esc(r.note)}</p>
+          <button type="button" class="ghost small note-del" data-ndel="${esc(r.k)}"><span aria-hidden="true">🗑</span> <span>Delete this note</span></button>` : ""}</li>`).join("")}</ul></details>`;
   }
+  /* Deleting a note (its text becomes empty, which also reaches the learner's other devices). After it, the lists of
+     notes on the page are drawn again: the lesson page sets refreshNotes, the profile has #savedBox. */
+  let refreshNotes = null;
+  app.addEventListener("click", e => {
+    const b = e.target.closest("[data-ndel]"); if (!b) return;
+    if (!confirm(I18N.t("Delete this note? This cannot be undone."))) return;
+    const open = [...app.querySelectorAll(".note-folder")].map(d => d.open);
+    Store.setNote(b.dataset.ndel, "");
+    toast("Note deleted");
+    if (refreshNotes && document.getElementById("noteAll")) refreshNotes(b.dataset.ndel);
+    const box = document.getElementById("savedBox");
+    if (box){ box.innerHTML = savedLessons(); box.querySelectorAll(".note-folder").forEach((d, i) => { if (open[i]) d.open = true; }); }
+  });
   function savedLessons(){
     const fs = noteFolders();
     return fs.length ? fs.map(f => folderHtml(f, fs.length === 1)).join("")
@@ -1453,7 +1667,7 @@ ${u && inProgress.length ? `<section class="section"><h2>Continue where you left
         <div class="card"><h3>Certificates</h3>${certs.length ? `<ul>${certs.map(c => `<li><a href="#/certificate/${c.id}">${esc(c.title)}</a></li>`).join("")}</ul>` : `<p>Pass a final exam to earn your first certificate.</p>`}</div>
         <div class="card"><h3>Badges</h3>${badges.map(b => `<span class="badge ${b.got?'':'locked'}" title="${b.got?'Earned':'Not earned yet'}">${b.icon} ${b.name}</span>`).join("")}</div>
         <div class="card"><h3>My skills</h3>${Store.mySkills().map(x => `<span class="skill-chip">${esc(x)}</span>`).join("") || `<p class="small">Complete courses or run the <a href="#/ai">CV Analyzer</a>.</p>`}</div>
-        <div class="card" style="grid-column:1/-1"><h3>Bookmarks & notes</h3>${savedLessons()}</div>
+        <div class="card" style="grid-column:1/-1"><h3>Bookmarks & notes</h3><div id="savedBox">${savedLessons()}</div></div>
       </div>
       <div class="grid two" style="margin-top:1rem;align-items:start">
         <div class="card"><h3>Settings</h3>

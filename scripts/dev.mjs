@@ -2,7 +2,7 @@
 // Next.js shows the platform on http://localhost:3000 through the rewrites in next.config.ts.
 // Options are passed on to Next.js, e.g. `npm run dev -- -p 3001`.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -40,8 +40,21 @@ async function platformIsUp() {
   }
 }
 
+// Newest change to the server's Python files, in seconds: a server started before it runs older code.
+function codeTime() {
+  const dir = join(root, "server");
+  return Math.floor(Math.max(...readdirSync(dir).filter((f) => f.endsWith(".py")).map((f) => statSync(join(dir, f)).mtimeMs)) / 1000);
+}
+
 if (await platformIsUp()) {
   console.log(`AUTOLAXY server already running on port ${port}, using it.`);
+  const running = await fetch(`http://127.0.0.1:${port}/api/config`).then((r) => r.json()).then((c) => c.code).catch(() => 0);
+  if (!running || running < codeTime()) {
+    console.warn(
+      "\n  ⚠  This AUTOLAXY server was started before the latest changes to server/*.py, so it runs the old code." +
+        "\n     Stop it (close its window, or end its python process) and run `npm run dev` again.\n",
+    );
+  }
 } else {
   const python = process.platform === "win32" ? "python" : "python3";
   platform = spawn(python, ["-u", join("server", "server.py")], { cwd: root, env, stdio: ["ignore", "inherit", "inherit"] });

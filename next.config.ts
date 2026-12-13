@@ -12,7 +12,9 @@ const nextConfig: NextConfig = {
       beforeFiles: [
         { source: "/", destination: `${platform}/` },
         { source: "/:page([a-z0-9-]+\\.html)", destination: `${platform}/:page` },
-        { source: "/:dir(css|js|assets|uploads|api|auth)/:path*", destination: `${platform}/:dir/:path*` },
+        { source: "/:dir(css|js|assets|uploads|api|auth|news)/:path*", destination: `${platform}/:dir/:path*` },
+        // news articles (/news/<id>) and what search engines read
+        { source: "/:file(robots\\.txt|sitemap\\.xml)", destination: `${platform}/:file` },
       ],
       afterFiles: [],
       fallback: [],

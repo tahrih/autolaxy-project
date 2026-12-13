@@ -4,8 +4,13 @@ They are sent as complete HTML pages with their own address (/about.html), so se
 them. The top bar and the footer are taken from index.html, so there is one place to change them. The text is stored in
 data/pages.json; until the admin saves something, the original texts in server/pages_seed.json are used.
 
-A page: {id, kind: "page" | "contact", builtin, group: "company" | "legal" | "", published, showDate, updated,
-         versions: {en: {title, desc, html}, es…}}"""
+A page: {id, kind: "page" | "contact" | "faq", builtin, group, published, showDate, updated, versions: {en: {title, desc, html}, es…}}
+group: "top" (top menu), the id of a footer column, or "" (no menu). The footer columns are in data/pages.json
+"columns": [{id, names: {en, es…}}], in their order; a column without a published page is not shown.
+A "faq" page (questions and answers) has items: [{q, a}] in each version (a = answer HTML) and no text of its own.
+The order of the list is the order in the footer columns. Every page can be deleted; data/pages.json keeps the ids of the
+deleted built-in pages in "removed", and a built-in page that is neither there nor removed (added to the seed later)
+is added from the seed."""
 import html
 import json
 import os
@@ -19,7 +24,13 @@ INDEX = os.path.join(ds.ROOT, "index.html")
 SEED = os.path.join(ds.ROOT, "server", "pages_seed.json")
 SLUG_RE = re.compile(r"[a-z0-9-]{2,40}")
 RESERVED = {"index", "admin"}
-GROUPS = ("company", "legal", "")
+TOP = "top"  # group of the pages shown in the top menu; "" = in no menu (reached by its address only)
+DEFAULT_COLUMNS = [
+    {"id": "company", "names": {"en": "Company", "es": "Empresa", "fr": "Entreprise", "de": "Unternehmen"}},
+    {"id": "legal", "names": {"en": "Legal", "es": "Información legal", "fr": "Informations légales", "de": "Rechtliches"}},
+]
+MAX_COLUMNS = 6
+COL_RE = re.compile(r"[a-z0-9-]{1,40}")
 MAX_PAGES = 100
 esc = html.escape
 
@@ -173,12 +184,139 @@ def _seed():
         return json.load(f)["pages"]
 
 
-def all_pages():
+def _removed():
+    """The built-in pages the admin deleted (kept so that they are not added again from the seed)."""
     data = ds.read("pages.json", None)
-    return data["pages"] if data else _seed()
+    return list(data.get("removed", [])) if data else []
 
 
-def _versions(raw, contact):
+def all_pages():
+    """Every page, in the order of the footer columns."""
+    data = ds.read("pages.json", None)
+    if not data:
+        return _seed()
+    pages, gone = data["pages"], set(data.get("removed", []))
+    have = {p["id"] for p in pages}
+    for i, s in enumerate(_seed()):  # a built-in page that is neither there nor deleted is new
+        if s["builtin"] and s["id"] not in have and s["id"] not in gone:
+            pages.insert(min(i, len(pages)), s)
+    return pages
+
+
+def columns():
+    data = ds.read("pages.json", None)
+    return data["columns"] if data and isinstance(data.get("columns"), list) else json.loads(json.dumps(DEFAULT_COLUMNS))
+
+
+def _places():
+    return {TOP, ""} | {c["id"] for c in columns()}
+
+
+def _write(pages, removed=None, cols=None, menu=None):
+    data = ds.read("pages.json", None) or {}
+    ds.write("pages.json", {"pages": pages, "removed": sorted(set(_removed() if removed is None else removed)),
+                            "columns": columns() if cols is None else cols,
+                            "menu": data.get("menu", []) if menu is None else menu})
+
+
+# The links of the platform in the top menu; the pages placed in the top menu are sorted together with them.
+NAV = [("academy", "Academy"), ("simulators", "Simulators"), ("news", "News"), ("community", "Community"),
+       ("ai", "AI Assistant"), ("jobs", "Jobs"), ("challenges", "Challenges"), ("pricing", "Pricing")]
+NAV_LABEL = {"#" + k: t for k, t in NAV}
+
+
+def menu_order(pages=None):
+    """The top menu from left to right: "#academy"… for the platform's links, page ids for the pages placed there.
+    Stored as "menu" in data/pages.json; a link or page that is not in it yet comes at the end."""
+    pages = all_pages() if pages is None else pages
+    data = ds.read("pages.json", None) or {}
+    keys = list(NAV_LABEL) + [p["id"] for p in pages if p["group"] == TOP]
+    saved = [k for k in data.get("menu", []) if k in keys]
+    return saved + [k for k in keys if k not in saved]
+
+
+def save_menu(keys):
+    with ds.lock:
+        pages = all_pages()
+        if not isinstance(keys, list) or sorted(map(str, keys)) != sorted(menu_order(pages)):
+            raise ValueError("The top menu has changed. Reload the page and try again.")
+        _write(pages, menu=keys)
+        return keys
+
+
+def save_columns(raw):
+    """The footer columns, in their order: [{id, names}]. The pages of a column that is removed are put in no menu."""
+    with ds.lock:
+        if not isinstance(raw, list) or len(raw) > MAX_COLUMNS:
+            raise ValueError(f"The footer can have up to {MAX_COLUMNS} columns.")
+        cols, seen = [], set()
+        for c in raw:
+            cid = ds.clean_str((c or {}).get("id"), 40).lower() if isinstance(c, dict) else ""
+            if not COL_RE.fullmatch(cid) or cid in seen or cid == TOP:
+                raise ValueError("A column has a wrong id. Reload the page and try again.")
+            names = {l: ds.clean_str((c.get("names") or {}).get(l), 40) for l in ds.LANGS}
+            names = {l: n for l, n in names.items() if n}
+            if not names.get("en"):
+                raise ValueError("Give every column an English name.")
+            seen.add(cid)
+            cols.append({"id": cid, "names": names})
+        pages = all_pages()
+        for p in pages:
+            if p["group"] not in seen | {TOP, ""}:
+                p["group"] = ""
+        _write(pages, cols=cols)
+        return cols
+
+
+def missing():
+    """Built-in pages that were deleted and can be brought back."""
+    seed = {p["id"]: p for p in _seed()}
+    return [{"id": i, "title": (seed[i]["versions"].get("en") or next(iter(seed[i]["versions"].values())))["title"]}
+            for i in _removed() if i in seed]
+
+
+def arrange(order):
+    """Footer columns and order: order = [{id, group}] for every page, in the new order."""
+    with ds.lock:
+        pages = all_pages()
+        by_id = {p["id"]: p for p in pages}
+        if not isinstance(order, list) or sorted(str(o.get("id")) for o in order if isinstance(o, dict)) != sorted(by_id):
+            raise ValueError("The list of pages has changed. Reload the page and try again.")
+        out, places = [], _places()
+        for o in order:
+            p = by_id[o["id"]]
+            p["group"] = o.get("group") if o.get("group") in places else p["group"]
+            out.append(p)
+        _write(out)
+        return out
+
+
+MAX_ITEMS = 150
+
+
+def _items(raw, name):
+    """The questions and answers of one language version of a "faq" page."""
+    out = []
+    for it in (raw if isinstance(raw, list) else [])[:MAX_ITEMS + 50]:
+        if not isinstance(it, dict):
+            continue
+        q, a = ds.clean_str(it.get("q"), 300), clean(str(it.get("a") or "")[:50000])
+        has_a = ds._has_content(a)
+        if not q and not has_a:
+            continue  # an empty question is not kept
+        if not q:
+            raise ValueError(f"An answer of the {name} version has no question.")
+        if not has_a:
+            raise ValueError(f"The question “{q}” of the {name} version has no answer yet.")
+        out.append({"q": q, "a": a})
+    if not out:
+        raise ValueError(f"The {name} version of the page has no question yet.")
+    if len(out) > MAX_ITEMS:
+        raise ValueError(f"A page can hold up to {MAX_ITEMS} questions.")
+    return out
+
+
+def _versions(raw, kind):
     out = {}
     for lang in ds.LANGS:
         v = (raw or {}).get(lang)
@@ -186,14 +324,17 @@ def _versions(raw, contact):
             continue
         title, text = ds.clean_str(v.get("title"), 120), clean(str(v.get("html") or "")[:500000])
         has_text = ds._has_content(text)
-        if not title and not has_text:
+        items = v.get("items") if kind == "faq" else None
+        if not title and not has_text and not any(isinstance(x, dict) and (x.get("q") or x.get("a")) for x in items or []):
             continue  # a version left empty is not kept
         name = ds.LANG_NAMES[lang]
         if not title:
             raise ValueError(f"Give the {name} version of the page a title.")
-        if not has_text and not contact:
+        if not has_text and kind == "page":
             raise ValueError(f"The {name} version of the page has no text yet.")
-        out[lang] = {"title": title, "desc": ds.clean_str(v.get("desc"), 200), "html": text if has_text else ""}
+        out[lang] = {"title": title, "desc": ds.clean_str(v.get("desc"), 200), "html": text if has_text and kind != "faq" else ""}
+        if kind == "faq":  # only questions and answers
+            out[lang]["items"] = _items(items, name)
     if not out:
         raise ValueError("Give the page a title and a text.")
     return out
@@ -208,7 +349,8 @@ def save(b):
         if original and not old:
             raise ValueError("This page does not exist any more.")
         fixed = bool(old and old["builtin"])
-        versions = _versions(b.get("versions"), bool(old) and old["kind"] == "contact")
+        kind = old["kind"] if old else ("faq" if b.get("kind") == "faq" else "page")  # a page keeps its kind
+        versions = _versions(b.get("versions"), kind)
         pid = old["id"] if fixed else ds.clean_str(b.get("id"), 40).lower()  # the original pages keep their address
         if not SLUG_RE.fullmatch(pid):
             raise ValueError("Page address: 2–40 lowercase letters, digits or dashes.")
@@ -216,24 +358,30 @@ def save(b):
             raise ValueError("Another page already uses this address.")
         if not old and len(pages) >= MAX_PAGES:
             raise ValueError("There are too many pages. Delete one first.")
-        page = {"id": pid, "kind": old["kind"] if old else "page", "builtin": fixed, "group": b.get("group") if b.get("group") in GROUPS else "company",
+        page = {"id": pid, "kind": kind, "builtin": fixed, "group": b.get("group") if b.get("group") in _places() else (old["group"] if old else ""),
                 "published": bool(b.get("published")), "showDate": bool(b.get("showDate")), "updated": int(time.time()),
                 "versions": versions}
         if old:
             pages[pages.index(old)] = page
         else:
             pages.append(page)
-        ds.write("pages.json", {"pages": pages})
+        _write(pages)
         return page
 
 
 def restore(pid):
-    """Puts the original text of one of the first five pages back."""
+    """Puts the original text of a built-in page back, or brings a deleted built-in page back (where it first was)."""
     with ds.lock:
         pages, seed = all_pages(), next((p for p in _seed() if p["id"] == pid), None)
         if not seed:
             raise ValueError("This page has no original text.")
-        ds.write("pages.json", {"pages": [seed if p["id"] == pid else p for p in pages]})
+        if any(p["id"] == pid for p in pages):
+            pages = [seed if p["id"] == pid else p for p in pages]
+        else:
+            order = [p["id"] for p in _seed()]
+            before = order[:order.index(pid)]
+            pages.insert(max([i + 1 for i, p in enumerate(pages) if p["id"] in before], default=0), seed)
+        _write(pages, [i for i in _removed() if i != pid])
         return seed
 
 
@@ -241,9 +389,9 @@ def delete(pid):
     with ds.lock:
         pages = all_pages()
         p = next((p for p in pages if p["id"] == pid), None)
-        if p and p["builtin"]:
-            raise ValueError("This page cannot be deleted. Hide it instead.")
-        ds.write("pages.json", {"pages": [x for x in pages if x is not p]})
+        if not p:
+            return
+        _write([x for x in pages if x is not p], _removed() + ([pid] if p["builtin"] else []))
 
 
 # ---------------------------------------------------------------- HTML
@@ -270,10 +418,19 @@ def _link(p, current=None):
 
 
 def _fill(text, pages, current=None):
-    """Puts the links to the published pages, and the year, in the footer."""
-    for g in ("company", "legal"):
-        items = "".join(f"<li>{_link(p, current)}</li>" for p in pages if p["published"] and p["group"] == g)
-        text = text.replace(f"<!--PAGES:{g}-->", items)
+    """Puts the links to the published pages in the top menu (<!--PAGES:top-->) and in the footer columns
+    (<!--PAGES:footer-->), and the year. Column names, like page titles, are in every language (data-l)."""
+    shown = [p for p in pages if p["published"]]
+    by_id = {p["id"]: p for p in shown}
+    top = "\n      ".join(f'<a href="#/{k[1:]}">{esc(NAV_LABEL[k])}</a>' if k in NAV_LABEL else _link(by_id[k], current)
+                          for k in menu_order(pages) if k in NAV_LABEL or k in by_id)
+    cols = ""
+    for c in columns():
+        items = "".join(f"<li>{_link(p, current)}</li>" for p in shown if p["group"] == c["id"])
+        if items:
+            cols += (f'<div><h2 translate="no" data-l="{esc(json.dumps(c["names"], ensure_ascii=False))}">{esc(c["names"]["en"])}</h2>'
+                     f'<ul>{items}</ul></div>')
+    text = text.replace("<!--PAGES:top-->", top).replace("<!--PAGES:footer-->", cols)
     return text.replace("<!--YEAR-->", str(time.localtime().tm_year))
 
 
@@ -298,6 +455,41 @@ CONTACT_FORM = """<form class="card" id="ctF">
 </form>"""
 
 
+def shell(head, main, lang="en", main_class="wrap", nav=None):
+    """A complete page with the top bar and the footer of index.html (used by the news articles, server/news.py).
+    head: the <title>, meta and structured data; nav: the platform link of the top menu to mark as open ("#news")."""
+    idx, pages = _index(), all_pages()
+    root = lambda s: re.sub(r'(href|src)="(assets|css|js)/', r'\1="/\2/', s).replace('href="#/', 'href="/#/')
+    part = lambda a, b: root(idx[idx.index(a):idx.index(b)])
+    top = root(_fill(part('<header class="topbar">', "</header>"), pages))
+    if nav:
+        top = top.replace(f'<a href="/#/{nav[1:]}">', f'<a href="/#/{nav[1:]}" class="active" aria-current="page">', 1)
+    ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("i18n-strings", "i18n", "richtext", "pages"))
+    return f"""<!DOCTYPE html>
+<html lang="{esc(lang)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{head}
+{part('<link rel="icon"', "</head>")}</head>
+<body>
+{top}</header>
+
+<main id="app" class="{esc(main_class)}" tabindex="-1">
+<button type="button" class="back-btn no-print" id="backBtn" title="Back to the previous page" aria-label="Back to the previous page">←</button>
+{main}
+</main>
+
+{_fill(part('<footer class="sitefoot"', "</footer>"), pages)}</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+{scripts}
+</body>
+</html>
+"""
+
+
 def render(pid, drafts=False):
     """The complete page, or None. Every language is in the page; js/pages.js shows the visitor's."""
     pages = all_pages()
@@ -307,13 +499,20 @@ def render(pid, drafts=False):
     idx = _index()
     root = lambda s: re.sub(r'(href|src)="(assets|css|js)/', r'\1="/\2/', s).replace('href="#/', 'href="/#/')
     part = lambda a, b: root(idx[idx.index(a):idx.index(b)])
-    contact = p["kind"] == "contact"
+    contact, faq = p["kind"] == "contact", p["kind"] == "faq"
     first = next(iter(p["versions"]))  # English when there is an English version
     arts = []
     for lang, v in p["versions"].items():
         date = f'<p class="page-date">{esc(_date(p["updated"], lang))}</p>' if p["showDate"] else ""
-        text = f'<div class="rich page-intro">{v["html"]}</div>' if contact else f'<div class="card rich">{v["html"]}{date}</div>'
-        arts.append(f'<article class="legal" lang="{lang}" translate="no"{"" if lang == first else " hidden"}>\n'
+        if faq:
+            text = (f'<div class="rich page-intro">{v["html"]}</div>' if v["html"] else "") + '<div class="faq-list">' + "".join(
+                f'<details class="faq-item"><summary>{esc(it["q"])}</summary><div class="rich faq-a">{it["a"]}</div></details>'
+                for it in v.get("items", [])) + "</div>" + date
+        elif contact:
+            text = f'<div class="rich page-intro">{v["html"]}</div>'
+        else:
+            text = f'<div class="card rich">{v["html"]}{date}</div>'
+        arts.append(f'<article class="legal{" faq" if faq else ""}" lang="{lang}" translate="no"{"" if lang == first else " hidden"}>\n'
                     f'<div class="page-head"><h1>{esc(v["title"])}</h1></div>\n{text}\n</article>')
     if contact:
         privacy = next((x for x in pages if x["id"] == "privacy" and x["published"]), None)
@@ -332,7 +531,7 @@ def render(pid, drafts=False):
 {'' if p["published"] else '<meta name="robots" content="noindex">'}
 {part('<link rel="icon"', "</head>")}</head>
 <body>
-{part('<header class="topbar">', "</header>")}</header>
+{root(_fill(part('<header class="topbar">', "</header>"), pages, pid))}</header>
 
 <main id="app" class="wrap" tabindex="-1">
 <button type="button" class="back-btn no-print" id="backBtn" title="Back to the previous page" aria-label="Back to the previous page">←</button>

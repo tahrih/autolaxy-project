@@ -19,7 +19,7 @@ window.Admin = (function(){
       learning:["Learner progress", "How far members get in each course, and where they stop."],
       coupons:["Coupons", "Codes that give members full access for a while."],
       messages:["Messages", "What visitors sent with the contact form."],
-      pages:["Pages", "About, contact, legal texts and your own pages. Visitors find them at the bottom of every page."] }[tab];
+      pages:["Pages", "About, contact, legal texts and your own pages. Visitors find them in the top menu or at the bottom of every page."] }[tab];
     A().setTitle(t[0]);
     A().render(A().head(t[0], t[1]) + `<div id="adm">${inner || `<p class="muted">Loading…</p>`}</div>`);
     return document.getElementById("adm");
@@ -247,10 +247,14 @@ window.Admin = (function(){
   }
 
   /* ================================================================ courses */
+  const MAX_HOME = 6;   // courses on the home page; also datastore.MAX_HOME
   async function courses(){
     const el = shell("courses");
-    let list;
-    try { list = (await A().api("GET", "/api/admin/courses")).courses; } catch(e){ return fail(el, e); }
+    let list, home;
+    try { const r = await A().api("GET", "/api/admin/courses"); list = r.courses; home = r.home; } catch(e){ return fail(el, e); }
+    // never chosen: the home page shows the newest published courses, so start from those
+    let chosen = Array.isArray(home);
+    if (!chosen) home = list.filter(c => c.published).sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, MAX_HOME).map(c => c.id);
     // counts are those of the course's main version (the first language it has); every version is listed
     list = list.map(c => { const vs = c.versions || { en:c }, l = LANGS.map(x => x[0]).find(x => vs[x]) || Object.keys(vs)[0];
       return { ...c, title:vs[l].title, chapters:vs[l].chapters || [], langs:LANGS.map(x => x[0]).filter(x => vs[x]) }; });
@@ -261,10 +265,12 @@ window.Admin = (function(){
         <p class="muted" style="margin:0">Courses you create here appear in the Academy once published, for learners whose language has a version of the course. Drafts are only visible to admins.</p>
         <a class="btn" href="#/course/new">＋ New course</a>
       </div>
+      ${list.length ? `<div class="card home-pick" id="homePick"></div>` : ""}
       <div class="card" style="padding:.4rem">${list.length ? `<div class="table-wrap"><table>
-        <tr><th>Course</th><th>Status</th><th>Languages</th><th>Level</th><th>Access</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
+        <tr><th>Course</th><th>Home page</th><th>Status</th><th>Languages</th><th>Level</th><th>Access</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
         ${list.map(c => `<tr>
           <td><b>${esc(c.icon)} ${esc(c.title)}</b><div class="small muted">${esc(c.category)}</div></td>
+          <td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>
           <td>${c.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Draft</span>`}</td>
           <td>${c.langs.map(l => `<span class="tag" title="${esc(langName(l))}">${l.toUpperCase()}</span>`).join(" ")}</td>
           <td>${esc(c.level)}</td><td>${c.premium ? "Premium" : "Free"}</td>
@@ -273,6 +279,44 @@ window.Admin = (function(){
             <a class="btn small" href="#/course/${esc(c.id)}">Edit</a>
             <button class="ghost small" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button></td></tr>`).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">You have not created a course yet. <a href="#/course/new">Create the first one</a>.</p>`}</div>`;
+    /* The courses of the home page: ticked in the table, ordered here (top = first on the home page). Saved at once. */
+    const byId = id => list.find(c => c.id === id);
+    const drawHome = () => {
+      const box = document.getElementById("homePick"); if (!box) return;
+      box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline">
+          <h3 style="margin:0">🏠 Courses on the home page</h3><span class="small muted">${home.length} / ${MAX_HOME}</span></div>
+        <p class="small muted" style="margin:.3rem 0 .7rem">Add up to ${MAX_HOME} courses with the menu below (or tick them in the table); arrange them here (the first is shown first). The home page shows them with a “See all courses” link to the Academy.${chosen ? "" : " Until you change this list, the home page shows the newest published courses."}</p>
+        ${home.length ? `<ol class="home-list">${home.map((id, i) => { const c = byId(id); return `<li>
+            <span><b>${esc(c.icon)} ${esc(c.title)}</b>${c.published ? "" : ` <span class="tag" title="Drafts are not shown on the home page">Draft: not shown</span>`}</span>
+            <span class="row" style="gap:.3rem"><button type="button" class="ghost small" data-hmv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
+              <button type="button" class="ghost small" data-hmv="${i}" data-d="1" ${i < home.length - 1 ? "" : "disabled"} aria-label="Move down">↓</button>
+              <button type="button" class="ghost small" data-hrm="${esc(id)}" aria-label="Remove from the home page">✕</button></span></li>`; }).join("")}</ol>`
+          : `<p class="small muted" style="margin:0">No course is shown on the home page.</p>`}
+        ${(() => { const rest = list.filter(c => !home.includes(c.id)), full = home.length >= MAX_HOME;
+          return rest.length ? `<div class="home-add">
+            <select id="homeAddSel" aria-label="Course to add to the home page" ${full ? "disabled" : ""}><option value="">${full ? `The home page is full (${MAX_HOME} courses)` : "Choose a course to add…"}</option>
+              ${rest.map(c => `<option value="${esc(c.id)}">${esc(c.icon)} ${esc(c.title)}${c.published ? "" : " (draft)"}</option>`).join("")}</select>
+            <button type="button" id="homeAdd" disabled>＋ Add to the home page</button></div>` : ""; })()}`;
+      const sel = box.querySelector("#homeAddSel"), add = box.querySelector("#homeAdd");
+      if (sel){
+        sel.onchange = () => { add.disabled = !sel.value; };
+        add.onclick = () => { if (!sel.value || home.length >= MAX_HOME) return; home = [...home, sel.value]; saveHome(); };
+      }
+      el.querySelectorAll("[data-home]").forEach(x => { x.checked = home.includes(x.dataset.home); x.disabled = !x.checked && home.length >= MAX_HOME;
+        x.title = x.disabled ? `The home page shows at most ${MAX_HOME} courses` : ""; });
+      box.querySelectorAll("[data-hmv]").forEach(b => b.onclick = () => { const i = +b.dataset.hmv, j = i + +b.dataset.d; [home[i], home[j]] = [home[j], home[i]]; saveHome(); });
+      box.querySelectorAll("[data-hrm]").forEach(b => b.onclick = () => { home = home.filter(x => x !== b.dataset.hrm); saveHome(); });
+    };
+    const saveHome = async () => {
+      const before = home.slice(); drawHome();
+      try { home = (await A().api("POST", "/api/admin/courses", { home })).home; chosen = true; toast("Home page updated"); }
+      catch(e){ home = before; toast(e.message); }   // not saved: show the list as it still is
+      drawHome();
+    };
+    el.querySelectorAll("[data-home]").forEach(x => x.onchange = () => {
+      home = x.checked ? [...home, x.dataset.home].slice(0, MAX_HOME) : home.filter(id => id !== x.dataset.home); saveHome();
+    });
+    drawHome();
     el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
       if (!confirm(`Delete the course “${b.dataset.t}”? Learners lose access to it. This cannot be undone.`)) return;
       try { await A().api("DELETE", "/api/admin/courses?id=" + encodeURIComponent(b.dataset.del)); await A().loadCourses(); toast("Course deleted"); courses(); }
@@ -333,7 +377,7 @@ window.Admin = (function(){
   const blankLesson = () => ({ title:"", html:"" });
   const blankQuiz = () => ({ title:"", questions:[blankQuestion()] });
   const blankChapter = () => ({ title:"", lessons:[blankLesson()], quizzes:[] });
-  const blankVersion = () => ({ title:"", desc:"", chapters:[blankChapter()], exam:[] });   // exam: the admin's own final exam, optional
+  const blankVersion = () => ({ title:"", bio:"", desc:"", chapters:[blankChapter()], exam:[] });   // exam: the admin's own final exam, optional
   /* Languages a course can be written in. Learners only see the versions that exist: nothing is machine-translated. */
   const LANGS = [["en", "English", "🇬🇧"], ["es", "Español", "🇪🇸"], ["fr", "Français", "🇫🇷"], ["de", "Deutsch", "🇩🇪"]];
   const langName = l => (LANGS.find(x => x[0] === l) || [l, l])[1];
@@ -440,7 +484,7 @@ window.Admin = (function(){
     }
     const cats = [...new Set(AX.categories)];
     // paths starting with title / desc / chapters / exam belong to the language version being edited
-    const root = path => ["title", "desc", "chapters", "exam"].includes(path.split(".")[0]) ? V : c;
+    const root = path => ["title", "bio", "desc", "chapters", "exam"].includes(path.split(".")[0]) ? V : c;
     const get = path => path.split(".").reduce((o, k) => o[k], root(path));
     const set = (path, v) => { const ks = path.split("."), last = ks.pop(); ks.reduce((o, k) => o[k], root(path))[last] = v; touch(); };
     const field = (path, label, attrs = "") => `<label>${label}<input data-p="${path}" value="${esc(get(path))}" ${attrs}></label>`;
@@ -458,6 +502,7 @@ window.Admin = (function(){
         <div class="ce-actions">
           <span id="ceStatus" class="small"></span>
           <button type="button" class="ghost" id="cePreview" title="Save, then open the course on the platform in a new tab">Preview ↗</button>
+          <button type="button" class="ghost" id="ceCert" title="See the certificate learners get, with the title of the course">🎓 Certificate</button>
           <button type="button" class="ghost" id="ceSave">Save</button>
           <button type="button" id="cePub"></button>
         </div>
@@ -575,7 +620,10 @@ window.Admin = (function(){
         p.innerHTML = `<div class="card"><h2 style="margin-top:0">Course details</h2>
           <h3 class="ce-sub">${esc(langName(lang))} version</h3>
           ${field("title", `Title in ${esc(langName(lang))}`, 'maxlength="120" placeholder="e.g. Introduction to LIN networks"')}
-          <label>Short description in ${esc(langName(lang))} (shown on the course card)<textarea data-p="desc" rows="2" maxlength="400">${esc(V.desc)}</textarea></label>
+          <label>Bio in ${esc(langName(lang))} <span class="muted small">(one or two sentences, on the course card and under the title of the course page)</span><textarea data-p="bio" rows="2" maxlength="160" placeholder="e.g. Learn how cars see the road, from sensors to safety.">${esc(V.bio)}</textarea></label>
+          <p class="small muted ce-count" data-count="bio"></p>
+          <label>Description in ${esc(langName(lang))} <span class="muted small">(the full presentation, on the course page only; leave an empty line between paragraphs)</span><textarea data-p="desc" rows="7" maxlength="3000">${esc(V.desc)}</textarea></label>
+          <p class="small muted ce-count" data-count="desc"></p>
           <button type="button" class="ghost small danger-text" data-delv style="margin-top:.4rem" ${nVersions > 1 ? "" : 'disabled title="A course needs at least one language version"'}>Delete the ${esc(langName(lang))} version</button>
           <h3 class="ce-sub">Shared by all languages</h3>
           <div class="form-grid">
@@ -685,6 +733,12 @@ window.Admin = (function(){
           if (/title$/.test(path) || path === "icon") { outline(); status(); }
         });
       });
+      // "42 / 160 characters" under the bio and the description
+      p.querySelectorAll("[data-count]").forEach(out => {
+        const inp = p.querySelector(`[data-p="${out.dataset.count}"]`);
+        const show = () => { out.textContent = `${inp.value.length} / ${inp.maxLength} characters`; };
+        inp.addEventListener("input", show); show();
+      });
       p.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
         commit();
         const [kind, d] = b.dataset.mv.split(":"), dir = +d;
@@ -717,9 +771,9 @@ window.Admin = (function(){
       return { q:q.q, why:q.why, options:kept.map(x => x.o), a:Math.max(0, kept.findIndex(x => x.i === q.a)) };
     };
     const questionIn = q => ({ ...q, options:[...q.options, "", "", "", ""].slice(0, Math.max(4, q.options.length)) });
-    const toServer = v => ({ title:v.title, desc:v.desc, exam:v.exam.map(questionOut), chapters: v.chapters.map(ch => ({ title:ch.title, lessons:ch.lessons.map(l => ({ title:l.title, html:l.html })),
+    const toServer = v => ({ title:v.title, bio:v.bio, desc:v.desc, exam:v.exam.map(questionOut), chapters: v.chapters.map(ch => ({ title:ch.title, lessons:ch.lessons.map(l => ({ title:l.title, html:l.html })),
       quizzes: ch.quizzes.map(qz => ({ title:qz.title, questions: qz.questions.map(questionOut) })) })) });
-    const fromServer = v => ({ title:v.title, desc:v.desc || "", exam:(v.exam || []).map(questionIn), chapters:(v.chapters || []).map(ch => ({ title:ch.title, lessons:ch.lessons.map(l => ({ title:l.title, html:l.html || "" })),
+    const fromServer = v => ({ title:v.title, bio:v.bio || "", desc:v.desc || "", exam:(v.exam || []).map(questionIn), chapters:(v.chapters || []).map(ch => ({ title:ch.title, lessons:ch.lessons.map(l => ({ title:l.title, html:l.html || "" })),
       quizzes:(ch.quizzes || []).map(qz => ({ title:qz.title, questions:qz.questions.map(questionIn) })) })) });
 
     async function save(publish){
@@ -760,10 +814,45 @@ window.Admin = (function(){
       } catch(err){ m.textContent = err.message; m.className = "small bad-text"; return false; }
       finally { btns.forEach(b => b.disabled = false); }
     }
+    /* The certificate learners get, for each language version (sample name, today's date): the admin checks that the
+       course title fits the template. Shown before publishing, with "publish" as the last step. */
+    function certPreview(publishing){
+      commit();
+      const langs = LANGS.map(l => l[0]).filter(l => c.versions[l] && c.versions[l].title.trim());
+      if (!langs.length){ const m = document.getElementById("ceMsg"); m.textContent = "Give the course a title first: it is printed on the certificate."; m.className = "small bad-text"; return; }
+      let at = langs.includes(lang) ? lang : langs[0];
+      const dlg = document.createElement("dialog"); dlg.className = "rte-dialog cert-dialog"; dlg.setAttribute("aria-labelledby", "cpH");
+      const asked = qs => (qs || []).some(q => q.q.trim());
+      const draw = () => {
+        const v = c.versions[at], title = v.title.trim(), n = title.length;
+        const exam = asked(v.exam) || v.chapters.some(ch => ch.quizzes.some(qz => asked(qz.questions)));   // the score is printed when there is an exam
+        const fit = n > 95 ? ["bad-text", "very long: it is printed in a much smaller font. A shorter title would read better."]
+          : n > 60 ? ["warn-text", "long: it is printed in a smaller font, on up to two lines."] : ["ok-text", "it fits at full size."];
+        dlg.innerHTML = `<h3 id="cpH">${publishing ? "Check the certificate before publishing" : "Certificate preview"}</h3>
+          <p class="small muted" style="margin-top:0">What a learner gets after finishing this course: sample name and today's date. It prints on one A4 page, in landscape.${langs.length > 1 ? " Each language version has its own title." : ""}</p>
+          ${langs.length > 1 ? `<div class="row cp-langs" role="group" aria-label="Language version">${langs.map(l => `<button type="button" class="small ${l === at ? "" : "ghost"}" data-cl="${l}" aria-pressed="${l === at}">${esc(langName(l))}</button>`).join("")}</div>` : ""}
+          <div class="cp-sheet">${AXCert.html({ name:"Alex Morgan", title, level:c.level, score:exam ? 85 : null,
+            date:new Date().toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" }), id:"AX-SAMP-LE00", link:location.origin + "/#/verify/AX-SAMP-LE00" })}</div>
+          <p class="small ${fit[0]}" style="margin:.6rem 0"><b>Title: ${n} characters</b> — ${fit[1]}</p>
+          <div class="row" style="justify-content:flex-end;gap:.5rem">
+            <button type="button" class="ghost" id="cpPrint">🖨 Print a test page</button>
+            <button type="button" class="ghost" id="cpClose">${publishing ? "Cancel" : "Close"}</button>
+            ${publishing ? `<button type="button" id="cpPub">The certificate looks right: publish</button>` : ""}
+          </div>`;
+        dlg.querySelectorAll("[data-cl]").forEach(b => b.onclick = () => { at = b.dataset.cl; draw(); dlg.querySelector(`[data-cl="${at}"]`).focus(); });
+        dlg.querySelector("#cpPrint").onclick = () => { if (!AXCert.print(dlg.querySelector(".cert-wrap"))) alert("The browser blocked the print window. Allow pop-ups for this site and try again."); };
+        dlg.querySelector("#cpClose").onclick = () => dlg.close();
+        if (publishing) dlg.querySelector("#cpPub").onclick = () => { dlg.close(); save(true); };
+      };
+      draw();
+      dlg.addEventListener("close", () => { dlg.remove(); document.getElementById(publishing ? "cePub" : "ceCert").focus(); });
+      document.body.appendChild(dlg); dlg.showModal();
+    }
+    document.getElementById("ceCert").onclick = () => certPreview(false);
     document.getElementById("ceSave").onclick = () => save(c.published);
     document.getElementById("cePub").onclick = () => {
-      if (c.published && !confirm("Move this course to drafts? Learners will no longer see it.")) return;
-      save(!c.published);
+      if (c.published){ if (confirm("Move this course to drafts? Learners will no longer see it.")) save(false); return; }
+      certPreview(true);   // publishing: the certificate is checked first
     };
     // Preview opens the course on the platform in the language being edited
     document.getElementById("cePreview").onclick = async () => {
@@ -867,49 +956,172 @@ window.Admin = (function(){
   }
 
   /* ================================================================ information pages (about, contact, privacy… and new ones) */
-  const PLACES = [["company", "Company"], ["legal", "Legal"], ["", "Not in the footer"]];
+  /* Where a page is shown: "top" = the top menu, a footer column's id, or "" = in no menu (only its address). */
+  const DEFAULT_COLUMNS = [{ id:"company", names:{ en:"Company" } }, { id:"legal", names:{ en:"Legal" } }];
+  const placesOf = cols => [["top", "Top menu"], ...cols.map(c => [c.id, "Footer › " + (c.names.en || c.id)]), ["", "No menu (only its address)"]];
   const pageTitle = p => (p.versions.en || Object.values(p.versions)[0] || {}).title || p.id;
+  async function loadPages(){
+    const r = await A().api("GET", "/api/admin/pages");
+    return { list:r.pages || [], missing:r.missing || [], columns:r.columns || DEFAULT_COLUMNS, menu:r.menu || [], old:!r.menu };
+  }
   async function pages(){
     const el = shell("pages");
-    let list;
-    try { list = (await A().api("GET", "/api/admin/pages")).pages; } catch(e){ return fail(el, e); }
-    const draw = () => {
-      el.innerHTML = `<p><a class="btn" href="#/page/new">＋ New page</a></p>
-        <div class="card" style="padding:.4rem"><div class="table-wrap"><table>
-        <tr><th>Page</th><th>Languages</th><th>Footer column</th><th>Status</th><th>Changed</th><th></th></tr>
-        ${list.map(p => `<tr>
-          <td><a href="#/page/${esc(p.id)}"><b>${esc(pageTitle(p))}</b></a><br><span class="small muted">/${esc(p.id)}.html</span></td>
-          <td>${LANGS.filter(([l]) => p.versions[l]).map(([l, name, flag]) => `<span title="${name}">${flag}</span>`).join(" ")}</td>
-          <td>${PLACES.find(x => x[0] === p.group)[1]}</td>
-          <td>${p.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Hidden</span>`}</td>
-          <td class="small">${day(p.updated)}</td>
-          <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="#/page/${esc(p.id)}">Edit</a>
-            <a class="btn ghost small" href="/${esc(p.id)}.html" target="_blank" rel="noopener">View ↗</a>
-            ${p.builtin ? "" : `<button type="button" class="ghost small danger-text" data-del="${esc(p.id)}">Delete</button>`}</td></tr>`).join("")}</table></div></div>`;
+    let list, missing, columns, menu, old;
+    try { ({ list, missing, columns, menu, old } = await loadPages()); } catch(e){ return fail(el, e); }
+    let cols = JSON.parse(JSON.stringify(columns)), colsDirty = false;   // the columns being edited
+    const NEEDED = { privacy:"Google AdSense asks for a privacy policy. ", contact:"Google AdSense asks for a way to contact you. " };
+    const take = r => { list = r.pages || list; missing = r.missing || missing; menu = r.menu || menu; if (r.columns){ columns = r.columns; if (!colsDirty) cols = JSON.parse(JSON.stringify(columns)); } };
+    /* The order of the list is the order in the menus: a page moves among the pages of the same place. */
+    const arrange = async (next, msg) => {
+      el.querySelectorAll("#pgPlaces button, #pgPlaces select").forEach(b => b.disabled = true);
+      try { take(await A().api("POST", "/api/admin/pages", { arrange: next.map(p => ({ id:p.id, group:p.group })) })); toast(msg); }
+      catch(e){ toast(e.message); }
+      draw();
+    };
+    /* Top menu: the platform's links and the pages placed there, sorted together (first = leftmost), saved as a list of keys. */
+    const NAV = { "#academy":"Academy", "#simulators":"Simulators", "#news":"News", "#community":"Community", "#ai":"AI Assistant",
+      "#jobs":"Jobs", "#challenges":"Challenges", "#pricing":"Pricing" };
+    const arrows = (attr, key, label, i, n) => `<td style="white-space:nowrap"><button type="button" class="ghost small" ${attr}="${esc(key)}:-1" ${i ? "" : "disabled"} aria-label="Move ${esc(label)} ${attr === "data-tmv" ? "left" : "up"}">↑</button>
+        <button type="button" class="ghost small" ${attr}="${esc(key)}:1" ${i < n - 1 ? "" : "disabled"} aria-label="Move ${esc(label)} ${attr === "data-tmv" ? "right" : "down"}">↓</button></td>`;
+    const navRow = (k, i, n) => `<tr class="pg-nav">${arrows("data-tmv", k, NAV[k], i, n)}
+      <td><b>${esc(NAV[k])}</b><br><span class="small muted">platform link · /#/${esc(k.slice(1))}</span></td>
+      <td class="muted small">all</td><td class="small muted">Top menu (always)</td><td><span class="tag free">● Shown</span></td><td></td>
+      <td style="text-align:right"><a class="btn ghost small" href="/#/${esc(k.slice(1))}" target="_blank" rel="noopener">View ↗</a></td></tr>`;
+    const row = (p, i, n, places, top) => `<tr>
+      ${arrows(top ? "data-tmv" : "data-mv", p.id, pageTitle(p), i, n)}
+      <td><a href="#/page/${esc(p.id)}"><b>${esc(pageTitle(p))}</b></a><br><span class="small muted">/${esc(p.id)}.html${p.kind === "faq" ? " · questions and answers" : p.kind === "contact" ? " · with the contact form" : ""}</span></td>
+      <td>${LANGS.filter(([l]) => p.versions[l]).map(([l, name, flag]) => `<span title="${name}">${flag}</span>`).join(" ")}</td>
+      <td><select class="pg-colsel" data-place="${esc(p.id)}" aria-label="Where to show ${esc(pageTitle(p))}">${places.map(([v, t]) => `<option value="${esc(v)}" ${v === p.group ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></td>
+      <td>${p.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Hidden</span>`}</td>
+      <td class="small">${day(p.updated)}</td>
+      <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="#/page/${esc(p.id)}">Edit</a>
+        <a class="btn ghost small" href="/${esc(p.id)}.html" target="_blank" rel="noopener">View ↗</a>
+        <button type="button" class="ghost small danger-text" data-del="${esc(p.id)}">Delete</button></td></tr>`;
+    function draw(){
+      const places = placesOf(columns);
+      const lost = list.filter(p => !places.some(([v]) => v === p.group));   // a place that no longer exists: shown with "No menu"
+      el.innerHTML = `${old ? `<div class="notice bad">The server is still running an older version. Stop the python server on port 8000 (closing <code>npm run dev</code> is not enough when the server was started on its own) and start <code>npm run dev</code> again, to arrange the menus.</div>` : ""}
+        <p><a class="btn" href="#/page/new">＋ New page</a></p>
+        <p class="small muted">Choose where each page appears: in the top menu, in a column at the bottom of the site, or in no menu. Use ↑ ↓ to set the order inside the menu or column.</p>
+        <div id="pgPlaces">${places.map(([g, label]) => {
+          if (g === "top"){
+            const keys = menu.filter(k => NAV[k] || list.some(p => p.id === k && p.group === "top"));
+            return `<h2 class="pg-col">Top menu <span class="small muted">(${keys.length} links, from left to right)</span></h2>
+            <div class="card" style="padding:.4rem"><div class="table-wrap"><table>
+            <tr><th style="width:5.5rem">Order</th><th>Link</th><th>Languages</th><th>Shown in</th><th>Status</th><th>Changed</th><th></th></tr>
+            ${keys.map((k, i) => NAV[k] ? navRow(k, i, keys.length) : row(list.find(p => p.id === k), i, keys.length, places, true)).join("")
+              || `<tr><td colspan="7" class="muted small">Restart the server to see the top menu here.</td></tr>`}
+            </table></div></div>`;
+          }
+          const rows = list.filter(p => p.group === g || (g === "" && lost.includes(p)));
+          return `<h2 class="pg-col">${esc(label)} <span class="small muted">(${rows.length})</span></h2>
+          <div class="card" style="padding:.4rem"><div class="table-wrap"><table>
+          <tr><th style="width:5.5rem">Order</th><th>Page</th><th>Languages</th><th>Shown in</th><th>Status</th><th>Changed</th><th></th></tr>
+          ${rows.length ? rows.map((p, i) => row(p, i, rows.length, places)).join("") : `<tr><td colspan="7" class="muted small">No page here yet. Pick this place in the “Shown in” menu of a page.</td></tr>`}
+          </table></div></div>`; }).join("")}</div>
+        <div class="card" style="margin-top:1.4rem" id="pgCols">
+          <h2 style="margin:0 0 .3rem;font-size:1.05rem">Footer columns</h2>
+          <p class="small muted" style="margin:0 0 .8rem">The columns at the bottom of the site, from left to right, with their name in each language (English is required; a missing name shows the English one). A column without a published page is not shown.</p>
+          <div class="table-wrap"><table>
+            <tr><th style="width:5.5rem">Order</th>${LANGS.map(([l, name, flag]) => `<th>${flag} ${esc(name)}</th>`).join("")}<th></th></tr>
+            ${cols.map((c, i) => `<tr>
+              <td style="white-space:nowrap"><button type="button" class="ghost small" data-cmv="${i}:-1" ${i ? "" : "disabled"} aria-label="Move column left">↑</button>
+                <button type="button" class="ghost small" data-cmv="${i}:1" ${i < cols.length - 1 ? "" : "disabled"} aria-label="Move column right">↓</button></td>
+              ${LANGS.map(([l, name]) => `<td><input data-cname="${i}:${l}" value="${esc(c.names[l] || "")}" maxlength="40" aria-label="Column ${i + 1} name in ${esc(name)}" ${l === "en" ? `placeholder="Required"` : `placeholder="${esc(c.names.en || "")}"`}></td>`).join("")}
+              <td><button type="button" class="ghost small danger-text" data-cdel="${i}">Delete</button></td></tr>`).join("")
+              || `<tr><td colspan="${LANGS.length + 2}" class="muted small">No footer column. Add one to show pages at the bottom of the site.</td></tr>`}
+          </table></div>
+          <div class="row" style="margin-top:.8rem"><button type="button" class="ghost" id="colAdd" ${cols.length >= 6 ? "disabled" : ""}>＋ Add a column</button>
+            <button type="button" id="colSave" ${colsDirty ? "" : "disabled"}>Save the columns</button>
+            <button type="button" class="ghost" id="colUndo" ${colsDirty ? "" : "disabled"}>Cancel the changes</button>
+            <span class="unsaved small" id="colState">${colsDirty ? "Unsaved changes" : ""}</span></div>
+        </div>
+        ${missing.length ? `<div class="card" style="margin-top:1.2rem"><h2 style="margin:0 0 .3rem;font-size:1.05rem">Deleted original pages</h2>
+          <p class="small muted" style="margin:0 0 .6rem">Bring one back with its original text.</p>
+          <div class="row">${missing.map(m => `<button type="button" class="ghost small" data-back="${esc(m.id)}">↺ ${esc(m.title)}</button>`).join("")}</div></div>` : ""}`;
+
+      el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
+        const [id, d] = b.dataset.mv.split(":"), p = list.find(x => x.id === id);
+        const known = places.some(([v]) => v === p.group), same = list.filter(x => known ? x.group === p.group : lost.includes(x));
+        const other = same[same.indexOf(p) + +d], next = list.slice(), i = next.indexOf(p), j = next.indexOf(other);
+        [next[i], next[j]] = [next[j], next[i]];
+        arrange(next, "Order saved");
+      });
+      el.querySelectorAll("[data-tmv]").forEach(b => b.onclick = async () => {
+        const keys = menu.filter(k => NAV[k] || list.some(p => p.id === k && p.group === "top"));
+        const [k, d] = [b.dataset.tmv.slice(0, b.dataset.tmv.lastIndexOf(":")), +b.dataset.tmv.slice(b.dataset.tmv.lastIndexOf(":") + 1)];
+        const i = keys.indexOf(k); [keys[i], keys[i + d]] = [keys[i + d], keys[i]];
+        el.querySelectorAll("#pgPlaces button, #pgPlaces select").forEach(x => x.disabled = true);
+        try { menu = (await A().api("POST", "/api/admin/pages", { menu:keys })).menu; toast("Top menu saved"); } catch(e){ toast(e.message); }
+        draw();
+      });
+      el.querySelectorAll("[data-place]").forEach(s => s.onchange = () => {   // goes to the end of its new place
+        const p = list.find(x => x.id === s.dataset.place);
+        arrange([...list.filter(x => x !== p), { ...p, group:s.value }], "Page moved");
+      });
       el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
         const p = list.find(x => x.id === b.dataset.del);
-        if (!confirm(`Delete the page “${pageTitle(p)}” in all its languages? This cannot be undone.`)) return;
-        try { list = (await A().api("DELETE", "/api/admin/pages?id=" + encodeURIComponent(p.id))).pages; toast("Page deleted"); draw(); } catch(e){ toast(e.message); }
+        if (!confirm(`${NEEDED[p.id] || ""}Delete the page “${pageTitle(p)}” in all its languages?${p.builtin ? " You can bring it back later with its original text, but your changes to it will be lost." : " This cannot be undone."}`)) return;
+        try { take(await A().api("DELETE", "/api/admin/pages?id=" + encodeURIComponent(p.id))); toast("Page deleted"); draw(); } catch(e){ toast(e.message); }
       });
-    };
+      el.querySelectorAll("[data-back]").forEach(b => b.onclick = async () => {
+        try { await A().api("POST", "/api/admin/pages", { restore:b.dataset.back }); ({ list, missing, columns, menu, old } = await loadPages()); toast("Page brought back"); draw(); }
+        catch(e){ toast(e.message); }
+      });
+
+      /* footer columns: changed here, saved with "Save the columns" */
+      const colsTouch = () => { colsDirty = true; draw(); };
+      el.querySelectorAll("[data-cname]").forEach(inp => inp.oninput = () => {
+        const [i, l] = inp.dataset.cname.split(":"); cols[+i].names[l] = inp.value;
+        colsDirty = true; $("colSave").disabled = $("colUndo").disabled = false; $("colState").textContent = "Unsaved changes";
+      });
+      el.querySelectorAll("[data-cmv]").forEach(b => b.onclick = () => {
+        const [i, d] = b.dataset.cmv.split(":").map(Number); [cols[i], cols[i + d]] = [cols[i + d], cols[i]]; colsTouch();
+      });
+      el.querySelectorAll("[data-cdel]").forEach(b => b.onclick = () => {
+        const c = cols[+b.dataset.cdel], n = list.filter(p => p.group === c.id).length;
+        if (n && !confirm(`The column “${c.names.en || c.id}” holds ${n} page${n > 1 ? "s" : ""}. After saving, ${n > 1 ? "they" : "it"} will be in no menu. Delete the column?`)) return;
+        cols.splice(+b.dataset.cdel, 1); colsTouch();
+      });
+      $("colAdd").onclick = () => {
+        cols.push({ id:"col-" + Date.now().toString(36), names:{ en:"" } }); colsTouch();
+        const inputs = el.querySelectorAll(`[data-cname$=":en"]`); inputs[inputs.length - 1].focus();
+      };
+      $("colUndo").onclick =() => { cols = JSON.parse(JSON.stringify(columns)); colsDirty = false; draw(); };
+      $("colSave").onclick = async () => {
+        const send = cols.map(c => ({ id:c.id, names:Object.fromEntries(Object.entries(c.names).map(([l, v]) => [l, v.trim()]).filter(([, v]) => v)) }));
+        try { const r = await A().api("POST", "/api/admin/pages", { columns:send }); colsDirty = false; take(r); toast("Columns saved"); draw(); }
+        catch(e){ toast(e.message); }
+      };
+    }
+    const $ = i => document.getElementById(i);
     draw();
   }
 
   async function pageEditor(id){
     A().setTitle("Page editor");
     A().render(`<p class="muted">Loading…</p>`);
-    const blank = () => ({ title:"", desc:"", html:"" }), copyOf = o => JSON.parse(JSON.stringify(o));
-    let origId = id === "new" ? "" : id, p;
-    if (!origId) p = { id:"", kind:"page", builtin:false, group:"company", published:false, showDate:false, versions:{ en:blank() } };
+    const blank = () => p.kind === "faq" ? { title:"", desc:"", html:"", items:[{ q:"", a:"" }] } : { title:"", desc:"", html:"" };
+    const copyOf = o => JSON.parse(JSON.stringify(o));
+    const plain = h => (new DOMParser().parseFromString(h || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();   // nothing is loaded or run
+    let origId = id === "new" ? "" : id, p, list, columns;
+    try { ({ list, columns } = await loadPages()); } catch(e){ A().render(`<div class="notice bad">${esc(e.message)}</div>`); return; }
+    if (!origId){ p = { id:"", kind:"page", builtin:false, group:columns.length ? columns[0].id : "", published:false, showDate:false, versions:{} }; p.versions.en = blank(); }
     else {
-      let list;
-      try { list = (await A().api("GET", "/api/admin/pages")).pages; } catch(e){ A().render(`<div class="notice bad">${esc(e.message)}</div>`); return; }
       p = list.find(x => x.id === id);
       if (!p){ A().render(A().head("Page not found", `<a href="#/pages">Back to the pages</a>`)); return; }
     }
+    const places = placesOf(columns);
+    if (!places.some(([v]) => v === p.group)) p.group = "";
     let lang = LANGS.map(l => l[0]).find(l => p.versions[l]) || "en", ed = null, dirty = false, idTouched = !!origId;
+    let at = 0;   // questions and answers page: the number of the question whose answer is in the text editor (null: none)
     const $ = i => document.getElementById(i);
-    const commit = () => { if (ed) p.versions[lang].html = ed.html(); };
+    const commit = () => {
+      if (!ed) return;
+      const v = p.versions[lang];
+      if (p.kind !== "faq") v.html = ed.html();
+      else if (v.items[at]) v.items[at].a = ed.html();
+    };
     const closeEd = () => { commit(); if (ed){ ed.destroy(); ed = null; } };
     const onLeave = e => { if (dirty){ e.preventDefault(); e.returnValue = ""; } };
     window.addEventListener("beforeunload", onLeave);
@@ -937,27 +1149,35 @@ window.Admin = (function(){
     }
     function settings(){
       $("pgSet").innerHTML = `<h2 style="margin:0 0 .4rem;font-size:1.05rem">Page settings</h2>
+        ${origId ? (p.kind === "faq" ? `<p class="small muted" style="margin:0 0 .6rem">Questions and answers page: visitors open each answer and can search the questions.</p>` : "")
+          : `<label>Kind of page<select id="pgKind"><option value="page">Text page</option><option value="faq" ${p.kind === "faq" ? "selected" : ""}>Questions and answers (FAQ)</option></select></label>`}
         <label>Address<input id="pgId" value="${esc(p.id)}" maxlength="40" placeholder="filled in from the title" ${p.builtin ? "disabled" : ""}></label>
         <p class="small muted" style="margin:.2rem 0 .6rem">/<span id="pgIdShow"></span>.html</p>
-        <label>Column at the bottom of the site<select id="pgGroup">${PLACES.map(([v, t]) => `<option value="${v}" ${v === p.group ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label>Shown in<select id="pgGroup">${places.map(([v, t]) => `<option value="${esc(v)}" ${v === p.group ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <p class="small muted" style="margin:.2rem 0 .6rem">The order and the footer columns are set in <a href="#/pages">Pages</a>.</p>
         ${p.kind === "contact" ? `<p class="small muted">The contact form is always shown below your text.</p>`
           : `<label class="check" style="margin-top:.8rem"><input type="checkbox" id="pgDate" ${p.showDate ? "checked" : ""}> Show the date of the last change</label>`}
         ${p.builtin ? `<button type="button" class="ghost small" id="pgRestore" style="margin-top:1rem">Restore the original text</button>` : ""}`;
       const showId = () => { $("pgIdShow").textContent = p.id || "…"; }; showId();
       $("pgId").oninput = e => { idTouched = true; p.id = e.target.value.trim().toLowerCase(); showId(); touch(); };
       $("pgGroup").onchange = e => { p.group = e.target.value; touch(); };
+      if ($("pgKind")) $("pgKind").onchange = e => {   // only before the first save; a questions page keeps no text of its own
+        closeEd(); p.kind = e.target.value;
+        Object.values(p.versions).forEach(v => { if (p.kind === "faq" && !v.items) v.items = [{ q:"", a:"" }]; });
+        at = p.kind === "faq" ? 0 : null; touch(); pane();
+      };
       if ($("pgDate")) $("pgDate").onchange = e => { p.showDate = e.target.checked; touch(); };
       if ($("pgRestore")) $("pgRestore").onclick = async () => {
         if (!confirm("Put the original text back in every language? Your own text of this page will be lost.")) return;
         try { const r = await A().api("POST", "/api/admin/pages", { restore:origId }); if (ed){ ed.destroy(); ed = null; }
-          p = r.page; dirty = false; if (!p.versions[lang]) lang = "en"; draw(); say("The original text is back.", "ok-text"); } catch(e){ say(e.message, "bad-text"); }
+          p = r.page; dirty = false; at = 0; if (!p.versions[lang]) lang = "en"; draw(); say("The original text is back.", "ok-text"); } catch(e){ say(e.message, "bad-text"); }
       };
     }
     function langTabs(){
       $("pgLangs").innerHTML = LANGS.map(([l, name, flag]) => `<button type="button" role="tab" aria-selected="${l === lang}" class="ce-lang ${l === lang ? "on" : ""} ${p.versions[l] ? "" : "missing"}" data-lang="${l}">
           ${flag} ${name} <span class="small">${p.versions[l] ? "✓" : "＋"}</span></button>`).join("")
         + `<span class="small muted ce-lang-note">Visitors see the language they chose. Where a language is missing, they see the English text.</span>`;
-      $("pgLangs").querySelectorAll("[data-lang]").forEach(b => b.onclick = () => { if (b.dataset.lang === lang) return; closeEd(); lang = b.dataset.lang; langTabs(); pane(); });
+      $("pgLangs").querySelectorAll("[data-lang]").forEach(b => b.onclick = () => { if (b.dataset.lang === lang) return; closeEd(); lang = b.dataset.lang; at = 0; langTabs(); pane(); });
     }
     function pane(){
       const box = $("pgPane"), v = p.versions[lang], name = esc(langName(lang));
@@ -969,11 +1189,48 @@ window.Admin = (function(){
         box.querySelectorAll("[data-from]").forEach(b => b.onclick = () => { p.versions[lang] = b.dataset.from ? copyOf(p.versions[b.dataset.from]) : blank(); touch(); langTabs(); pane(); });
         return;
       }
+      const faq = p.kind === "faq";
+      if (faq && !v.items) v.items = [];
+      if (faq && !(at < v.items.length)) at = null;
+      const part = (key, head, text) => `<li class="faq-ed-item ${at === key ? "open" : ""}">${head}
+          ${at === key ? `<div id="rteHost"></div>` : `<p class="small muted faq-ed-prev">${esc(plain(text).slice(0, 180)) || "No answer yet."}</p>`}</li>`;
+      const body = !faq ? `<div id="rteHost"></div>` : `
+          <h3 style="margin:.4rem 0 .2rem">Questions and answers <span class="muted small">(${v.items.length})</span></h3>
+          <p class="small muted" style="margin:0 0 .6rem">Write each question, then click “Answer” to write its answer. Visitors see them in this order.</p>
+          <ol class="faq-ed">${v.items.map((it, i) => part(i, `<div class="faq-ed-head"><span class="faq-ed-n">${i + 1}</span>
+              <input class="faq-ed-q" data-q="${i}" value="${esc(it.q)}" maxlength="300" placeholder="Question" aria-label="Question ${i + 1}">
+              <button type="button" class="ghost small" data-open="${i}" aria-expanded="${at === i}">${at === i ? "Close" : "Answer"}</button>
+              <button type="button" class="ghost small" data-mvq="${i}:-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
+              <button type="button" class="ghost small" data-mvq="${i}:1" ${i < v.items.length - 1 ? "" : "disabled"} aria-label="Move down">↓</button>
+              <button type="button" class="ghost small danger-text" data-rmq="${i}" aria-label="Delete question ${i + 1}">✕</button></div>`, it.a)).join("")}</ol>
+          <button type="button" class="ghost" id="faqAdd" style="margin-top:.6rem">＋ Add a question</button>`;
       box.innerHTML = `<div class="card ce-lesson">
           <input class="ce-lesson-title" id="pgT" value="${esc(v.title)}" maxlength="120" placeholder="Page title in ${name}" aria-label="Page title">
-          <div id="rteHost"></div>
+          ${body}
           <label style="margin-top:1rem">Short description for Google <span class="muted small">(optional)</span><input id="pgD" value="${esc(v.desc)}" maxlength="200"></label>
           ${Object.keys(p.versions).length > 1 ? `<button type="button" class="ghost small danger-text" id="pgDelV" style="margin-top:.8rem">Delete the ${name} text</button>` : ""}</div>`;
+      if (faq){
+        const redo = next => { closeEd(); at = next; pane(); };
+        box.querySelectorAll("[data-q]").forEach(inp => inp.oninput = () => { v.items[+inp.dataset.q].q = inp.value; touch(); });
+        box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
+          const k = +b.dataset.open; redo(at === k ? null : k);
+        });
+        box.querySelectorAll("[data-mvq]").forEach(b => b.onclick = () => {
+          closeEd(); const [i, d] = b.dataset.mvq.split(":").map(Number), a = v.items;   // the answer is saved before the order changes
+          [a[i], a[i + d]] = [a[i + d], a[i]];
+          at = at === i ? i + d : at === i + d ? i : at; touch(); pane();
+        });
+        box.querySelectorAll("[data-rmq]").forEach(b => b.onclick = () => {
+          commit(); const i = +b.dataset.rmq, it = v.items[i];
+          if ((it.q.trim() || plain(it.a)) && !confirm(`Delete the question “${it.q.trim() || i + 1}” and its answer?`)) return;
+          closeEd();
+          v.items.splice(i, 1); touch(); at = at === i ? null : typeof at === "number" && at > i ? at - 1 : at; pane();
+        });
+        $("faqAdd").onclick = () => {
+          closeEd(); v.items.push({ q:"", a:"" }); at = v.items.length - 1; touch(); pane();
+          box.querySelector(`[data-q="${at}"]`).focus();
+        };
+      }
       $("pgT").oninput = e => {
         v.title = e.target.value;
         if (!idTouched){ p.id = v.title.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, ""); $("pgId").value = p.id; $("pgIdShow").textContent = p.id || "…"; }
@@ -984,7 +1241,7 @@ window.Admin = (function(){
         if (!confirm(`Delete the ${langName(lang)} text of this page?`)) return;
         if (ed){ ed.destroy(); ed = null; } delete p.versions[lang]; touch(); langTabs(); pane();
       };
-      ed = AXRich.editor($("rteHost"), v.html, { upload: A().upload }); ed.onChange(touch);
+      if ($("rteHost")){ ed = AXRich.editor($("rteHost"), faq ? v.items[at].a : v.html, { upload: A().upload }); ed.onChange(touch); }
     }
     function draw(){ langTabs(); settings(); pane(); status(); }
     function say(t, cls = ""){ $("ceMsg").textContent = t; $("ceMsg").className = "small " + cls; }

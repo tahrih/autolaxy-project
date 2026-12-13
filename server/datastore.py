@@ -233,6 +233,7 @@ IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87
 
 
 MAX_SKILLS = 6  # per course; also in js/admin.js
+MAX_BIO, MAX_DESC = 160, 3000  # card text and course-page description, per language; also in js/admin.js
 IMAGE_URL_RE = re.compile(r"/uploads/[A-Za-z0-9-]+\.(png|jpg|gif|webp)")
 MAX_IMAGE, MAX_PDF = 8 * 1024 * 1024, 25 * 1024 * 1024
 
@@ -355,7 +356,7 @@ def _has_text(v):
         return any(clean_str(q.get("q")) or any(clean_str(o) for o in q.get("options") or []) for q in questions or [])
     def quiz(qz):
         return clean_str(qz.get("title")) or asked(qz.get("questions"))
-    return bool(clean_str(v.get("title")) or clean_str(v.get("desc")) or asked(v.get("exam")) or any(
+    return bool(clean_str(v.get("title")) or clean_str(v.get("bio")) or clean_str(v.get("desc")) or asked(v.get("exam")) or any(
         clean_str(ch.get("title")) or any(lesson(l) for l in ch.get("lessons") or []) or any(quiz(q) for q in _chapter_quizzes(ch))
         for ch in (v.get("chapters") or [])))
 
@@ -389,7 +390,9 @@ def _clean_course(b):
         if len(title) < 3:
             raise ValueError(f"Give the {name} version of the course a title." if several else "Give the course a title.")
         chapters = _clean_chapters(v.get("chapters"), where, publish)
-        versions[lang] = {"title": title, "desc": clean_str(v.get("desc"), 400), "chapters": chapters,
+        # bio: the short text of the course card; desc: the full description on the course page
+        versions[lang] = {"title": title, "bio": clean_str(" ".join(str(v.get("bio") or "").split()), MAX_BIO),
+                          "desc": clean_str(str(v.get("desc") or "").replace("\r\n", "\n"), MAX_DESC), "chapters": chapters,
                           "exam": _clean_questions(v.get("exam"), 100, where, "final exam")}  # empty: made from the quizzes
     if not versions:
         raise ValueError("Give the course a title.")
@@ -434,7 +437,43 @@ def delete_course(cid):
     with lock:
         data = read("courses.json", {"courses": []})
         data["courses"] = [x for x in data["courses"] if x["id"] != cid]
+        if isinstance(data.get("home"), list):
+            data["home"] = [x for x in data["home"] if x != cid]
         write("courses.json", data)
+
+
+# The courses shown on the home page, in order, chosen by the admin (at most MAX_HOME).
+# None = never chosen: the home page then shows the newest published courses.
+MAX_HOME = 6
+
+
+def home_courses():
+    data = read("courses.json", {"courses": []})
+    home = data.get("home")
+    if not isinstance(home, list):
+        return None
+    ids = {c["id"] for c in data["courses"]}
+    return [x for x in home if x in ids]
+
+
+def save_home(raw):
+    if not isinstance(raw, list):
+        raise ValueError("Send the list of course IDs.")
+    with lock:
+        data = read("courses.json", {"courses": []})
+        ids = {c["id"] for c in data["courses"]}
+        out = []
+        for x in raw:
+            x = str(x)
+            if x not in ids:
+                raise ValueError("Unknown course: " + x[:60])
+            if x not in out:
+                out.append(x)
+        if len(out) > MAX_HOME:
+            raise ValueError(f"The home page shows at most {MAX_HOME} courses. Remove {len(out) - MAX_HOME}.")
+        data["home"] = out
+        write("courses.json", data)
+        return out
 
 
 # ---------------------------------------------------------------- contact messages
@@ -591,6 +630,47 @@ def _num(v, lo, hi):
     return max(lo, min(hi, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+TRIES, EXAM_WAIT, TRIES_KEEP = 3, 5 * 60, 60  # also in js/store.js (quizzes: 3 tries, then 2 minutes, checked in the browser)
+
+
+def attempts(times, wait, now=None):
+    """(tries left, end of the wait in ms or 0) from the times (ms) of the failed tries: every TRIES-th failure starts a
+    wait of `wait` seconds, and failures during a wait do not count. The same rule as Store.attempts in js/store.js."""
+    now = time.time() * 1000 if now is None else now
+    n, until = 0, 0
+    for t in sorted(times):
+        if t < until:
+            continue
+        n += 1
+        if n >= TRIES:
+            until, n = t + wait * 1000, 0
+    return (0, until) if now < until else (TRIES - n, 0)
+
+
+def exam_tries(email, cid, lang):
+    """The times of the member's failed tries at this exam."""
+    s = learner_state(email) or {}
+    return ((s.get("progress") or {}).get(_pkey(cid, lang)) or {}).get("tries", {}).get("exam", [])
+
+
+def _exam_failed(email, cid, lang):
+    with lock:
+        s = learner_state(email) or _blank_state()
+        p = s["progress"].setdefault(_pkey(cid, lang), {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
+        p.setdefault("tries", {})["exam"] = (p.get("tries", {}).get("exam", []) + [int(time.time() * 1000)])[-TRIES_KEEP:]
+        write(_learner_file(email), s)
+        return p["tries"]["exam"]
+
+
+class TooSoon(Exception):
+    """Every try of the exam is used: the member waits. until: end of the wait (ms). Not a ValueError: the server
+    answers it with 429 and the times of the tries, not with a plain 400."""
+    def __init__(self, until, tries):
+        secs = max(1, int((until - time.time() * 1000) / 1000 + .999))
+        super().__init__(f"You used your {TRIES} attempts. Try again in {secs // 60}:{secs % 60:02d}.")
+        self.until, self.tries = until, tries
+
+
 def _blank_state():
     return {"points": 0, "progress": {}, "challenges": {}, "flags": {}, "notes": {}, "bookmarks": {},
             "roadmap": None, "skills": [], "plan": "free", "updated": 0}
@@ -609,8 +689,22 @@ def _clean_state(s):
                    if re.match(r"^\d{1,3}(-\d{1,3})?$", str(x)) and _num(v, 0, 1) is not None}
         chapters = {str(x): True for x, v in list((p.get("chapters") or {}).items())[:60] if v and re.match(r"^\d{1,3}$", str(x))}
         cert_at = p.get("certifiedAt") if isinstance(p.get("certifiedAt"), str) and DATE_RE.match(p["certifiedAt"]) else None
+        tries = {}  # failed tries of a quiz or of the exam: their times in ms (see attempts)
+        for x, v in list((p.get("tries") or {}).items())[:1200] if isinstance(p.get("tries"), dict) else []:
+            if re.match(r"^(exam|\d{1,3}(-\d{1,3})?)$", str(x)) and isinstance(v, list):
+                tries[str(x)] = sorted({int(t) for t in v[-TRIES_KEEP:] if _num(t, 0, 1e13) is not None})[-TRIES_KEEP:]
+        answers = {}  # the last submitted answers of each quiz: {t, score, picks: chosen option per question (-1: none), log: [{t, s}]}
+        for x, v in list((p.get("answers") or {}).items())[:1200] if isinstance(p.get("answers"), dict) else []:
+            if not (re.match(r"^\d{1,3}(-\d{1,3})?$", str(x)) and isinstance(v, dict) and _num(v.get("t"), 0, 1e13) is not None
+                    and _num(v.get("score"), 0, 1) is not None and isinstance(v.get("picks"), list)):
+                continue
+            log = [{"t": int(e["t"]), "s": _num(e.get("s"), 0, 1)} for e in (v.get("log") or [])[-20:]
+                   if isinstance(e, dict) and _num(e.get("t"), 0, 1e13) is not None and _num(e.get("s"), 0, 1) is not None]
+            answers[str(x)] = {"t": int(v["t"]), "score": _num(v["score"], 0, 1), "log": log,
+                               "since": int(_num(v.get("since"), 0, 1e13) or 0),  # attempts count from here (retaken after a pass)
+                               "picks": [int(a) if isinstance(a, int) and not isinstance(a, bool) and -1 <= a < 6 else -1 for a in v["picks"][:50]]}
         out["progress"][k] = {"lessons": lessons, "quizzes": quizzes, "exam": _num(p.get("exam"), 0, 1), "certifiedAt": cert_at,
-                              "chapters": chapters}  # chapters whose points were given
+                              "chapters": chapters, "tries": tries, "answers": answers}  # chapters: those whose points were given
     for k, v in list((s.get("challenges") or {}).items())[:200]:
         if KEY_RE.match(str(k)) and _num(v, 0, 100000) is not None:
             out["challenges"][k] = _num(v, 0, 100000)
@@ -640,6 +734,11 @@ def _merge_state(old, new):
         o.setdefault("chapters", {}).update(p["chapters"])
         for q, v in p["quizzes"].items():
             o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
+        for q, v in p.get("tries", {}).items():  # failed tries from every device
+            o.setdefault("tries", {})[q] = sorted(set(o["tries"].get(q, [])) | set(v))[-TRIES_KEEP:]
+        for q, v in p.get("answers", {}).items():  # the newest submitted answers of each quiz
+            if v["t"] >= o.setdefault("answers", {}).get(q, {}).get("t", 0):
+                o["answers"][q] = v
         if p["exam"] is not None:
             o["exam"] = max(p["exam"], o.get("exam") or 0)
         dates = [d for d in (o.get("certifiedAt"), p["certifiedAt"]) if d]
@@ -759,6 +858,13 @@ def grade_exam(email, cid, lang, answers, include_drafts=False):
         if not all(f"{ci}-{li}" in done for ci, ch in enumerate(v["chapters"]) for li in range(len(ch["lessons"]))):
             raise ValueError("Complete every lesson first.")
         return None, issue_certificate(email, cid, lang, None, include_drafts)
+    # 3 tries, then 5 minutes: checked here, so the limit holds whatever the browser does (not once the course is certified)
+    certified = any(x["email"] == email and x["course"] == cid and x["lang"] == lang for x in certificates().values())
+    if not certified:
+        tries = exam_tries(email, cid, lang)
+        left, until = attempts(tries, EXAM_WAIT)
+        if not left:
+            raise TooSoon(until, tries)
     got = {}
     for a in (answers or [])[:3000]:
         try:
@@ -768,6 +874,8 @@ def grade_exam(email, cid, lang, answers, include_drafts=False):
     if set(got) != set(key):
         raise ValueError("Answer every question of the exam.")
     score = round(sum(got[k] == key[k] for k in key) / len(key), 4)
+    if score < 0.7 and not certified:
+        _exam_failed(email, cid, lang)
     return score, issue_certificate(email, cid, lang, score, include_drafts) if score >= 0.7 else None
 
 

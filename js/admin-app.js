@@ -40,7 +40,9 @@
     [/^\/?$/, () => location.replace("#/dashboard")],
     [/^\/(dashboard|users|courses|learning|coupons|messages|pages)$/, tab => Admin.page(tab)],
     [/^\/course\/([\w-]+)$/, id => Admin.editor(id)],
-    [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)]
+    [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
+    [/^\/news$/, () => AdminNews.list()],
+    [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];
   let guard = null, lastHash = location.hash;
   function route(){
@@ -51,7 +53,7 @@
     const path = (location.hash.replace(/^#/, "") || "/").split("?")[0];
     const hit = routes.find(([re]) => re.test(path));
     document.querySelectorAll("[data-nav]").forEach(a => {
-      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/"));
+      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/"));
       a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
     });
     if (!hit){ app.innerHTML = head("Page not found", `<a href="#/dashboard">Back to the dashboard</a>`); return; }

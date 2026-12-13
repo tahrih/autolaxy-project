@@ -6,7 +6,7 @@
   let account = null; // { user:{email,name,picture,provider}, admin, fullAccess } from /api/me
   const blank = () => ({
     user:null, plan:"free", points:0,
-    progress:{},            // courseId (or courseId@lang) -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…"}
+    progress:{},            // courseId (or courseId@lang) -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…", tries:{quizKey|"exam": [ms…]}}
     challenges:{},          // challengeId -> best score
     flags:{},               // misc achievements; flags.posts counts forum posts
     notes:{},               // "<course key>|<chapter>-<lesson>" -> {t, text}   private notes
@@ -158,6 +158,36 @@
     quizzesOf(ch){
       if (Array.isArray(ch.quizzes)) return ch.quizzes;
       return ch.quiz && ch.quiz.length ? [{ title:"Chapter quiz", questions:ch.quiz }] : [];
+    },
+    /* Attempts at a quiz (key: quizKey) or at the final exam (key "exam"): TRIES failed tries, then a wait (WAIT, in ms)
+       before TRIES new ones. Leaving before submitting uses none; once passed there is no limit (the caller checks that).
+       p.tries[key] holds the times of the failed tries; copies from several devices are joined, so the count is replayed:
+       every TRIES-th failure starts a wait, and failures during a wait do not count. For the exam of a member the server
+       keeps these times and refuses tries during a wait (datastore.attempts, same rule). */
+    TRIES: 3,
+    WAIT: { quiz:2 * 60000, exam:5 * 60000 },
+    attempts(p, key){
+      const wait = key === "exam" ? S.WAIT.exam : S.WAIT.quiz;
+      const since = ((((p && p.answers) || {})[key]) || {}).since || 0;   // a quiz retaken after a pass counts from then (resetAttempts)
+      let n = 0, until = 0;
+      (((p && p.tries) || {})[key] || []).slice().sort((a, b) => a - b).forEach(t => {
+        if (t < until || t < since) return;
+        if (++n >= S.TRIES){ until = t + wait; n = 0; }
+      });
+      return Date.now() < until ? { left:0, until, used:S.TRIES } : { left:S.TRIES - n, until:0, used:n };
+    },
+    /* Retaking a quiz whose last attempt passed: 3 new attempts and a new list of attempts; the best score stays.
+       Kept as answers[key].since (the newest answers win when copies are joined), so other devices follow. */
+    resetAttempts(p, key){
+      const t = Date.now(), s = (p.answers || {})[key];
+      p.answers = p.answers || {};
+      p.answers[key] = { ...(s || { score:0, picks:[] }), t, log:[], since:t };
+      S.save();
+    },
+    failAttempt(p, key, times){
+      p.tries = p.tries || {};
+      const list = times || [...(p.tries[key] || []), Date.now()];   // times: the server's list for the exam
+      p.tries[key] = list.slice(-60); S.save();
     },
     /* Progress key of quiz qi in chapter ci ("ci" for the first, as older single-quiz progress used). */
     quizKey(ci, qi){ return qi ? ci + "-" + qi : String(ci); },

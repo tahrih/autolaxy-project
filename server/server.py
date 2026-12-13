@@ -22,11 +22,15 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datastore as ds  # noqa: E402
 import pages  # noqa: E402
+import news  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
 CONFIG_PATH = os.path.join(SERVER_DIR, "config.json")
 TRACK_LIMIT = 120  # events per visitor-IP per minute
+# When the Python files this server runs were last changed: scripts/dev.mjs compares it with the files on disk and
+# says so when a server that is already running is older than them (Python changes need a restart).
+CODE_TIME = int(max(os.path.getmtime(os.path.join(SERVER_DIR, f)) for f in os.listdir(SERVER_DIR) if f.endswith(".py")))
 
 # The only static files that are served. Everything else in the project folder (server, data, the Next.js
 # files, node_modules...) stays private, also when a new file or folder is added.
@@ -61,7 +65,7 @@ hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memo
 LIMITS = {
     "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "dev": (20, 600), "state": (240, 60),
     "post": (12, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
-    "account": (10, 600), "contact": (5, 3600),
+    "account": (10, 600), "contact": (5, 3600), "apikey": (300, 600), "apibad": (20, 600),
 }
 
 
@@ -220,6 +224,36 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
         return True
 
+    def send_seo(self, path):
+        """News articles as their own pages (/news/<id>), the sitemap, robots.txt and the RSS feed of the news.
+        False when path is none of them."""
+        base = self.base_url()
+        m = re.fullmatch(r"/news/([a-z0-9-]{1,80})", path)
+        if path in ("/news", "/news/"):
+            self.redirect("/#/news")
+            return True
+        if path == "/robots.txt":
+            body, ctype = news.robots(base), "text/plain; charset=utf-8"
+        elif path == "/sitemap.xml":
+            body, ctype = news.sitemap(base), "application/xml; charset=utf-8"
+        elif path == "/news/feed.xml":
+            body, ctype = news.rss(base), "application/rss+xml; charset=utf-8"
+        elif m:
+            body, ctype = news.render_article(m.group(1), base, self.me_email() in self.cfg()["admins"]), "text/html; charset=utf-8"
+            if body is None:
+                self.send_error(404)
+                return True
+        else:
+            return False
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+        return True
+
     def redirect(self, url, extra_headers=None):
         self.send_response(302)
         self.send_header("Location", url)
@@ -301,9 +335,17 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/config":
             c = self.cfg()
             return self.send_json({"google": provider_ready(c, "google"), "linkedin": provider_ready(c, "linkedin"),
-                                   "devLogin": bool(c.get("dev_login"))})
+                                   "devLogin": bool(c.get("dev_login")), "code": CODE_TIME})
         if path == "/api/courses":
-            return self.send_json({"courses": ds.courses()})
+            return self.send_json({"courses": ds.courses(), "home": ds.home_courses()})
+        if path == "/api/news":
+            return self.send_json({"articles": news.public_list()})
+        m = re.fullmatch(r"/api/news/([\w-]{1,80})", path)
+        if m:  # admins can open drafts and scheduled articles (preview)
+            a = self.guarded(news.public_get, m.group(1), self.me_email() in self.cfg()["admins"])
+            return None if a is Ellipsis else self.send_json({"article": a})
+        if path.startswith("/api/v1/"):
+            return self.automation(path)
         if path == "/api/forum":
             return self.send_json({"threads": ds.forum_list(self.me_email())})
         m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
@@ -338,18 +380,24 @@ class Handler(SimpleHTTPRequestHandler):
         m = re.fullmatch(r"/auth/(google|linkedin)/callback", path)
         if m:
             return self.auth_callback(m.group(1))
+        if self.send_seo(path):
+            return None
         if self.blocked(path):
             return self.send_error(404)
         return None if self.send_page(path) else super().do_GET()
 
     def do_HEAD(self):
         path = urllib.parse.urlsplit(self.path).path
+        if self.send_seo(path):
+            return None
         if self.blocked(path) or path.startswith(("/api", "/auth")):
             return self.send_error(404)
         return None if self.send_page(path) else super().do_HEAD()
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/v1/"):  # automation tools: an API key instead of the session cookie
+            return self.automation(path)
         if not self.is_api_call():
             return self.send_json({"error": "Forbidden"}, 403)
         if path == "/auth/logout":
@@ -413,11 +461,17 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/certificate":
             if self.limited("exam", email):
                 return
-            r = g(ds.grade_exam, email, str(body.get("course", "")), str(body.get("lang", "en")), body.get("answers"), admin)
+            cid, lang = str(body.get("course", "")), str(body.get("lang", "en"))
+            try:
+                r = g(ds.grade_exam, email, cid, lang, body.get("answers"), admin)
+            except ds.TooSoon as e:  # every try used: the member waits (tries: the times, for the browser's countdown)
+                return self.send_json({"error": str(e), "tries": e.tries, "wait": max(0, int((e.until - time.time() * 1000) / 1000))}, 429)
             if r is Ellipsis:
                 return
             score, cert = r
-            return self.send_json({"score": score, "pass": cert is not None,
+            tries = ds.exam_tries(email, cid, lang)
+            return self.send_json({"score": score, "pass": cert is not None, "tries": tries,
+                                   "left": ds.attempts(tries, ds.EXAM_WAIT)[0] if cert is None else ds.TRIES,
                                    "certificate": cert and {"id": cert["id"], "date": cert["date"], "score": cert.get("score")}})
         if path == "/api/forum":
             if self.limited("post", email):
@@ -451,9 +505,11 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"error": "Not found"}, 404)
 
     def do_DELETE(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/v1/"):
+            return self.automation(path)
         if not self.is_api_call():
             return self.send_json({"error": "Forbidden"}, 403)
-        path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/api/admin/"):
             return self.admin_delete(path)
         m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
@@ -481,6 +537,57 @@ class Handler(SimpleHTTPRequestHandler):
         _, s = self.session()
         ok = ds.log_event(body.get("v"), s["user"]["email"] if s else None, body.get("e"), body.get("p"))
         return self.send_json({"ok": ok}, 200 if ok else 400)
+
+    # ---- automation API (n8n, Make, Zapier, scripts): news articles, with an API key made in admin.html#/news
+    def automation(self, path):
+        auth = self.headers.get("Authorization", "")
+        raw = auth[7:].strip() if auth[:7].lower() == "bearer " else self.headers.get("X-API-Key", "")
+        key = news.check_key(raw) if raw else None
+        if not key:
+            if self.limited("apibad"):
+                return
+            return self.send_json({"error": "Missing or wrong API key. Send it as the header Authorization: Bearer <key>."}, 401)
+        if self.limited("apikey", "key:" + key["id"]):
+            return
+        g, method = self.guarded, self.command
+        if path == "/api/v1/upload" and method == "POST":  # a picture (or PDF) sent as raw bytes; answers its address
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= ds.MAX_PDF:
+                self.close_connection = True
+                return self.send_json({"error": "Images can be at most 8 MB, PDF files at most 25 MB."}, 400)
+            url = g(ds.save_upload, self.rfile.read(n))
+            return None if url is Ellipsis else self.send_json({"url": url, "absolute": self.base_url() + url}, 201)
+        m = re.fullmatch(r"/api/v1/news(?:/([\w-]{1,80}))?", path)
+        if not m:
+            return self.send_json({"error": "Not found. Use /api/v1/news or /api/v1/upload."}, 404)
+        aid, q = m.group(1), self.query()
+        if method == "GET":
+            r = g(news.public_get, aid, True) if aid else {"articles": news.api_list(min(200, int(q.get("limit", 50)) if q.get("limit", "").isdigit() else 50))}
+            return None if r is Ellipsis else self.send_json(r if not aid else {"article": r})
+        if method == "DELETE":
+            r = g(news.api_delete, aid or "", q.get("external_id", ""))
+            return None if r is Ellipsis else self.send_json({"ok": True, "id": r})
+        if aid:
+            return self.send_json({"error": "Send new and changed articles to /api/v1/news (with the same external_id or id to change one)."}, 405)
+        body = self.read_json(3000000)
+        if body is None:
+            return self.send_json({"error": "Request too large (3 MB at most) or not valid JSON."}, 400)
+        many = isinstance(body, list)
+        if many and len(body) > 50:
+            return self.send_json({"error": "At most 50 articles in one request."}, 400)
+        out = []
+        for one in (body if many else [body]):
+            try:
+                a, created = news.api_save(key, one)
+                out.append({"ok": True, "id": a["id"], "status": a["status"], "created": created, "date": a["date"],
+                            "url": f"{self.base_url()}/#/article/{a['id']}"})
+            except (ValueError, TypeError, PermissionError, LookupError) as e:
+                if not many:
+                    return self.send_json({"error": str(e)}, 403 if isinstance(e, PermissionError) else 400)
+                out.append({"ok": False, "error": str(e)})
+        if many:
+            return self.send_json({"results": out}, 200)
+        return self.send_json(out[0], 201 if out[0]["created"] else 200)
 
     def end_headers(self):
         # Always revalidate static files so updates show up on reload.
@@ -573,15 +680,20 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/stats":
             return self.send_json(ds.stats(q.get("days", 30)))
         if path == "/api/admin/courses":
-            return self.send_json({"courses": ds.courses(include_drafts=True)})
+            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses()})
         if path == "/api/admin/coupons":
             return self.send_json({"coupons": ds.coupons()})
         if path == "/api/admin/messages":
             return self.send_json({"messages": ds.messages()})
         if path == "/api/admin/pages":
-            return self.send_json({"pages": pages.all_pages()})
+            return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
         if path == "/api/admin/learning":
             return self.send_json(ds.learning_stats())
+        if path == "/api/admin/news":
+            if q.get("id"):
+                a = self.guarded(news.admin_get, q["id"])
+                return None if a is Ellipsis else self.send_json({"article": a})
+            return self.send_json(news.admin_all())
         return self.send_json({"error": "Not found"}, 404)
 
     def admin_post(self, path):
@@ -596,9 +708,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"url": ds.save_upload(self.rfile.read(n))})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-        body = self.read_json(6000000 if path in ("/api/admin/courses", "/api/admin/pages") else 10000)
+        body = self.read_json(6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 10000)
         if body is None:
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        if path == "/api/admin/news":
+            r = self.guarded(self.admin_news, body)
+            return None if r is Ellipsis else self.send_json(r)
         try:
             if path == "/api/admin/access":
                 email = (body.get("email") or "").strip().lower()
@@ -607,9 +722,17 @@ class Handler(SimpleHTTPRequestHandler):
                 ds.set_access(email, True)
                 return self.send_json(self.access_payload())
             if path == "/api/admin/courses":
+                if "home" in body:  # the courses of the home page, in order
+                    return self.send_json({"home": ds.save_home(body["home"])})
                 c = ds.save_course(body, body.get("originalId") or None)
                 return self.send_json({"course": c, "courses": ds.courses(include_drafts=True)})
             if path == "/api/admin/pages":
+                if "arrange" in body:
+                    return self.send_json({"pages": pages.arrange(body["arrange"]), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
+                if "columns" in body:
+                    return self.send_json({"columns": pages.save_columns(body["columns"]), "pages": pages.all_pages(), "missing": pages.missing(), "menu": pages.menu_order()})
+                if "menu" in body:
+                    return self.send_json({"menu": pages.save_menu(body["menu"])})
                 return self.send_json({"page": pages.restore(body["restore"]) if body.get("restore") else pages.save(body)})
             if path == "/api/admin/messages":
                 ds.set_message_read(body.get("id"), body.get("read"))
@@ -624,6 +747,30 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": str(e)}, 400)
         return self.send_json({"error": "Not found"}, 404)
 
+    def admin_news(self, body):
+        """POST /api/admin/news: an article ({article, originalId}), an API key ({key:{name, publish}} answers the key
+        once; {keyPublish:{id, publish}}), a source ({feed}, {fetch: id} reads it now, {preview: feed} reads without saving)."""
+        if not isinstance(body, dict):
+            raise ValueError("Send a JSON object.")
+        if "article" in body:
+            return {"article": news.save_article(body["article"], body.get("originalId") or None)}
+        if "key" in body:
+            k = body["key"] if isinstance(body["key"], dict) else {}
+            secret, key = news.new_key(k.get("name"), k.get("publish"))
+            return {"secret": secret, "key": key, **news.admin_all()}
+        if "keyPublish" in body:
+            k = body["keyPublish"] if isinstance(body["keyPublish"], dict) else {}
+            news.set_key(k.get("id"), k.get("publish"))
+            return news.admin_all()
+        if "feed" in body:
+            f = news.save_feed(body["feed"])
+            return {"feed": f, **news.admin_all()}
+        if "fetch" in body:
+            return {"result": news.fetch_feed(str(body["fetch"])), **news.admin_all()}
+        if "preview" in body:
+            return news.preview_feed(body["preview"] if isinstance(body["preview"], dict) else {})
+        raise ValueError("Nothing to do.")
+
     def admin_delete(self, path):
         if not self.require_admin():
             return
@@ -636,11 +783,21 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(self.access_payload())
         if path == "/api/admin/courses":
             ds.delete_course(q.get("id", ""))
-            return self.send_json({"courses": ds.courses(include_drafts=True)})
+            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses()})
         if path == "/api/admin/pages":
             if self.guarded(pages.delete, q.get("id", "")) is Ellipsis:
                 return
-            return self.send_json({"pages": pages.all_pages()})
+            return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
+        if path == "/api/admin/news":
+            if q.get("key"):
+                news.delete_key(q["key"])
+            elif q.get("feed"):
+                news.delete_feed(q["feed"], q.get("articles") == "1")
+            elif q.get("samples"):
+                news.delete_samples()
+            elif self.guarded(news.delete_article, q.get("id", "")) is Ellipsis:
+                return
+            return self.send_json(news.admin_all())
         if path == "/api/admin/messages":
             ds.delete_message(q.get("id", ""))
             return self.send_json({"messages": ds.messages()})
@@ -648,6 +805,17 @@ class Handler(SimpleHTTPRequestHandler):
             ds.delete_coupon(q.get("code", ""))
             return self.send_json({"coupons": ds.coupons()})
         return self.send_json({"error": "Not found"}, 404)
+
+
+def read_feeds():
+    """Reads the news sources (RSS, Atom, JSON) whose time has come, every minute, while the server runs."""
+    time.sleep(15)
+    while True:
+        try:
+            news.run_due()
+        except Exception as e:  # never stops: the next round tries again
+            sys.stderr.write(f"news feeds: {type(e).__name__}: {e}\n")
+        time.sleep(60)
 
 
 def main():
@@ -662,6 +830,7 @@ def main():
         sys.exit(f"Port {port} is already in use. Is AUTOLAXY already running in another window?")
     srv.cfg, srv.cfg_mtime = cfg, os.path.getmtime(CONFIG_PATH)
     sessions.update(ds.load_sessions())  # members stay logged in across restarts
+    threading.Thread(target=read_feeds, daemon=True, name="news-feeds").start()
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
     print("  Google sign-in:   " + ("ready" if provider_ready(cfg, "google") else "not configured"))
     print("  LinkedIn sign-in: " + ("ready" if provider_ready(cfg, "linkedin") else "not configured"))

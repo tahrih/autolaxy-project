@@ -63,6 +63,205 @@
    }
   },
   {
+   "id": "faq",
+   "kind": "faq",
+   "builtin": true,
+   "group": "company",
+   "published": true,
+   "showDate": false,
+   "updated": 1797094800,
+   "versions": {
+    "en": {
+     "title": "Frequently asked questions",
+     "desc": "Answers to common questions about AUTOLAXY: account, courses, certificates, Premium, simulators and your data.",
+     "html": "",
+     "items": [
+      {
+       "q": "What is AUTOLAXY?",
+       "a": "<p>AUTOLAXY is an online platform for people who want to learn about cars and build a career in the automotive industry. You will find courses with quizzes and certificates, simulators that run in your browser, a community to ask questions, and roadmaps for different jobs.</p>"
+      },
+      {
+       "q": "Do I need an account?",
+       "a": "<p>You can look around without one. To save your progress on every device, earn certificates and take part in the community, sign in with Google or LinkedIn. You do not need a separate password for AUTOLAXY.</p>"
+      },
+      {
+       "q": "Is AUTOLAXY free?",
+       "a": "<p>Many parts are free. Some courses and features are included in Premium, and this is always shown before you open them. Online payment is not available at the moment. Full access can be unlocked with a coupon code, on the <a href=\"/#/pricing\">Pricing</a> page or in <a href=\"/#/profile\">My profile</a>.</p>"
+      },
+      {
+       "q": "How do I get a certificate?",
+       "a": "<p>Finish every lesson and quiz of a course, then pass its final exam. Your certificate is issued at once and has its own ID.</p>"
+      },
+      {
+       "q": "How can someone check my certificate?",
+       "a": "<p>Share the link of your certificate, or its ID. Anyone can check it on the <a href=\"/#/verify\">Check a certificate</a> page, without an account.</p>"
+      },
+      {
+       "q": "Is the certificate an official diploma?",
+       "a": "<p>No. It confirms that you completed a course on AUTOLAXY. It is not a state-recognised diploma or a professional licence.</p>"
+      },
+      {
+       "q": "What are the simulators?",
+       "a": "<p>Interactive tools that let you practise what you learn: CAN networks, diagnostics, electric vehicles, gateways, vehicle architecture, functional safety, driver assistance (ADAS) and AUTOSAR. They run directly in your browser, there is nothing to install.</p>"
+      },
+      {
+       "q": "In which languages is the platform available?",
+       "a": "<p>The platform is available in English, Spanish, French and German: choose yours at the top of the page. Courses are written separately for each language, so some may not be available in every language yet.</p>"
+      },
+      {
+       "q": "How can I download or delete my data?",
+       "a": "<p>In <a href=\"/#/profile\">My profile</a> you can download your data, reset your progress or delete your account. Our <a href=\"/privacy.html\">privacy policy</a> explains what we keep and why.</p>"
+      },
+      {
+       "q": "I found a mistake. How can I report it?",
+       "a": "<p>Thank you! Please tell us on the <a href=\"/contact.html\">contact page</a> and choose the topic “Report a mistake”. We correct mistakes when they are reported.</p>"
+      }
+     ]
+    },
+    "es": {
+     "title": "Preguntas frecuentes",
+     "desc": "Respuestas a las preguntas más comunes sobre AUTOLAXY: cuenta, cursos, certificados, Premium, simuladores y tus datos.",
+     "html": "",
+     "items": [
+      {
+       "q": "¿Qué es AUTOLAXY?",
+       "a": "<p>AUTOLAXY es una plataforma en línea para quienes quieren aprender sobre automóviles y desarrollar una carrera en la industria del automóvil. Encontrarás cursos con cuestionarios y certificados, simuladores que funcionan en tu navegador, una comunidad para hacer preguntas e itinerarios para distintos puestos.</p>"
+      },
+      {
+       "q": "¿Necesito una cuenta?",
+       "a": "<p>Puedes explorar sin cuenta. Para guardar tu progreso en todos tus dispositivos, obtener certificados y participar en la comunidad, inicia sesión con Google o LinkedIn. No necesitas una contraseña aparte para AUTOLAXY.</p>"
+      },
+      {
+       "q": "¿AUTOLAXY es gratuito?",
+       "a": "<p>Muchas partes son gratuitas. Algunos cursos y funciones están incluidos en Premium, y siempre se indica antes de abrirlos. El pago en línea no está disponible por el momento. El acceso completo se puede desbloquear con un código de cupón, en la página <a href=\"/#/pricing\">Precios</a> o en <a href=\"/#/profile\">Mi perfil</a>.</p>"
+      },
+      {
+       "q": "¿Cómo obtengo un certificado?",
+       "a": "<p>Completa todas las lecciones y cuestionarios de un curso y aprueba su examen final. Tu certificado se emite al instante y tiene su propio identificador.</p>"
+      },
+      {
+       "q": "¿Cómo puede alguien comprobar mi certificado?",
+       "a": "<p>Comparte el enlace de tu certificado o su identificador. Cualquiera puede comprobarlo en la página <a href=\"/#/verify\">Comprobar un certificado</a>, sin cuenta.</p>"
+      },
+      {
+       "q": "¿El certificado es un título oficial?",
+       "a": "<p>No. Confirma que completaste un curso en AUTOLAXY. No es un título reconocido por el Estado ni una habilitación profesional.</p>"
+      },
+      {
+       "q": "¿Qué son los simuladores?",
+       "a": "<p>Herramientas interactivas para practicar lo que aprendes: redes CAN, diagnóstico, vehículos eléctricos, gateways, arquitectura del vehículo, seguridad funcional, asistencia a la conducción (ADAS) y AUTOSAR. Funcionan directamente en tu navegador, sin instalar nada.</p>"
+      },
+      {
+       "q": "¿En qué idiomas está disponible la plataforma?",
+       "a": "<p>La plataforma está disponible en inglés, español, francés y alemán: elige el tuyo en la parte superior de la página. Los cursos se escriben por separado en cada idioma, así que puede que algunos aún no estén disponibles en todos los idiomas.</p>"
+      },
+      {
+       "q": "¿Cómo puedo descargar o eliminar mis datos?",
+       "a": "<p>En <a href=\"/#/profile\">Mi perfil</a> puedes descargar tus datos, reiniciar tu progreso o eliminar tu cuenta. Nuestra <a href=\"/privacy.html\">política de privacidad</a> explica qué guardamos y por qué.</p>"
+      },
+      {
+       "q": "He encontrado un error. ¿Cómo lo comunico?",
+       "a": "<p>¡Gracias! Avísanos en la <a href=\"/contact.html\">página de contacto</a> y elige el tema «Informar de un error». Corregimos los errores cuando se nos comunican.</p>"
+      }
+     ]
+    },
+    "fr": {
+     "title": "Questions fréquentes",
+     "desc": "Réponses aux questions les plus courantes sur AUTOLAXY : compte, cours, certificats, Premium, simulateurs et vos données.",
+     "html": "",
+     "items": [
+      {
+       "q": "Qu’est-ce qu’AUTOLAXY ?",
+       "a": "<p>AUTOLAXY est une plateforme en ligne pour celles et ceux qui veulent apprendre l’automobile et construire une carrière dans ce secteur. Vous y trouverez des cours avec quiz et certificats, des simulateurs qui fonctionnent dans votre navigateur, une communauté pour poser vos questions et des parcours pour différents métiers.</p>"
+      },
+      {
+       "q": "Ai-je besoin d’un compte ?",
+       "a": "<p>Vous pouvez visiter la plateforme sans compte. Pour enregistrer votre progression sur tous vos appareils, obtenir des certificats et participer à la communauté, connectez-vous avec Google ou LinkedIn. Aucun mot de passe supplémentaire n’est nécessaire.</p>"
+      },
+      {
+       "q": "AUTOLAXY est-il gratuit ?",
+       "a": "<p>Une grande partie est gratuite. Certains cours et fonctions sont inclus dans Premium, et c’est toujours indiqué avant de les ouvrir. Le paiement en ligne n’est pas disponible pour le moment. L’accès complet peut être débloqué avec un code de coupon, sur la page <a href=\"/#/pricing\">Tarifs</a> ou dans <a href=\"/#/profile\">Mon profil</a>.</p>"
+      },
+      {
+       "q": "Comment obtenir un certificat ?",
+       "a": "<p>Terminez toutes les leçons et tous les quiz d’un cours, puis réussissez son examen final. Votre certificat est délivré aussitôt et possède son propre identifiant.</p>"
+      },
+      {
+       "q": "Comment quelqu’un peut-il vérifier mon certificat ?",
+       "a": "<p>Partagez le lien de votre certificat ou son identifiant. Tout le monde peut le vérifier sur la page <a href=\"/#/verify\">Vérifier un certificat</a>, sans compte.</p>"
+      },
+      {
+       "q": "Le certificat est-il un diplôme officiel ?",
+       "a": "<p>Non. Il confirme que vous avez terminé un cours sur AUTOLAXY. Ce n’est ni un diplôme reconnu par l’État ni une habilitation professionnelle.</p>"
+      },
+      {
+       "q": "Que sont les simulateurs ?",
+       "a": "<p>Des outils interactifs pour mettre en pratique ce que vous apprenez : réseaux CAN, diagnostic, véhicules électriques, passerelles, architecture du véhicule, sécurité fonctionnelle, aides à la conduite (ADAS) et AUTOSAR. Ils fonctionnent directement dans votre navigateur, sans rien installer.</p>"
+      },
+      {
+       "q": "Dans quelles langues la plateforme est-elle disponible ?",
+       "a": "<p>La plateforme est disponible en anglais, espagnol, français et allemand : choisissez votre langue en haut de la page. Les cours sont rédigés séparément pour chaque langue ; certains ne sont donc pas encore disponibles dans toutes les langues.</p>"
+      },
+      {
+       "q": "Comment télécharger ou supprimer mes données ?",
+       "a": "<p>Dans <a href=\"/#/profile\">Mon profil</a>, vous pouvez télécharger vos données, réinitialiser votre progression ou supprimer votre compte. Notre <a href=\"/privacy.html\">politique de confidentialité</a> explique ce que nous conservons et pourquoi.</p>"
+      },
+      {
+       "q": "J’ai trouvé une erreur. Comment la signaler ?",
+       "a": "<p>Merci ! Dites-le-nous sur la <a href=\"/contact.html\">page de contact</a> en choisissant le sujet « Signaler une erreur ». Nous corrigeons les erreurs qui nous sont signalées.</p>"
+      }
+     ]
+    },
+    "de": {
+     "title": "Häufige Fragen",
+     "desc": "Antworten auf häufige Fragen zu AUTOLAXY: Konto, Kurse, Zertifikate, Premium, Simulatoren und deine Daten.",
+     "html": "",
+     "items": [
+      {
+       "q": "Was ist AUTOLAXY?",
+       "a": "<p>AUTOLAXY ist eine Online-Plattform für alle, die mehr über Autos lernen und in der Automobilbranche Karriere machen möchten. Du findest Kurse mit Quiz und Zertifikaten, Simulatoren, die in deinem Browser laufen, eine Community für deine Fragen und Lernpfade für verschiedene Berufe.</p>"
+      },
+      {
+       "q": "Brauche ich ein Konto?",
+       "a": "<p>Du kannst dich auch ohne Konto umsehen. Um deinen Fortschritt auf allen Geräten zu speichern, Zertifikate zu erhalten und in der Community mitzumachen, melde dich mit Google oder LinkedIn an. Ein eigenes Passwort für AUTOLAXY brauchst du nicht.</p>"
+      },
+      {
+       "q": "Ist AUTOLAXY kostenlos?",
+       "a": "<p>Vieles ist kostenlos. Einige Kurse und Funktionen sind in Premium enthalten; das wird immer angezeigt, bevor du sie öffnest. Online-Zahlung ist im Moment nicht möglich. Vollen Zugang kannst du mit einem Gutscheincode freischalten, auf der Seite <a href=\"/#/pricing\">Preise</a> oder in <a href=\"/#/profile\">Mein Profil</a>.</p>"
+      },
+      {
+       "q": "Wie bekomme ich ein Zertifikat?",
+       "a": "<p>Schließe alle Lektionen und Quiz eines Kurses ab und bestehe dann die Abschlussprüfung. Dein Zertifikat wird sofort ausgestellt und hat eine eigene ID.</p>"
+      },
+      {
+       "q": "Wie kann jemand mein Zertifikat prüfen?",
+       "a": "<p>Teile den Link zu deinem Zertifikat oder seine ID. Jede Person kann es auf der Seite <a href=\"/#/verify\">Zertifikat prüfen</a> kontrollieren, auch ohne Konto.</p>"
+      },
+      {
+       "q": "Ist das Zertifikat ein offizielles Diplom?",
+       "a": "<p>Nein. Es bestätigt, dass du einen Kurs auf AUTOLAXY abgeschlossen hast. Es ist kein staatlich anerkannter Abschluss und keine Berufszulassung.</p>"
+      },
+      {
+       "q": "Was sind die Simulatoren?",
+       "a": "<p>Interaktive Werkzeuge, mit denen du das Gelernte üben kannst: CAN-Netzwerke, Diagnose, Elektrofahrzeuge, Gateways, Fahrzeugarchitektur, funktionale Sicherheit, Fahrerassistenz (ADAS) und AUTOSAR. Sie laufen direkt in deinem Browser, ohne Installation.</p>"
+      },
+      {
+       "q": "In welchen Sprachen gibt es die Plattform?",
+       "a": "<p>Die Plattform gibt es auf Englisch, Spanisch, Französisch und Deutsch: Wähle deine Sprache oben auf der Seite. Kurse werden für jede Sprache eigens geschrieben, daher sind manche noch nicht in allen Sprachen verfügbar.</p>"
+      },
+      {
+       "q": "Wie kann ich meine Daten herunterladen oder löschen?",
+       "a": "<p>In <a href=\"/#/profile\">Mein Profil</a> kannst du deine Daten herunterladen, deinen Fortschritt zurücksetzen oder dein Konto löschen. Unsere <a href=\"/privacy.html\">Datenschutzerklärung</a> erklärt, was wir speichern und warum.</p>"
+      },
+      {
+       "q": "Ich habe einen Fehler gefunden. Wie melde ich ihn?",
+       "a": "<p>Danke! Sag uns Bescheid auf der <a href=\"/contact.html\">Kontaktseite</a> und wähle das Thema „Fehler melden“. Wir korrigieren Fehler, sobald sie gemeldet werden.</p>"
+      }
+     ]
+    }
+   }
+  },
+  {
    "id": "privacy",
    "kind": "page",
    "builtin": true,

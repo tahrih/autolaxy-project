@@ -130,8 +130,9 @@
     const prop = el => el.tagName === "TABLE" ? "height" : "minHeight";
     root.querySelectorAll("[data-ax-minh]").forEach(el => { el.style[prop(el)] = el.dataset.axMinh === "-" ? "" : el.dataset.axMinh; el.removeAttribute("data-ax-minh"); });
     const items = [], blocks = new Map();
+    // (the certificate is translated but keeps its own fixed A4 shape: no reserved heights inside it)
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: n => n.nodeType === 1 ? (n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
+      acceptNode: n => n.nodeType === 1 ? (n.matches(SKIP + ",.cert-wrap") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
     for (let n = w.nextNode(); n; n = w.nextNode()){
       if (!/[A-Za-z]/.test(n.data)) continue;
       const orig = lastText.get(n) === n.data && origText.has(n) ? origText.get(n) : n.data;
@@ -158,11 +159,40 @@
   window.addEventListener("resize", queueReserve);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueReserve);
 
+  /* The language pickers (top bar #langSel, footer [data-lang-sel]): a button with the language code that opens a
+     list (listbox: arrows, Home/End, Enter or Space to choose, Escape to close). Drawn again after each change. */
+  const GLOBE = '<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M2.8 12h18.4M12 2.8c2.6 2.6 3.8 5.7 3.8 9.2s-1.2 6.6-3.8 9.2c-2.6-2.6-3.8-5.7-3.8-9.2S9.4 5.4 12 2.8z"/></svg>';
+  const CHEV = '<svg class="ax-ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  let pickers = 0;
   function fillPicker(){
-    document.querySelectorAll("#langSel, [data-lang-sel]").forEach(sel => {   // top bar and footer
-      sel.setAttribute("translate", "no");
-      sel.innerHTML = LANGS.map(([c, n]) => `<option value="${c}" ${c === lang ? "selected" : ""}>${n}</option>`).join("");
-      sel.onchange = () => I18N.set(sel.value);
+    const word = tr("Language");
+    document.querySelectorAll("#langSel, [data-lang-sel]").forEach(box => {
+      const refocus = box.contains(document.activeElement), id = box.dataset.lid || (box.dataset.lid = "langList" + (++pickers));
+      box.setAttribute("translate", "no");
+      box.innerHTML = `<button type="button" class="lang-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}"
+          aria-label="${word}: ${LANGS.find(l => l[0] === lang)[1]}" title="${word}">${GLOBE}<span>${lang.toUpperCase()}</span>${CHEV}</button>
+        <ul class="lang-list" id="${id}" role="listbox" aria-label="${word}" tabindex="-1" hidden>${LANGS.map(([c, n]) =>
+          `<li role="option" id="${id}-${c}" data-c="${c}" lang="${c}" aria-selected="${c === lang}">${n}<b>${c.toUpperCase()}</b></li>`).join("")}</ul>`;
+      const btn = box.querySelector("button"), list = box.querySelector("ul"), items = [...list.children];
+      let at = 0;
+      const mark = i => { at = (i + items.length) % items.length; items.forEach((li, k) => li.classList.toggle("on", k === at)); list.setAttribute("aria-activedescendant", items[at].id); };
+      const open = () => { list.hidden = false; btn.setAttribute("aria-expanded", "true"); mark(CODES.indexOf(lang)); list.focus(); };
+      const close = back => { list.hidden = true; btn.setAttribute("aria-expanded", "false"); if (back) btn.focus(); };
+      // the platform redraws its page for the new language and focuses it (js/app.js route): keep the focus here
+      const pick = c => { close(true); I18N.set(c); box.querySelector(".lang-btn").focus(); };
+      btn.onclick = () => list.hidden ? open() : close();
+      btn.onkeydown = e => { if (e.key === "ArrowDown" || e.key === "ArrowUp"){ e.preventDefault(); open(); } };
+      list.onkeydown = e => {
+        const k = e.key;
+        if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End"){
+          e.preventDefault(); mark(k === "Home" ? 0 : k === "End" ? items.length - 1 : at + (k === "ArrowDown" ? 1 : -1));
+        } else if (k === "Enter" || k === " "){ e.preventDefault(); pick(items[at].dataset.c); }
+        else if (k === "Escape"){ e.preventDefault(); close(true); }
+        else if (k === "Tab") close();
+      };
+      items.forEach((li, k) => { li.onclick = () => pick(li.dataset.c); li.onmousemove = () => { if (at !== k) mark(k); }; });
+      list.addEventListener("focusout", e => { if (!box.contains(e.relatedTarget)) close(); });   // a click elsewhere closes it
+      if (refocus) btn.focus();
     });
     // links to the information pages carry their title in every language: {"en":"About us","es":…}
     document.querySelectorAll("[data-l]").forEach(a => { const t = JSON.parse(a.dataset.l); a.textContent = t[lang] || t.en || Object.values(t)[0]; });

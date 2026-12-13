@@ -1,4 +1,4 @@
-/* AUTOLAXY content data: categories, levels, news, jobs, career roadmaps, CV keywords, challenges, pricing.
+/* AUTOLAXY content data: categories, levels, jobs, career roadmaps, CV keywords, challenges, pricing.
    Courses are not here: admins create them in admin.html. Roadmap steps link to a published course with a matching title. */
 window.AX = window.AX || {};
 
@@ -17,33 +17,9 @@ AX.levels = {
   Advanced:"Professional automotive engineering topics."
 };
 
-/* Sample news. Not real reporting: generic stories that show how the section works. */
-AX.news = [
-  { id:"n1", cat:"Software Defined Vehicles", date:"2026-12-10", title:"Why zonal architectures are replacing dozens of ECUs",
-    summary:"Carmakers are grouping functions by location in the car rather than by domain, cutting wiring weight and enabling central computing.",
-    body:"Zonal E/E architectures connect sensors and actuators to a handful of zone controllers placed around the vehicle. The zone controllers forward data over Automotive Ethernet to one or two central computers that run most vehicle functions. Benefits include shorter wiring harnesses, fewer ECU variants and the ability to update features over the air. Challenges include real-time guarantees, functional safety of shared hardware and the migration of existing software. Engineers with networking, AUTOSAR Adaptive and safety experience are in high demand for these programmes." },
-  { id:"n2", cat:"Electric Vehicles", date:"2026-12-08", title:"Sodium-ion cells: what they mean for entry-level EVs",
-    summary:"Sodium-ion batteries trade some energy density for lower cost and better cold-weather behaviour.",
-    body:"Sodium-ion cells use abundant materials and avoid lithium, cobalt and nickel. Their energy density is lower than modern lithium-ion chemistries, which makes them a candidate for small city cars and stationary storage rather than long-range vehicles. They keep more capacity in the cold and can be stored at zero volts, which simplifies logistics. Battery management systems need new cell models because the voltage curve differs from lithium iron phosphate." },
-  { id:"n3", cat:"ADAS", date:"2026-12-05", title:"4D imaging radar explained",
-    summary:"Adding elevation measurement lets radar separate a bridge from a stopped vehicle underneath it.",
-    body:"Classic automotive radar measures range, speed and horizontal angle. 4D imaging radar adds elevation, producing a sparse point cloud similar to a low-resolution lidar. This helps distinguish overhead structures from obstacles on the road and improves object classification in bad weather where cameras struggle. Sensor fusion software must handle many more detections per cycle, which pushes processing to central ADAS computers." },
-  { id:"n4", cat:"Automotive Software", date:"2026-12-02", title:"Over-the-air updates: how a car updates safely",
-    summary:"A/B partitions, signed packages and rollback make OTA updates safe for vehicle ECUs.",
-    body:"Over-the-air updates download a signed software package, verify its signature, and install it into an inactive memory partition while the car keeps working. After the next ignition cycle the ECU switches to the new partition and reports success. If anything fails, it rolls back. Regulations such as UN R156 require manufacturers to run a certified software update management system." },
-  { id:"n5", cat:"Regulations", date:"2026-11-28", title:"Cybersecurity rules now apply to every new vehicle",
-    summary:"UN R155 requires a certified cybersecurity management system across the whole vehicle lifecycle.",
-    body:"UN Regulation 155 requires manufacturers to identify cyber threats, apply mitigations, monitor attacks in the field and respond to incidents. The engineering side is described in ISO/SAE 21434, which defines threat analysis and risk assessment (TARA). This has created many new roles for automotive cybersecurity engineers in OEMs and suppliers." },
-  { id:"n6", cat:"Autonomous Driving", date:"2026-11-25", title:"Level 3 vs Level 4: what is the real difference?",
-    summary:"At Level 3 the driver must take over when asked; at Level 4 the car handles fallback itself within its domain.",
-    body:"SAE J3016 defines six levels of driving automation. At Level 3 the system drives in specific conditions but the driver must be ready to take over when requested. At Level 4 the vehicle must reach a safe state on its own if something goes wrong, within its operational design domain (ODD). The difference has major consequences for redundancy in steering, braking, power supply and computing." },
-  { id:"n7", cat:"Artificial Intelligence", date:"2026-11-20", title:"How AI is changing automotive testing",
-    summary:"Generative models create rare driving scenarios that are hard to find on real roads.",
-    body:"Validating ADAS requires millions of kilometres of driving data, yet dangerous edge cases are rare. Teams now use simulation and generative AI to create variations of critical scenarios: a child stepping out between parked cars, glare at sunset, unusual road markings. Scenario description formats such as ASAM OpenSCENARIO help exchange these tests between tools." },
-  { id:"n8", cat:"Industry Innovations", date:"2026-11-15", title:"Steer-by-wire: removing the steering column",
-    summary:"Without a mechanical link, steering needs full redundancy — and opens up new cabin designs.",
-    body:"Steer-by-wire replaces the mechanical steering column with sensors, ECUs and actuators. Redundant power supplies, communication paths and controllers are required to meet ASIL D. Benefits include flexible cabin layouts, variable steering ratios and easier integration with automated driving." }
-];
+/* News articles come from the server (/api/news): written in the admin site, sent by automation tools or imported
+   from feeds. The sample articles are in server/news_seed.json. */
+AX.news = [];
 
 /* Fictional sample job listings. */
 AX.jobs = [

@@ -8,8 +8,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=44">
-<script src="js/theme.js?v=44"></script>
+<link rel="stylesheet" href="css/style.css?v=67">
+<script src="js/theme.js?v=67"></script>
 </head>
 <body>
 <header class="topbar">
@@ -20,17 +20,10 @@
     </a>
     <button class="menu-btn" id="menuBtn" aria-expanded="false" aria-controls="mainNav">Menu</button>
     <nav id="mainNav" class="mainnav" aria-label="Main">
-      <a href="#/academy">Academy</a>
-      <a href="#/simulators">Simulators</a>
-      <a href="#/news">News</a>
-      <a href="#/community">Community</a>
-      <a href="#/ai">AI Assistant</a>
-      <a href="#/jobs">Jobs</a>
-      <a href="#/challenges">Challenges</a>
-      <a href="#/pricing">Pricing</a>
+      <!--PAGES:top--><!-- the platform's links (Academy…) and the pages placed in the top menu, in the order chosen in the admin site (server/pages.py) -->
       <a href="#/search" class="phone-only">Search</a>
     </nav>
-    <span class="top-tools"><a href="#/search" class="theme-btn" id="searchBtn" title="Search (press /)" aria-label="Search">🔍</a><select class="lang-sel" id="langSel" aria-label="Language"></select><button type="button" class="theme-btn" data-theme-toggle></button></span>
+    <span class="top-tools"><a href="#/search" class="theme-btn" id="searchBtn" title="Search (press /)" aria-label="Search"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20.5 20.5 16.2 16.2"/></svg></a><span class="lang-menu" id="langSel"></span><button type="button" class="theme-btn" data-theme-toggle></button></span>
     <a href="#/profile" class="profile-chip" id="profileChip">Log in</a>
   </div>
 </header>
@@ -50,35 +43,35 @@
           <li><a href="#/challenges">Challenges</a></li><li><a href="#/ai">AI Assistant</a></li></ul></div>
         <div><h2>Explore</h2><ul>
           <li><a href="#/community">Community</a></li><li><a href="#/news">News</a></li>
-          <li><a href="#/jobs">Jobs</a></li><li><a href="#/verify">Check a certificate</a></li></ul></div>
-        <div><h2>Company</h2><ul><!--PAGES:company--><li><a href="#/pricing">Pricing</a></li></ul></div>
-        <div><h2>Legal</h2><ul><!--PAGES:legal--></ul></div>
+          <li><a href="#/jobs">Jobs</a></li><li><a href="#/verify">Check a certificate</a></li><li><a href="#/pricing">Pricing</a></li></ul></div>
+        <!--PAGES:footer-->
       </nav>
     </div>
     <div class="foot-bottom">
       <p><span translate="no">© <!--YEAR--> AUTOLAXY</span> <span>All rights reserved.</span></p>
-      <div class="top-tools"><span aria-hidden="true">🌐</span><select class="lang-sel" data-lang-sel aria-label="Language"></select><button type="button" class="theme-btn" data-theme-toggle></button></div>
+      <div class="top-tools"><span class="lang-menu up" data-lang-sel></span><button type="button" class="theme-btn" data-theme-toggle></button></div>
     </div>
   </div>
 </footer>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="js/i18n-strings.js?v=44"></script>
-<script src="js/i18n.js?v=44"></script>
-<script src="js/data.js?v=44"></script>
-<script src="js/store.js?v=44"></script>
-<script src="js/ai.js?v=44"></script>
-<script src="js/sim-can.js?v=44"></script>
-<script src="js/sim-ev.js?v=44"></script>
-<script src="js/sim-diag.js?v=44"></script>
-<script src="js/sim-fusa.js?v=44"></script>
-<script src="js/sim-gateway.js?v=44"></script>
-<script src="js/sim-arch.js?v=44"></script>
-<script src="js/sim-adas.js?v=44"></script>
-<script src="js/sim-autosar.js?v=44"></script>
-<script src="js/richtext.js?v=44"></script>
-<script src="js/notes-pdf.js?v=44"></script>
-<script src="js/app.js?v=44"></script>
+<script src="js/i18n-strings.js?v=67"></script>
+<script src="js/i18n.js?v=67"></script>
+<script src="js/data.js?v=67"></script>
+<script src="js/store.js?v=67"></script>
+<script src="js/ai.js?v=67"></script>
+<script src="js/sim-can.js?v=67"></script>
+<script src="js/sim-ev.js?v=67"></script>
+<script src="js/sim-diag.js?v=67"></script>
+<script src="js/sim-fusa.js?v=67"></script>
+<script src="js/sim-gateway.js?v=67"></script>
+<script src="js/sim-arch.js?v=67"></script>
+<script src="js/sim-adas.js?v=67"></script>
+<script src="js/sim-autosar.js?v=67"></script>
+<script src="js/richtext.js?v=67"></script>
+<script src="js/notes-pdf.js?v=67"></script>
+<script src="js/certificate.js?v=67"></script>
+<script src="js/app.js?v=67"></script>
 </body>
 </html>

@@ -3,11 +3,44 @@
 (function(){
   const $ = id => document.getElementById(id);
   const arts = [...document.querySelectorAll("article.legal")];
+  /* Questions and answers page: a search box above the list of the language shown. It is inside an article marked
+     translate="no", so its texts are translated here. */
+  let faq = null;
+  if (document.querySelector(".faq-list")){
+    faq = document.createElement("div"); faq.className = "faq-tools";
+    faq.innerHTML = `<input type="search" class="faq-search" maxlength="80"><p class="muted faq-none" role="status" hidden></p>`;
+    const q = faq.querySelector("input");
+    q.oninput = () => {
+      const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean), list = faq.parentElement.querySelector(".faq-list");
+      let n = 0;
+      list.querySelectorAll(".faq-item").forEach(d => {
+        const text = d.textContent.toLowerCase(), hit = words.every(w => text.includes(w));
+        d.hidden = !hit; n += hit;
+        if (words.length && hit && !d.open){ d.open = true; d.dataset.auto = "1"; }   // opened by the search: closed again when it is cleared
+        if (!words.length && d.dataset.auto){ d.open = false; delete d.dataset.auto; }
+      });
+      faq.querySelector(".faq-none").hidden = n > 0;
+    };
+  }
+  /* News articles (/news/<id>, server/news.py): one language; dates are written in the visitor's language. */
+  const news = $("artBody");
+  if (news) AXRich.render(news);   // videos, charts and PDF documents
+  const dates = () => document.querySelectorAll("time[data-d]").forEach(t => {
+    t.textContent = new Date(t.dataset.d + "T12:00:00").toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" });
+  });
   const show = () => {
+    dates();
+    if (!arts.length) return;
     const a = arts.find(x => x.lang === I18N.lang) || arts.find(x => x.lang === "en") || arts[0];   // not written in this language: English
     arts.forEach(x => { x.hidden = x !== a; });
     AXRich.render(a);   // charts, videos and PDF documents
     document.title = a.querySelector("h1").textContent + " — AUTOLAXY";
+    if (faq){
+      const q = faq.querySelector("input"), label = I18N.t("Search the questions");
+      q.placeholder = label; q.setAttribute("aria-label", label);
+      faq.querySelector(".faq-none").textContent = I18N.t("No question matches your search.");
+      a.querySelector(".faq-list").before(faq); q.oninput();
+    }
   };
   window.addEventListener("ax-lang", show); show();
 
