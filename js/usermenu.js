@@ -1,0 +1,119 @@
+/* The account button at the right of the top bar (#profileChip, in index.html and the pages made by server/pages.py).
+   Signed out: a "Log in" link. Signed in: the member's picture (or initial), first name and points; it opens a menu
+   with Profile, Dashboard, Settings, Help (Admin area for admins) and Sign out.
+   The page tells it who is signed in: AXUserMenu.set({name, email, picture, points, full, admin}) or set(null)
+   (js/app.js updateChip, js/pages.js). AXUserMenu.onSignOut(fn) replaces the default sign-out (log out, then home). */
+(function(){
+  const chip = document.getElementById("profileChip"), panel = document.getElementById("umPanel");
+  if (!chip || !panel) return;
+  const wrap = chip.parentElement;
+  const ESC = { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" };
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
+  const T = (s, ...a) => (window.I18N ? I18N.t(s) : s).replace(/\{(\d)\}/g, (m, i) => a[i]);
+  // the platform's pages are hash routes of index.html; from the other pages they are reached through "/"
+  const base = /^\/(index\.html)?$/.test(location.pathname) ? "#/" : "/#/";
+  const svg = d => `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const IC = {
+    profile: svg('<circle cx="12" cy="8.2" r="3.8"/><path d="M4.5 20.2c.9-3.7 3.9-5.6 7.5-5.6s6.6 1.9 7.5 5.6"/>'),
+    dashboard: svg('<rect x="3.5" y="3.5" width="7" height="8.5" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"/><rect x="3.5" y="15" width="7" height="5.5" rx="1.5"/>'),
+    settings: svg('<circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.9 1.9M16.6 16.6l1.9 1.9M5.5 18.5l1.9-1.9M16.6 7.4l1.9-1.9"/>'),
+    help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2 1c0 1.8-2.6 2.3-2.6 4"/><path d="M12 17.4v.2"/>'),
+    admin: svg('<path d="M12 3 4.5 6v5.5c0 4.4 3.1 8.2 7.5 9.5 4.4-1.3 7.5-5.1 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.3 10"/>'),
+    out: svg('<path d="M14 4.5h4.2a1.8 1.8 0 0 1 1.8 1.8v11.4a1.8 1.8 0 0 1-1.8 1.8H14"/><path d="M10 8 6 12l4 4M6 12h9.5"/>'),
+  };
+  const CHEV = '<svg class="ax-ic um-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  let me = null, signOut = null;
+
+  const first = n => String(n || "").trim().split(/\s+/)[0];
+  const avatar = (m, cls) => m.picture
+    ? `<img class="${cls}" src="${esc(m.picture)}" alt="" referrerpolicy="no-referrer">`
+    : `<span class="${cls}" aria-hidden="true">${esc((first(m.name) || m.email || "?").charAt(0).toUpperCase())}</span>`;
+
+  function drawChip(){
+    chip.setAttribute("translate", "no");
+    if (!me){
+      chip.removeAttribute("role"); chip.removeAttribute("aria-haspopup"); chip.removeAttribute("aria-expanded");
+      chip.removeAttribute("aria-controls"); chip.removeAttribute("title");
+      chip.classList.remove("signed");
+      chip.removeAttribute("translate");
+      chip.innerHTML = esc(T("Log in"));
+      close();
+      return;
+    }
+    chip.classList.add("signed");
+    chip.setAttribute("role", "button"); chip.setAttribute("aria-haspopup", "menu"); chip.setAttribute("aria-controls", "umPanel");
+    chip.setAttribute("aria-expanded", String(!panel.hidden));
+    chip.title = T("Account menu");
+    chip.innerHTML = `${avatar(me, "um-av")}<span class="um-name">${esc(first(me.name) || me.email)}</span>`
+      + (me.points != null ? `<span class="um-pts">${esc(T("{0} pts", me.points))}</span>` : "")
+      + (me.full ? `<span class="um-star" title="${esc(T("Full access"))}">⭐</span>` : "") + CHEV;
+  }
+
+  function drawPanel(){
+    const here = location.pathname === "/" || /index\.html$/.test(location.pathname) ? (location.hash.split("?")[0] || "#/") : "";
+    const item = (href, ic, label, extra = "") => `<a role="menuitem" class="um-item" href="${href}"${here && href === here ? ' aria-current="page"' : ""}${extra}>${IC[ic]}<span>${esc(T(label))}</span></a>`;
+    panel.innerHTML = `
+      <div class="um-head">${avatar(me, "um-av big")}
+        <div class="um-who"><b translate="no">${esc(me.name || me.email)}</b><span class="um-mail" translate="no">${esc(me.email)}</span>
+          <span class="um-tags">${me.full ? `<span class="tag premium">⭐ ${esc(T(me.admin ? "Admin" : "Full access"))}</span>` : me.plan ? `<span class="tag">${esc(T(me.plan))}</span>` : ""}
+            ${me.points != null ? `<span class="tag">${esc(T("{0} pts", me.points))}</span>` : ""}</span></div></div>
+      <div class="um-list" role="none">
+        ${item(base + "profile", "profile", "Profile")}
+        ${item(base + "dashboard", "dashboard", "Dashboard")}
+        ${item(base + "settings", "settings", "Settings")}
+        ${item(base + "help", "help", "Help")}
+        ${me.admin ? item("/admin.html", "admin", "Admin area ↗", ' target="_blank" rel="noopener"') : ""}
+      </div>
+      <div class="um-list um-foot" role="none"><button type="button" role="menuitem" class="um-item um-out">${IC.out}<span>${esc(T("Sign out"))}</span></button></div>`;
+  }
+  const items = () => [...panel.querySelectorAll("[role=menuitem]")];
+  function open(focusFirst){
+    drawPanel(); panel.hidden = false; chip.setAttribute("aria-expanded", "true"); wrap.classList.add("open");
+    if (focusFirst) items()[0].focus({ preventScroll:true });
+  }
+  function close(back){
+    if (panel.hidden) return;
+    panel.hidden = true; chip.setAttribute("aria-expanded", "false"); wrap.classList.remove("open");
+    if (back) chip.focus();
+  }
+
+  chip.addEventListener("click", e => {
+    if (!me) return;   // signed out: the link goes to the log-in page
+    e.preventDefault(); e.stopPropagation();
+    panel.hidden ? open(e.detail === 0) : close();   // detail 0: opened with the keyboard, so the focus goes into the menu
+  });
+  chip.addEventListener("keydown", e => {
+    if (!me) return;
+    if (e.key === " " || e.key === "ArrowDown"){ e.preventDefault(); open(true); }
+    else if (e.key === "ArrowUp"){ e.preventDefault(); open(false); const l = items(); l[l.length - 1].focus(); }
+  });
+  panel.addEventListener("keydown", e => {
+    const l = items(), at = l.indexOf(document.activeElement);
+    const go = i => { e.preventDefault(); l[(i + l.length) % l.length].focus(); };
+    if (e.key === "ArrowDown") go(at + 1);
+    else if (e.key === "ArrowUp") go(at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(l.length - 1);
+    else if (e.key === "Escape"){ e.preventDefault(); close(true); }
+    else if (e.key === "Tab") close();
+    else if (e.key === " " && document.activeElement && document.activeElement.tagName === "A"){ e.preventDefault(); document.activeElement.click(); }
+  });
+  panel.addEventListener("click", async e => {
+    const a = e.target.closest(".um-item"); if (!a) return;
+    close();
+    if (!a.classList.contains("um-out")) return;
+    if (signOut) return signOut();
+    try { await fetch("/auth/logout", { method:"POST", credentials:"same-origin", headers:{ "X-Requested-With":"autolaxy" } }); } catch(err){}
+    location.href = "/";
+  });
+  document.addEventListener("click", e => { if (!wrap.contains(e.target)) close(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden){ close(true); } });
+  window.addEventListener("hashchange", () => close());
+  window.addEventListener("ax-lang", () => { drawChip(); if (!panel.hidden) drawPanel(); });
+
+  window.AXUserMenu = {
+    set(m){ me = m && (m.email || m.name) ? m : null; drawChip(); if (me && !panel.hidden) drawPanel(); },
+    onSignOut(fn){ signOut = fn; },
+    close
+  };
+})();

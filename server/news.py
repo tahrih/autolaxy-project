@@ -71,7 +71,13 @@ def _data():
 
 
 def _save(d):
+    """Saves the news. The comments of articles that are gone (deleted, trimmed) go too (data/comments.json)."""
+    before = ds.read(NAME, None)
     ds.write(NAME, d)
+    if isinstance(before, dict):
+        now = {a.get("id") for a in d["articles"]}
+        for aid in {a.get("id") for a in before.get("articles", [])} - now:
+            ds.drop_comments(aid)
 
 
 def today():
@@ -84,8 +90,9 @@ def _line(v, n):
 
 
 def _plain(html_text):
-    """The text of some HTML (tags removed, entities decoded)."""
+    """The text of some HTML (tags and figures removed, entities decoded)."""
     t = re.sub(r"<(script|style)\b.*?</\1\s*>", " ", str(html_text or ""), flags=re.I | re.S)
+    t = re.sub(r"<figure\b.*?</figure\s*>", " ", t, flags=re.I | re.S)   # videos, PDFs, charts: their titles are not text
     t = re.sub(r"<br\s*/?>|</(p|div|li|h\d|tr|blockquote)>", " ", t, flags=re.I)
     return re.sub(r"\s+", " ", H.unescape(re.sub(r"<[^>]*>", " ", t))).strip()
 
@@ -423,6 +430,7 @@ def save_article(b, original_id=None):
         taken = {a["id"] for a in d["articles"] if a is not old}
         a = _clean_article(b, old, taken)
         if old:
+            ds.move_comments(old["id"], a["id"])   # a new address: the comments follow
             d["articles"][d["articles"].index(old)] = a
         else:
             d["articles"].append(a)
@@ -570,6 +578,7 @@ def api_save(key, b):
         if ext:
             a["extId"] = ext
         if old:
+            ds.move_comments(old["id"], a["id"])
             d["articles"][d["articles"].index(old)] = a
         else:
             d["articles"].append(a)
@@ -945,16 +954,60 @@ def _day(d):
         return d
 
 
+CC = [(r"software|sdv|cyber|code|digital|connect", 0), (r"adas|autonom|driver|driving|sensor|lidar|radar", 1),
+      (r"regulat|law|rule|standard|safety|norm|homolog", 2), (r"electric|ev\b|batter|charg|energy|hydrogen", 3),
+      (r"industry|business|market|supply|manufactur", 4)]
+
+
+def _cc(cat):
+    """The colour class of a category (cc0…cc4 in style.css), from words in its name, otherwise from the sum of its
+    characters. Same rule as newsCC in js/app.js."""
+    c = str(cat or "").lower()
+    return f"cc{next((n for r, n in CC if re.search(r, c)), sum(ord(x) for x in c) % 5)}"
+
+
 def _card(a):
-    """A link card of the "More news" list (same look as newsCard in js/app.js)."""
+    """A story of the "More news" list (same markup as newsCard in js/app.js)."""
     esc = H.escape
+    lang = esc(a.get("lang", "en"))
     cover = (f'<img class="nw-img" src="{esc(a["image"])}" alt="" loading="lazy" referrerpolicy="no-referrer">' if a.get("image")
-             else '<div class="nw-img nw-noimg" aria-hidden="true"><span>📰</span></div>')
-    return (f'<a class="nw-card" href="/news/{esc(a["id"])}">{cover}<div class="nw-text"><span class="h-cat">{esc(a.get("cat", ""))}</span>'
-            f'<h3 translate="no" lang="{esc(a.get("lang", "en"))}">{esc(a["title"])}</h3>'
-            f'<p translate="no" lang="{esc(a.get("lang", "en"))}">{esc(a.get("summary", ""))}</p>'
-            f'<span class="small muted nw-meta"><time datetime="{esc(a["date"])}" data-d="{esc(a["date"])}">{esc(_day(a["date"]))}</time> · '
-            f'<span>{a.get("mins") or 1} min read</span></span></div></a>')
+             else '<div class="nw-img nw-ph" aria-hidden="true"></div>')
+    return (f'<a class="nw-story {_cc(a.get("cat"))}" href="/news/{esc(a["id"])}">{cover}<span class="nw-cat">{esc(a.get("cat", ""))}</span>'
+            f'<h3 class="nw-hl" translate="no" lang="{lang}">{esc(a["title"])}</h3>'
+            f'<p class="nw-sum" translate="no" lang="{lang}">{esc(a.get("summary", ""))}</p>'
+            f'<span class="nw-meta"><time datetime="{esc(a["date"])}" data-d="{esc(a["date"])}">{esc(_day(a["date"]))}</time>'
+            f'<span>{a.get("mins") or 1} min read</span></span></a>')
+
+
+_SV = 'viewBox="0 0 24 24" aria-hidden="true" focusable="false"'
+_ST = 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"'
+SHARE_ICONS = {
+    "linkedin": f'<svg {_SV}><rect x="3" y="9" width="4" height="12"/><circle cx="5" cy="5" r="2.1"/>'
+                '<path d="M10 9h3.8v1.8c.6-1.1 2-2.1 4-2.1 3.4 0 4.2 2.2 4.2 5.1V21h-4v-6.3c0-1.5-.1-3.3-2-3.3-2 0-2.2 1.5-2.2 3.1V21H10z"/></svg>',
+    "x": f'<svg {_SV}><path d="M3.5 3h5l4.3 6 5.2-6h2.2l-6.4 7.4L21 21h-5l-4.6-6.4L5.8 21H3.6l6.8-7.8z"/></svg>',
+    "facebook": f'<svg {_SV}><path d="M14 8V6.6c0-.9.4-1.6 1.6-1.6H17.5V2h-2.8C11.7 2 10.5 3.9 10.5 6.4V8H8v3.3h2.5V22H14V11.3h2.9L17.4 8z"/></svg>',
+    "whatsapp": f'<svg {_SV}><path {_ST} d="M12 3.2a8.8 8.8 0 0 0-7.6 13.2L3.2 20.8l4.5-1.2A8.8 8.8 0 1 0 12 3.2z"/>'
+                '<path d="M9 7.9c.2-.4.5-.5.8-.5h.5l.9 2-.7.9c.5 1 1.4 1.9 2.4 2.4l.9-.7 2 .9v.5c0 .3-.1.6-.5.8-.6.4-1.6.5-2.6.1a7.8 7.8 0 0 1-3.8-3.8c-.4-1-.3-1.9.1-2.6z"/></svg>',
+    "email": f'<svg {_SV}><rect {_ST} x="3" y="5" width="18" height="14" rx="2"/><path {_ST} d="m4 7 8 6 8-6"/></svg>',
+    "copy": f'<svg {_SV}><path {_ST} d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+    "comment": f'<svg {_SV}><path {_ST} d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z"/></svg>',
+    "more": f'<svg {_SV}><circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/>'
+            f'<path {_ST} d="m8.3 10.8 7.4-4.4M8.3 13.2l7.4 4.4"/></svg>',
+}
+
+
+def share_links(url, title):
+    """(network, label, address) of the share buttons of an article. Where the network allows it, the post opens
+    already written: the title and the link (LinkedIn's post editor, X, WhatsApp, e-mail). Facebook only takes the
+    link and builds the post from the page's Open Graph tags. LinkedIn and Facebook read the page for the preview:
+    base_url must be the public address of the site for that (a localhost link cannot be read by them)."""
+    q = lambda v: urllib.parse.quote(v, safe="")
+    post = f"{title}\n\n{url}"
+    return [("linkedin", "LinkedIn", f"https://www.linkedin.com/feed/?shareActive=true&text={q(post)}"),
+            ("x", "X", f"https://x.com/intent/post?url={q(url)}&text={q(title)}"),
+            ("facebook", "Facebook", f"https://www.facebook.com/sharer/sharer.php?u={q(url)}"),
+            ("whatsapp", "WhatsApp", f"https://wa.me/?text={q(post)}"),
+            ("email", "Email", f"mailto:?subject={q(title)}&body={q(post)}")]
 
 
 def render_article(aid, base, admin=False):
@@ -1012,33 +1065,76 @@ def render_article(aid, base, admin=False):
         notice = '<div class="notice small">Draft: only admins can see this article.</div>'
     elif a["date"] > day:
         notice = f'<div class="notice small">Scheduled: visitors see this article from {esc(_day(a["date"]))}.</div>'
-    meta = (f'<span translate="no">{esc(a["author"])}</span> · ' if a.get("author") else "") + \
-        f'<time datetime="{esc(a["date"])}" data-d="{esc(a["date"])}">{esc(_day(a["date"]))}</time> · <span>{a.get("mins") or 1} min read</span>' + \
-        (' · <span class="tag">Sample</span>' if a.get("origin") == "sample" else "") + \
-        (f' · <span>Source:</span> <span translate="no">{esc(src["name"])}</span>' if src.get("name") else "")
+    meta = (f'<span class="nw-by" translate="no">{esc(a["author"])}</span>' if a.get("author") else "") + \
+        f'<time datetime="{esc(a["date"])}" data-d="{esc(a["date"])}">{esc(_day(a["date"]))}</time><span>{a.get("mins") or 1} min read</span>' + \
+        ('<span class="tag">Sample</span>' if a.get("origin") == "sample" else "")
     host = urllib.parse.urlsplit(src.get("url", "")).hostname or ""
     source = (f'<div class="nw-src"><span><span>Originally published by</span> <b translate="no">{esc(src.get("name") or host.removeprefix("www."))}</b></span>'
-              f'<a class="btn ghost small" href="{esc(src["url"])}" target="_blank" rel="noopener noreferrer">Read the original article ↗</a></div>') if src.get("url") else ""
+              f'<a href="{esc(src["url"])}" target="_blank" rel="noopener noreferrer">Read the original article</a></div>') if src.get("url") else ""
     ask = urllib.parse.quote("Explain this news article simply, and one key term in it: " + title)
     others = [x for x in _order(arts) if x.get("id") != a["id"] and _visible(x, day) and (x.get("lang") in ("en", lang))]
     others = sorted(others, key=lambda x: x.get("cat") != a.get("cat"))[:3]
-    more = (f'<section class="nw-more" aria-labelledby="moreH"><h2 id="moreH">More news</h2><div class="nw-grid">'
+    more = (f'<section class="nw-more" aria-labelledby="moreH"><h2 id="moreH">More news</h2><div class="nw-grid three">'
             + "".join(_card(x) for x in others) + "</div></section>") if others else ""
-    main = f"""<article class="nw-article">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <a href="/#/news">News</a> › <span>{esc(a.get("cat", ""))}</span></nav>
+    # Page order: the article's picture or video first, then the title and its details, then the text.
+    # The cover picture comes first; an article without one shows its first video at the top instead
+    # (taken out of the text so it is not shown twice).
+    body = pages.clean(a.get("html", ""))
+    if a.get("image"):
+        hero = (f'<figure class="nw-hero"><img src="{esc(a["image"])}" alt="{esc(title)}" fetchpriority="high" '
+                f'referrerpolicy="no-referrer"></figure>')
+    else:
+        video = re.search(r'<figure class="ax-video"[^>]*>.*?</figure>', body, re.S)
+        hero = f'<div class="nw-hero" id="artHero">{video.group(0)}</div>' if video else ""
+        if video:
+            body = (body[:video.start()] + body[video.end():]).strip()
+    cat = a.get("cat", "")
+    cat_link = f'<a class="nw-cat" href="/#/news?cat={urllib.parse.quote(cat)}">{esc(cat)}</a>' if cat else ""
+    # Sharing: small icons next to the byline and a box with labelled buttons after the text (js/pages.js adds
+    # copy link, the device's own share menu, small share windows and the news_share event). Published articles only.
+    shareable = a.get("status") == "published" and a["date"] <= day
+    # Comments (published articles): js/pages.js loads and draws them from /api/news/<id>/comments.
+    n = ds.comments_for(a["id"])["count"] if shareable else 0
+    comment_link = (f'<a class="nw-clink" href="#comments">{SHARE_ICONS["comment"]}<span>'
+                    + ("Comment" if not n else "1 comment" if n == 1 else f"{n} comments") + '</span></a>') if shareable else ""
+    comments = ('<section class="nw-comments" id="comments" aria-labelledby="comH">'
+                f'<h2 id="comH">Comments{f" <span class=\"nw-cn\">{n}</span>" if n else ""}</h2>'
+                '<div id="comBox" aria-live="polite"><p class="cm-wait">Loading comments…</p></div></section>') if shareable else ""
+    nets = share_links(url, title)
+    share_top = ('<div class="nw-icons" role="group" aria-label="Share this article">'
+                 + "".join(f'<a class="nw-ic n-{n}" href="{esc(h)}" data-net="{n}" target="_blank" rel="noopener noreferrer" '
+                           f'aria-label="{label}" title="{label}">{SHARE_ICONS[n]}</a>' for n, label, h in nets)
+                 + f'<button type="button" class="nw-ic n-copy" data-copy aria-label="Copy link" title="Copy link">{SHARE_ICONS["copy"]}</button>'
+                 '</div>') if shareable else ""
+    share = ('<section class="nw-sharebox" aria-labelledby="shareH"><div><h2 id="shareH">Share this article</h2>'
+             '<p>Found it useful? Send it to a colleague.</p></div><div class="nw-sharebtns">'
+             + "".join(f'<a class="nw-sbtn n-{n}" href="{esc(h)}" data-net="{n}" target="_blank" rel="noopener noreferrer">'
+                       f'{SHARE_ICONS[n]}<span>{label}</span></a>' for n, label, h in nets)
+             + f'<button type="button" class="nw-sbtn n-copy" data-copy>{SHARE_ICONS["copy"]}<span>Copy link</span></button>'
+             f'<button type="button" class="nw-sbtn n-more" data-native hidden>{SHARE_ICONS["more"]}<span>Other apps</span></button>'
+             '</div><p class="nw-copied" role="status"></p></section>') if shareable else ""
+    # One box: the picture or video across its top, then the title, the text, the source, the AI help and sharing.
+    main = f"""<div class="nw-page {_cc(cat)}">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <a href="/#/news">News</a> › <span>{esc(cat)}</span></nav>
 {notice}
+<article class="nw-article" data-id="{esc(a["id"])}" data-url="{esc(url)}">
+{hero}
+<div class="nw-inner">
 <header class="nw-ahead">
-<span class="h-cat">{esc(a.get("cat", ""))}</span>
-<h1 translate="no" lang="{esc(lang)}">{esc(title)}</h1>
-{f'<p class="nw-lede" translate="no" lang="{esc(lang)}">{esc(a["summary"])}</p>' if a.get("summary") else ""}
-<p class="small muted nw-meta">{meta}</p>
+{cat_link}
+<h1 class="nw-hl" translate="no" lang="{esc(lang)}">{esc(title)}</h1>
+<div class="nw-bar"><p class="nw-meta nw-byline">{meta}{comment_link}</p>{share_top}</div>
 </header>
-{f'<figure class="nw-hero"><img src="{esc(a["image"])}" alt="{esc(title)}" fetchpriority="high" referrerpolicy="no-referrer"></figure>' if a.get("image") else ""}
-<div class="lesson-body rich nw-body" id="artBody" translate="no" lang="{esc(lang)}">{pages.clean(a.get("html", ""))}</div>
+<div class="lesson-body rich nw-body" id="artBody" translate="no" lang="{esc(lang)}">{body}</div>
+{share}
 {source}
-<div class="card nw-ai"><h2 class="h3">🤖 AI explanation</h2><p class="small">Ask the local AI model to explain this article for your level.</p>
-<a class="btn" href="/#/ai?ask={ask}">Explain it simply</a></div>
+<section class="nw-ai"><div><h2>AI explanation</h2><p>Ask the local AI model to explain this article for your level.</p></div>
+<a class="btn" href="/#/ai?ask={ask}">Explain it simply</a></section>
+</div>
 </article>
+{comments}
+<p class="nw-back"><a href="/#/news">← All news</a></p>
+</div>
 {more}"""
     return pages.shell(head, main, lang, "wrap wide", "#news")
 

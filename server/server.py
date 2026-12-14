@@ -64,7 +64,7 @@ hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memo
 # Rate limits: (requests, seconds). Stops guessing coupon codes, sign-in floods and spam.
 LIMITS = {
     "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "dev": (20, 600), "state": (240, 60),
-    "post": (12, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
+    "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
     "account": (10, 600), "contact": (5, 3600), "apikey": (300, 600), "apibad": (20, 600),
 }
 
@@ -340,6 +340,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"courses": ds.courses(), "home": ds.home_courses()})
         if path == "/api/news":
             return self.send_json({"articles": news.public_list()})
+        m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
+        if m:  # comments of a published article (anyone can read them)
+            if self.guarded(news.public_get, m.group(1)) is Ellipsis:
+                return
+            me = self.me_email()
+            return self.send_json(ds.comments_for(m.group(1), me, me in self.cfg()["admins"]))
         m = re.fullmatch(r"/api/news/([\w-]{1,80})", path)
         if m:  # admins can open drafts and scheduled articles (preview)
             a = self.guarded(news.public_get, m.group(1), self.me_email() in self.cfg()["admins"])
@@ -360,12 +366,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             c = ds.verify_certificate(m.group(1))
             return self.send_json({"certificate": c}, 200 if c else 404)
-        if path in ("/api/state", "/api/account/export"):
+        if path in ("/api/state", "/api/account/export", "/api/notifications"):
             email, _ = self.member()
             if not email:
                 return
             if path == "/api/state":
                 return self.send_json({"state": ds.state_for(email)})
+            if path == "/api/notifications":   # replies to and likes of the member's comments (js/notify.js)
+                return self.send_json(ds.notifications(email))
             if self.limited("account", email):
                 return
             return self.send_json(ds.export_account(email), extra_headers=[
@@ -422,7 +430,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if self.guarded(ds.add_message, body) is Ellipsis else self.send_json({"ok": True})
         if path.startswith("/api/admin/"):
             return self.admin_post(path)
-        if path.startswith(("/api/state", "/api/certificate", "/api/forum", "/api/reviews", "/api/account")):
+        if path.startswith(("/api/state", "/api/certificate", "/api/forum", "/api/reviews", "/api/account", "/api/news/", "/api/notifications")):
             return self.member_post(path)
         if path in ("/api/profile", "/api/redeem"):
             _, s = self.session()
@@ -488,6 +496,22 @@ class Handler(SimpleHTTPRequestHandler):
             if g(fn) is Ellipsis:
                 return
             return self.send_json(ds.forum_thread(tid, email))
+        m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments(?:/(\w{1,20})/like)?", path)
+        if m:  # a comment or a reply (body: {body, parent}), or a like (given or taken back)
+            aid, cid = m.groups()
+            if self.limited("vote" if cid else "comment", email):
+                return
+            a = g(news.public_get, aid)   # published articles only
+            if a is Ellipsis:
+                return
+            done = g(ds.like_comment, email, aid, cid, a["title"]) if cid else g(ds.add_comment, email, aid, body, a["title"])
+            if done is Ellipsis:
+                return
+            return self.send_json(ds.comments_for(aid, email, admin))
+        if path == "/api/notifications":   # {read: [ids] | "all"}
+            if self.limited("vote", email):
+                return
+            return self.send_json(ds.read_notifications(email, body.get("read")))
         if path == "/api/reviews":
             if self.limited("review", email):
                 return
@@ -512,6 +536,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": "Forbidden"}, 403)
         if path.startswith("/api/admin/"):
             return self.admin_delete(path)
+        m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments/(\w{1,20})", path)
+        if m:  # the author of a comment, or an admin
+            email, admin = self.member()
+            if not email:
+                return
+            if self.guarded(ds.delete_comment, email, admin, *m.groups()) is Ellipsis:
+                return
+            return self.send_json(ds.comments_for(m.group(1), email, admin))
         m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
         if m or path == "/api/reviews":
             email, admin = self.member()

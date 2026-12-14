@@ -22,7 +22,7 @@
     [/^\/simulators$/, simulatorsPage], [/^\/sim\/(can|ev|diag|gateway|arch|fusa|adas|autosar)$/, simPage],
     [/^\/community$/, communityPage], [/^\/thread\/([\w-]+)$/, threadPage],
     [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
-    [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage],
+    [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
     [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
     [/^\/admin(\/.*)?$/, () => { location.replace("/admin.html"); }]
   ];
@@ -40,14 +40,20 @@
   async function refreshAccount(){
     try {
       const [me, cfg] = await Promise.all([api("GET", "/api/me"), api("GET", "/api/config")]);
-      serverCfg = cfg; await Store.useAccount(me);   // also brings in the progress saved on the server
-      // the language saved with the account follows the member to any browser
-      if (!urlLang && me.profile && me.profile.lang && me.profile.lang !== I18N.lang) I18N.set(me.profile.lang, true);
+      serverCfg = cfg; await useMe(me);
     } catch(e){
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
       serverCfg = { google:false, linkedin:false, devLogin:false, offline:true }; Store.useAccount(null);
     }
     await Promise.all([loadCourses(), loadNews()]);
+  }
+
+  /* Switch to the signed-in account (null: guest), with its progress saved on the server and the language saved with it:
+     the language a member chose follows them to any browser and comes back when they log in again. */
+  async function useMe(me){
+    await Store.useAccount(me);
+    const l = me && me.profile && me.profile.lang;
+    if (l && !urlLang && l !== I18N.lang) I18N.set(l, true);   // quiet: the caller loads the courses and draws the page
   }
 
   /* News articles (written in the admin site, sent by automation tools or imported from feeds): the published
@@ -59,8 +65,9 @@
   const newsFor = () => (AX.news || []).filter(n => n.lang === "en" || n.lang === I18N.lang || !n.lang);
 
   /* Courses created in the admin area: published ones for everyone, drafts too for admins.
-     A course has one version per language the admin wrote (versions.en, versions.es, …). Learners only see
-     the courses that exist in their language; nothing is machine-translated. */
+     A course has one version per language the admin wrote (versions.en, versions.es, …); nothing is machine-translated.
+     Every course is listed: in the visitor's language when it has that version, otherwise in English (a course without
+     English: the version the learner used, else its first one). The progress is shared by the versions (Store.pkey). */
   async function loadCourses(){
     let list = [], home = null;
     try {
@@ -75,11 +82,11 @@
   const versionsOf = c => c.versions || { en:{ title:c.title, desc:c.desc, chapters:c.chapters } };
   function localizeCourses(){
     AX.courses = (AX.allCourses || []).map(c => {
-      const vs = versionsOf(c), v = vs[I18N.lang];
-      if (!v) return null;
-      const { versions, ...shared } = c;
-      return { ...shared, title:v.title, bio:v.bio || "", desc:v.desc || "", chapters:v.chapters, exam:v.exam || [], lang:I18N.lang, langs:Object.keys(vs) };
-    }).filter(Boolean);
+      const vs = versionsOf(c), p = Store.prog(c.id) || {};
+      const lang = vs[I18N.lang] ? I18N.lang : vs.en ? "en" : vs[p.lang] ? p.lang : Object.keys(vs)[0];
+      const v = vs[lang], { versions, ...shared } = c;
+      return { ...shared, title:v.title, bio:v.bio || "", desc:v.desc || "", chapters:v.chapters, exam:v.exam || [], lang, langs:Object.keys(vs) };
+    });
   }
   /* The course in another language than the learner's: "not available" page. */
   function otherLanguageCourse(id){
@@ -169,11 +176,20 @@
     nav.classList.toggle("open", open); e.target.setAttribute("aria-expanded", String(open));
   };
 
+  /* The account button of the top bar and its menu (Profile, Dashboard, Settings, Help, Sign out: js/usermenu.js). */
   function updateChip(){
-    const u = st().user, chip = document.getElementById("profileChip");
-    chip.innerHTML = u ? `${u.picture ? `<img src="${esc(u.picture)}" alt="" width="20" height="20" referrerpolicy="no-referrer" style="border-radius:50%;vertical-align:middle;margin-right:.35rem">` : ""}${esc(u.name.split(" ")[0])} · ${st().points} pts${Store.hasFullAccess() ? " · ⭐" : ""}`
-      : "Log in";
+    const u = st().user, plan = AX.pricing.find(p => p.id === st().plan);
+    AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(),
+      plan: plan ? plan.name : "Free" } : null);
+    if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
   }
+  async function signOut(){
+    try { await api("POST", "/auth/logout"); } catch(e){}
+    chatHistory = []; Store.useAccount(null); await loadCourses(); updateChip();
+    if (location.hash === "#/" || location.hash === "") route(); else location.hash = "#/";
+    toast("You are signed out.");
+  }
+  AXUserMenu.onSignOut(signOut);
   function setTitle(t){ document.title = t ? `${I18N.t(t)} — AUTOLAXY` : `AUTOLAXY — ${I18N.t("Your Automotive Universe")}`; }
   /* Back arrow at the top left of every page except home: returns to the previous page of the platform,
      or, when the page was opened directly (link, bookmark), to its parent page. */
@@ -265,11 +281,11 @@
   ${stats.map(([n, l]) => `<div><b>${n}</b><span>${l}</span></div>`).join("")}
 </section>
 
-${u && inProgress.length ? `<section class="section"><h2>Continue where you left off</h2><div class="grid">${inProgress.map(c => courseCard(c)).join("")}</div></section>` : ""}
+${u && inProgress.length ? `<section class="section"><h2>Continue where you left off</h2><div class="grid h-courses">${inProgress.map(c => courseCard(c)).join("")}</div></section>` : ""}
 
 ${featured.length ? `<section class="section">
   <div class="h-head row"><div><p class="h-kicker">Academy</p><h2>Featured courses</h2></div><a class="h-more" href="#/academy">See all courses →</a></div>
-  <div class="grid">${featured.map(c => courseCard(c)).join("")}</div>
+  <div class="grid h-courses">${featured.map(c => courseCard(c)).join("")}</div>
 </section>` : ""}
 
 <section class="section">
@@ -341,12 +357,14 @@ ${featured.length ? `<section class="section">
     return `<div class="progress${cert ? " full" : ""}"><span style="width:${pct}%"></span></div>
       <p class="small c-prog-t">${cert ? `<span>${pct}% complete</span> · <span class="ok-text">✓ Certified</span>` : pct ? `<span>${pct}% complete</span>` : `<span class="muted">Not started</span>`}</p>`;
   };
+  /* A course shown in another language than the visitor's (it has no version in theirs): its language. */
+  const langTag = c => c.lang && c.lang !== I18N.lang ? `<span class="tag lang-tag" translate="no" title="${esc(I18N.name(c.lang))}">${c.lang.toUpperCase()}</span>` : "";
   function courseCard(c, common){
     const shared = Array.isArray(common) ? skillSet(common) : null;   // recommended cards: the skills in common stand out
     return `<div class="course-box"><a class="card" href="#/course/${c.id}">
       ${c.premium && !Store.isPremium() ? `<span class="lock" title="Premium">🔒</span>` : ""}
-      ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3>${esc(c.title)}</h3>
-      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}</div>
+      ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3 title="${esc(c.title)}">${esc(c.title)}</h3>
+      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${langTag(c)}</div>
       ${c.bio ? `<p class="c-bio" translate="no">${esc(c.bio)}</p>` : ""}
       <div class="c-meta">
         <p class="small c-rate">${ratingLine(c)}</p>
@@ -361,12 +379,9 @@ ${featured.length ? `<section class="section">
     setTitle("Academy");
     const q = new URLSearchParams(location.hash.split("?")[1] || "");
     const f = { cat:q.get("cat")||"", level:q.get("level")||"", price:"", text:"" };
-    // courses that exist only in other languages are not shown, just counted
-    const elsewhere = (AX.allCourses || []).length - AX.courses.length;
-    const otherNote = elsewhere ? `<p class="small muted" style="margin-top:1rem">${elsewhere === 1 ? "1 more course is" : `${elsewhere} more courses are`} available in other languages. Change the language at the top of the page to see ${elsewhere === 1 ? "it" : "them"}.</p>` : "";
     if (!AX.courses.length){
       render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") +
-        `<div class="card"><h3>New courses are on the way</h3><p class="muted">No course is published in your language yet. Come back soon, or try the <a href="#/simulators">simulators</a> meanwhile.</p></div>` + otherNote);
+        `<div class="card"><h3>New courses are on the way</h3><p class="muted">No course is published yet. Come back soon, or try the <a href="#/simulators">simulators</a> meanwhile.</p></div>`);
       return;
     }
     const rec = Store.recommend(Store.interests());
@@ -378,7 +393,7 @@ ${featured.length ? `<section class="section">
         <select id="fLevel" aria-label="Level"><option value="">All levels</option>${Object.keys(AX.levels).map(l=>`<option>${l}</option>`).join("")}</select>
         <select id="fPrice" aria-label="Price"><option value="">Free and Premium</option><option value="free">Free</option><option value="premium">Premium</option></select>
       </div>
-      <div class="grid" id="list"></div>${otherNote}`);
+      <div class="grid" id="list"></div>`);
     const draw = () => {
       const r = document.getElementById("rec"); if (r) r.hidden = !!(f.cat || f.level || f.price || f.text);   // someone who searches wants the results
       const list = AX.courses.filter(c => (!f.cat || c.category === f.cat) && (!f.level || c.level === f.level)
@@ -486,6 +501,8 @@ ${featured.length ? `<section class="section">
       </div>`;
     const tabs = [["content", "Course content", `
         ${c.premium && !Store.isPremium() && c.chapters ? `<div class="notice">Premium course: chapter 1 is a free preview. <a href="#/pricing">Upgrade</a> to unlock everything and earn the certificate.</div>` : ""}
+        ${c.lang !== I18N.lang ? `<div class="notice small"><span>This course is not available in your language yet. It is shown in:</span>
+          <b translate="no">${esc(I18N.name(c.lang))}</b>. <button type="button" class="ghost small" data-lang="${c.lang}"><span>Switch to</span> <span translate="no">${esc(I18N.name(c.lang))}</span></button></div>` : ""}
         ${c.custom && !c.published ? `<div class="notice small">Draft: everything is open so that you can check it. Once the course is published, each lesson, quiz and chapter opens when the one before it is finished.</div>` : ""}${body}`],
       ["about", "About", aboutTab],
       ...(reviews ? [["reviews", `Reviews${c.rating && c.rating.count ? ` <span class="c-count">${c.rating.count}</span>` : ""}`, `<div class="card" id="reviews"><p class="muted small">Loading…</p></div>`]] : [])];
@@ -527,13 +544,14 @@ ${featured.length ? `<section class="section">
       gc.disabled = true; if (top) top.disabled = true;
       // signed-in members get their certificate from the server, with an ID anyone can check
       if (st().user && !serverCfg.offline){
-        try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
+        try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:id, lang:c.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
         catch(err){ gc.disabled = false; if (top) top.disabled = false; toast(err.message); return; }
       }
       if (!p.certifiedAt){ p.certifiedAt = today(); p.exam = null; track("exam_pass", { course:id }); }
       Store.save(); location.hash = "#/certificate/" + id;
     };
     if (document.getElementById("reviews")) loadReviews(c);
+    app.querySelectorAll(".notice [data-lang]").forEach(b => b.onclick = () => I18N.set(b.dataset.lang));
     const tr = document.getElementById("toReviews");   // the rating in the sidebar scrolls to the reviews (a #link would change the page)
     if (tr) tr.onclick = () => { show("reviews"); const t = document.getElementById("ctab-reviews"); if (t){ t.scrollIntoView({ behavior:"smooth", block:"center" }); t.focus({ preventScroll:true }); } };
   }
@@ -571,7 +589,7 @@ ${featured.length ? `<section class="section">
     const f = document.getElementById("rvF");
     if (f) f.onsubmit = async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true;
-      try { drawReviews(c, (await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector("[name=rvS]:checked").value, text:f.rvT.value, lang:I18N.lang })).reviews); toast("Thank you for your review!"); }
+      try { drawReviews(c, (await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector("[name=rvS]:checked").value, text:f.rvT.value, lang:c.lang })).reviews); toast("Thank you for your review!"); }
       catch(err){ b.disabled = false; toast(err.message); }
     };
     el.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
@@ -843,7 +861,7 @@ ${featured.length ? `<section class="section">
         // signed-in members: the server checks the answers, counts the attempts and issues the certificate with an ID anyone can verify
         if (st().user && !serverCfg.offline){
           try {
-            const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang, answers:qs.map((q, i) => ({ ...q.ref, a:choices[i] })) });
+            const r = await api("POST", "/api/certificate", { course:id, lang:c.lang, answers:qs.map((q, i) => ({ ...q.ref, a:choices[i] })) });
             score = r.score; pass = r.pass; cert = r.certificate; fromServer = true;
             if (Array.isArray(r.tries)) Store.failAttempt(p, "exam", r.tries);   // the server's times of the failed attempts
           } catch(err){
@@ -891,7 +909,7 @@ ${featured.length ? `<section class="section">
     if (cl) cl.onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch(e){ prompt("Copy this link:", link); } };
     const gl = document.getElementById("getLink");
     if (gl) gl.onclick = async () => {
-      try { const r = await api("POST", "/api/certificate", { course:id, lang:I18N.lang }); p.cert = r.certificate.id; Store.save(); certificatePage(id); }
+      try { const r = await api("POST", "/api/certificate", { course:id, lang:c.lang }); p.cert = r.certificate.id; Store.save(); certificatePage(id); }
       catch(err){ toast(err.message); }
     };
   }
@@ -928,39 +946,70 @@ ${featured.length ? `<section class="section">
   /* ---------- news ---------- */
   /* A news card, linking to the article's own page (/news/<id>, made by server/news.py for search engines).
      Titles and summaries come from admins, tools and feeds: escaped, and never machine-translated. */
-  const newsCover = (n, cls) => n.image ? `<img class="${cls}" src="${esc(n.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-    : `<div class="${cls} nw-noimg" aria-hidden="true"><span>📰</span></div>`;
-  const newsMeta = n => `<span>${fmtDate(n.date)}</span> · <span>${n.mins || 1} min read</span>${n.sample ? ` · <span class="tag">Sample</span>` : ""}`;
-  function newsCard(n, lead){
-    return `<a class="nw-card${lead ? " lead" : ""}" href="/news/${esc(n.id)}">${newsCover(n, "nw-img")}
-      <div class="nw-text"><span class="h-cat">${esc(n.cat)}</span>
-        <h3 translate="no" lang="${esc(n.lang || "en")}">${esc(n.title)}</h3>
-        <p translate="no" lang="${esc(n.lang || "en")}">${esc(n.summary)}</p>
-        <span class="small muted nw-meta">${newsMeta(n)}</span></div></a>`;
+  /* Each category has its colour (cc0…cc4 in style.css: label, filter, picture placeholder), from words in its name,
+     otherwise from the sum of its characters. Same rule as _cc in server/news.py. */
+  const NEWS_CC = [[/software|sdv|cyber|code|digital|connect/, 0], [/adas|autonom|driver|driving|sensor|lidar|radar/, 1],
+    [/regulat|law|rule|standard|safety|norm|homolog/, 2], [/electric|ev\b|batter|charg|energy|hydrogen/, 3], [/industry|business|market|supply|manufactur/, 4]];
+  const newsCC = cat => { const c = String(cat || "").toLowerCase(), hit = NEWS_CC.find(([re]) => re.test(c));
+    return "cc" + (hit ? hit[1] : [...c].reduce((s, x) => s + x.codePointAt(0), 0) % 5); };
+  const newsCover = n => n.image ? `<img class="nw-img" src="${esc(n.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : `<div class="nw-img nw-ph" aria-hidden="true"></div>`;
+  const newsCat = n => `<span class="nw-cat">${esc(n.cat)}</span>`;
+  const newsMeta = n => `<span class="nw-meta"><span>${fmtDate(n.date)}</span><span>${n.mins || 1} min read</span>${n.sample ? `<span class="tag">Sample</span>` : ""}</span>`;
+  const newsText = (n, tag, summary) => `${newsCat(n)}<${tag} class="nw-hl" translate="no" lang="${esc(n.lang || "en")}">${esc(n.title)}</${tag}>
+    ${summary ? `<p class="nw-sum" translate="no" lang="${esc(n.lang || "en")}">${esc(n.summary)}</p>` : ""}${newsMeta(n)}`;
+  /* kind: "lead" (page 1, large), "side" (headline only, next to the lead) or "" (the grid) */
+  function newsCard(n, kind = ""){
+    const link = `class="nw-story ${kind ? "nw-" + kind : ""} ${newsCC(n.cat)}" href="/news/${esc(n.id)}"`;
+    if (kind === "side") return `<a ${link}>${newsText(n, "h3", false)}</a>`;
+    if (kind === "lead") return `<a ${link}>${newsCover(n)}<div class="nw-txt">${newsText(n, "h2", true)}</div></a>`;
+    return `<a ${link}>${newsCover(n)}${newsText(n, "h3", true)}</a>`;
+  }
+
+  /* #/news?page=N&cat=C: NEWS_PER_PAGE articles a page (on page 1 the first one is the large lead card).
+     Page and category live in the address, so links, Back and reloading keep them. */
+  const NEWS_PER_PAGE = 12;
+  const newsHref = (cat, page) => {
+    const q = new URLSearchParams();
+    if (cat) q.set("cat", cat);
+    if (page > 1) q.set("page", page);
+    return "#/news" + (q.toString() ? "?" + q : "");
+  };
+  /* Page numbers to show: the first, the last and two around the current one; null = "…". */
+  function pageNumbers(page, pages){
+    const keep = new Set([1, pages, page - 1, page, page + 1].filter(n => n >= 1 && n <= pages)), out = [];
+    [...keep].sort((a, b) => a - b).forEach((n, i, all) => { if (i && n - all[i - 1] > 1) out.push(null); out.push(n); });
+    return out;
+  }
+  function newsPager(cat, page, pages){
+    if (pages < 2) return "";
+    const link = (n, html) => `<a class="pg${n === page ? " on" : ""}" href="${esc(newsHref(cat, n))}"${n === page ? ` aria-current="page"` : ""}>${html}</a>`;
+    return `<nav class="pager" aria-label="News pages">
+      ${page > 1 ? link(page - 1, `<span aria-hidden="true">←</span> <span>Previous</span>`) : ""}
+      ${pageNumbers(page, pages).map(n => n === null ? `<span class="pg gap" aria-hidden="true">…</span>` : link(n, n)).join("")}
+      ${page < pages ? link(page + 1, `<span>Next</span> <span aria-hidden="true">→</span>`) : ""}
+    </nav>`;
   }
 
   function newsPage(){
     setTitle("News");
     const list = newsFor(), cats = [...new Set(list.map(n => n.cat))];
-    let cat = "", shown = 13;
-    render(head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
-      ${cats.length > 1 ? `<div class="filters" id="cats" role="group" aria-label="Categories"><button type="button" class="pill on" data-c="" aria-pressed="true">All</button>${cats.map(c =>
-        `<button type="button" class="pill" data-c="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join("")}</div>` : ""}
-      <div id="list"></div>`);
-    const draw = () => {
-      const items = list.filter(n => !cat || n.cat === cat), [first, ...rest] = items.slice(0, shown);
-      document.getElementById("list").innerHTML = !items.length ? `<div class="card"><p class="muted" style="margin:0">No news yet. Come back soon.</p></div>`
-        : newsCard(first, true) + (rest.length ? `<div class="nw-grid">${rest.map(n => newsCard(n)).join("")}</div>` : "")
-          + (items.length > shown ? `<p style="text-align:center;margin-top:1.2rem"><button type="button" class="ghost" id="more">More news</button></p>` : "");
-      const more = document.getElementById("more");
-      if (more) more.onclick = () => { shown += 12; draw(); };
-    };
-    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => {
-      cat = b.dataset.c; shown = 13;
-      document.querySelectorAll("#cats .pill").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b)); });
-      draw();
-    });
-    draw();
+    const q = new URLSearchParams(location.hash.split("?")[1] || "");
+    const cat = cats.includes(q.get("cat")) ? q.get("cat") : "";
+    const items = list.filter(n => !cat || n.cat === cat), pages = Math.max(1, Math.ceil(items.length / NEWS_PER_PAGE));
+    const page = Math.min(pages, Math.max(1, parseInt(q.get("page"), 10) || 1));
+    const shown = items.slice((page - 1) * NEWS_PER_PAGE, page * NEWS_PER_PAGE);
+    // Page 1: the lead story with the next three headlines beside it, then the grid. Other pages: the grid only.
+    const grid = list => list.length ? `<div class="nw-grid">${list.map(n => newsCard(n)).join("")}</div>` : "";
+    const side = page === 1 ? shown.slice(1, 4) : [];
+    const cards = page === 1 ? `<div class="nw-front${side.length ? "" : " solo"}">${newsCard(shown[0], "lead")}
+        ${side.length ? `<div class="nw-side">${side.map(n => newsCard(n, "side")).join("")}</div>` : ""}</div>` + grid(shown.slice(4))
+      : grid(shown);
+    render(`<div class="nw-list">` + head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
+      ${cats.length > 1 ? `<nav class="nw-tabs" aria-label="Categories">${["", ...cats].map(c =>
+        `<a class="${c ? newsCC(c) : "cc-all"}${c === cat ? " on" : ""}" href="${esc(newsHref(c, 1))}"${c === cat ? ` aria-current="page"` : ""}>${c ? esc(c) : "All"}</a>`).join("")}</nav>` : ""}
+      <div id="list">${!items.length ? `<p class="nw-empty">No news yet. Come back soon.</p>`
+        : cards + newsPager(cat, page, pages)}</div></div>`);
   }
 
   function aiError(err){
@@ -1499,7 +1548,7 @@ ${featured.length ? `<section class="section">
     if (!serverCfg.offline) api("GET", "/api/forum").then(r => { if (still(my)){ forum = r.threads; run(); } }).catch(() => {});
     const both = (...xs) => xs.map(x => x + " " + I18N.t(x)).join(" ");   // the English text and its translation both match
     const pages = [["Academy","#/academy"],["Simulators","#/simulators"],["News","#/news"],["Community","#/community"],["AI Assistant","#/ai"],
-      ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Check a certificate","#/verify"]];
+      ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Dashboard","#/dashboard"],["Settings","#/settings"],["Help center","#/help"],["Check a certificate","#/verify"]];
     // the information pages, with their titles in every language, are the links in the top menu and the footer
     const info = [...document.querySelectorAll("#mainNav [data-page], .sitefoot [data-page]")].map(a => ({ href:a.getAttribute("href"), label:a.textContent, all:Object.values(JSON.parse(a.dataset.l)).join(" ") }));
     function run(){
@@ -1550,8 +1599,8 @@ ${featured.length ? `<section class="section">
     const s = st(), keys = new Set([...Object.keys(s.bookmarks).filter(k => s.bookmarks[k].on), ...Object.keys(s.notes).filter(k => s.notes[k].text.trim())]);
     const folders = new Map();
     keys.forEach(k => {
-      const [pk, pos] = k.split("|"), [cid, lang] = pk.split("@");
-      if (!pos || (lang || "en") !== I18N.lang || (onlyId && cid !== onlyId)) return;   // no position: a favorite course
+      const [cid, pos] = k.split("|");
+      if (!pos || (onlyId && cid !== onlyId)) return;   // no position: a favorite course
       const c = course(cid), [ci, li] = pos.split("-").map(Number), l = c && c.chapters && c.chapters[ci] && c.chapters[ci].lessons[li];
       if (!l) return;   // the lesson was removed from the course
       if (!folders.has(cid)) folders.set(cid, { c, t:0, rows:[] });
@@ -1642,58 +1691,193 @@ ${featured.length ? `<section class="section">
       };
       return;
     }
+    // Came here from "Log in to comment" on a news article (js/pages.js): back to its comments, within 30 minutes.
+    try {
+      const back = JSON.parse(sessionStorage.getItem("ax_return") || "null");
+      sessionStorage.removeItem("ax_return");
+      if (back && Date.now() - back.t < 1800000 && /^\/news\/[\w-]{1,80}#comments$/.test(back.to)){ location.href = back.to; return; }
+    } catch(e){}
     if (mode) toast(`Welcome back, ${u.name.split(" ")[0]}!`);
-    const certs = Store.completedCourses(), badges = Store.badges();
-    const started = AX.courses.filter(c => Store.percent(c) > 0);
-    render(head(`Hello, ${esc(u.name)}`, `${esc(u.role)} · ${esc(u.level)}${u.country ? " · " + esc(u.country) : ""} · Member since ${fmtDate(u.joined)}`) + `
-      <div class="card row" style="justify-content:space-between;margin-bottom:1rem">
-        <span class="row">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="40" height="40" referrerpolicy="no-referrer" style="border-radius:50%">` : ""}
-          <span>Signed in with <b>${u.provider === "linkedin" ? "LinkedIn" : u.provider === "google" ? "Google" : "test login"}</b> · ${esc(u.email)}
-          ${Store.hasFullAccess() ? `<br><span class="tag premium">⭐ Full access${Store.isAdmin() ? " · Admin" : ""}</span>` : ""}</span></span>
-        <span class="row">${Store.isAdmin() ? `<a class="btn small" href="/admin.html" target="_blank" rel="noopener">Admin area ↗</a>` : ""}<button class="ghost small" id="out">Sign out</button></span>
-      </div>
-      ${Store.hasFullAccess() ? (Store.account().source === "coupon" ? `<p class="small muted">${accessText()}</p>` : "") : couponBox()}
-      <div class="stats">
+    const certs = Store.completedCourses(), badges = Store.badges(), skills = Store.mySkills();
+    const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
+    if (u.role && !roles.includes(u.role)) roles.push(u.role);
+    const got = badges.filter(b => b.got).length;
+    render(`
+      <section class="pf-hero card">
+        ${bigAvatar(u)}
+        <div class="pf-id">
+          <h1 translate="no">${esc(u.name)}</h1>
+          <p class="pf-line"><span>${esc(u.role)}</span>${u.level ? ` <span aria-hidden="true">·</span> <span>${esc(u.level)}</span>` : ""}${u.country ? ` <span aria-hidden="true">·</span> <span translate="no">${esc(u.country)}</span>` : ""}</p>
+          <p class="small muted">Member since ${fmtDate(u.joined)}</p>
+          <p class="tags">${planTag()}${Store.isAdmin() ? `<span class="tag">Admin</span>` : ""}</p>
+        </div>
+        <div class="pf-act">
+          <button type="button" class="ghost" id="pfEdit" aria-expanded="false" aria-controls="pfForm"><span aria-hidden="true">✎</span> <span>Edit profile</span></button>
+          <a class="btn" href="#/dashboard">My dashboard</a>
+        </div>
+      </section>
+      <form class="card pf-form" id="pfForm" hidden>
+        <h2>Edit profile</h2>
+        <div class="field-grid">
+          <div><label for="pName">Name</label><input id="pName" required maxlength="60" autocomplete="name" value="${esc(u.name)}"></div>
+          <div><label for="pRole">I am a…</label><select id="pRole">${roles.map(r => `<option value="${esc(r)}" ${r === u.role ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
+          <div><label for="pLevel">My level</label><select id="pLevel">${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+          <div><label for="pCountry">Country</label><input id="pCountry" maxlength="60" autocomplete="country-name" value="${esc(u.country || "")}"></div>
+        </div>
+        <p class="small muted">Your name is shown on your certificates and posts. Certificates you already received keep the name they were issued with.</p>
+        <div class="row"><button>Save changes</button><button type="button" class="ghost" id="pfCancel">Cancel</button></div>
+      </form>
+      <div class="stats pf-stats">
         <div class="card"><div class="stat">${s.points}</div><div class="muted small">Reputation points</div></div>
         <div class="card"><div class="stat">${certs.length}</div><div class="muted small">Certificates</div></div>
-        <div class="card"><div class="stat">${started.length}</div><div class="muted small">Courses started</div></div>
-        <div class="card"><div class="stat">${Store.hasFullAccess() ? "Full access" : AX.pricing.find(p=>p.id===s.plan).name}</div><div class="muted small">${Store.hasFullAccess() ? "Everything unlocked, no limits" : `Plan · <a href="#/pricing">change</a>`}</div></div>
+        <div class="card"><div class="stat">${got}<small>/${badges.length}</small></div><div class="muted small">Badges</div></div>
+        <div class="card"><div class="stat">${skills.length}</div><div class="muted small">Skills</div></div>
       </div>
-      <div class="grid two" style="margin-top:1rem">
-        <div class="card"><h3>My courses</h3>${started.length ? started.map(c => `<div style="margin:.6rem 0"><a href="#/course/${c.id}">${esc(c.title)}</a>
-          <div class="progress"><span style="width:${Store.percent(c)*100}%"></span></div></div>`).join("") : `<p>No course started yet. <a href="#/academy">Browse the Academy</a>.</p>`}</div>
-        <div class="card"><h3>Favorite courses</h3>${(favs => favs.length ? `<ul class="fav-list">${favs.map(c => `<li><a href="#/course/${c.id}" translate="no">${esc(c.title)}</a> ${favBtn(c)}</li>`).join("")}</ul>`
-          : `<p class="small">Use ♡ on a course to find it here.</p>`)(AX.courses.filter(c => Store.bookmarked(c.id)))}</div>
-        <div class="card"><h3>Certificates</h3>${certs.length ? `<ul>${certs.map(c => `<li><a href="#/certificate/${c.id}">${esc(c.title)}</a></li>`).join("")}</ul>` : `<p>Pass a final exam to earn your first certificate.</p>`}</div>
-        <div class="card"><h3>Badges</h3>${badges.map(b => `<span class="badge ${b.got?'':'locked'}" title="${b.got?'Earned':'Not earned yet'}">${b.icon} ${b.name}</span>`).join("")}</div>
-        <div class="card"><h3>My skills</h3>${Store.mySkills().map(x => `<span class="skill-chip">${esc(x)}</span>`).join("") || `<p class="small">Complete courses or run the <a href="#/ai">CV Analyzer</a>.</p>`}</div>
+      <div class="grid pf-grid">
+        <div class="card"><h3>Certificates</h3>${certList(certs)}</div>
+        <div class="card"><h3>My skills</h3>${skills.map(x => `<span class="skill-chip" translate="no">${esc(x)}</span>`).join("") || `<p class="small">Complete courses or run the <a href="#/ai">CV Analyzer</a>.</p>`}</div>
+        <div class="card" style="grid-column:1/-1"><h3>Badges</h3><div class="pf-badges">${badges.map(b => `<span class="badge ${b.got ? "" : "locked"}" title="${b.got ? "Earned" : "Not earned yet"}">${b.icon} ${b.name}</span>`).join("")}</div></div>
+      </div>`);
+    const form = document.getElementById("pfForm"), edit = document.getElementById("pfEdit");
+    const showForm = on => { form.hidden = !on; edit.setAttribute("aria-expanded", String(on)); if (on){ form.scrollIntoView({ block:"nearest" }); form.pName.focus(); } };
+    edit.onclick = () => showForm(form.hidden);
+    document.getElementById("pfCancel").onclick = () => { form.reset(); showForm(false); edit.focus(); };
+    form.onsubmit = async e => {
+      e.preventDefault(); const b = form.querySelector("button");
+      const prof = { name:form.pName.value.trim() || u.name, role:form.pRole.value, level:form.pLevel.value, country:form.pCountry.value.trim() };
+      b.disabled = true;
+      try { await api("POST", "/api/profile", prof); }
+      catch(err){ b.disabled = false; toast(err.message); return; }
+      Object.assign(u, prof); Store.save(); updateChip(); toast("Your profile is saved."); profilePage();
+    };
+    if (new URLSearchParams(location.hash.split("?")[1] || "").get("edit")) showForm(true);   // "Edit profile" in the settings
+  }
+
+  /* The member's picture, or the first letter of their name on a coloured disc. */
+  const bigAvatar = u => u.picture ? `<img class="pf-av" src="${esc(u.picture)}" alt="" width="96" height="96" referrerpolicy="no-referrer">`
+    : `<span class="pf-av" aria-hidden="true" translate="no">${esc(String(u.name || u.email || "?").trim().charAt(0).toUpperCase())}</span>`;
+  function planTag(){
+    if (Store.hasFullAccess()) return `<span class="tag premium">⭐ Full access</span>`;
+    const p = AX.pricing.find(x => x.id === st().plan) || AX.pricing[0];
+    return `<span class="tag ${p.id === "free" ? "free" : "premium"}">${p.name}</span>`;
+  }
+  const certList = certs => certs.length ? `<ul class="pf-certs">${certs.map(c => `<li><span aria-hidden="true">🎓</span>
+      <a href="#/certificate/${c.id}" translate="no">${esc(c.title)}</a></li>`).join("")}</ul>` : `<p class="small">Pass a final exam to earn your first certificate.</p>`;
+
+  /* Dashboard and settings are for members: signed out, the log-in page; signed in with Google or LinkedIn but not
+     signed up yet, the sign-up form. */
+  function needMember(){
+    const u = st().user;
+    if (!u){ setTitle("Log in"); signInPage(); return true; }
+    if (!u.role){ profilePage(); return true; }
+    return false;
+  }
+
+  /* ---------- dashboard: the member's learning at a glance ---------- */
+  function dashboardPage(){
+    setTitle("Dashboard");
+    if (needMember()) return;
+    const s = st(), u = s.user, prog = Object.values(s.progress);
+    const lessons = prog.reduce((n, x) => n + Object.keys(x.lessons || {}).length, 0);
+    const quizzes = prog.reduce((n, x) => n + Object.values(x.quizzes || {}).filter(v => v >= 0.7).length, 0);
+    const going = AX.courses.filter(c => c.chapters && Store.percent(c) > 0 && !(Store.prog(c.id) || {}).certifiedAt)
+      .sort((a, b) => Store.percent(b) - Store.percent(a));
+    const certs = Store.completedCourses(), favs = AX.courses.filter(c => Store.bookmarked(c.id));
+    const rec = Store.recommend(Store.interests(), { level:u.level, max:4 });
+    const done = AX.challenges.filter(c => s.challenges[c.id] !== undefined);
+    const stat = (n, label) => `<div class="card"><div class="stat">${n}</div><div class="muted small">${label}</div></div>`;
+    const tiles = [["🖥️", "Simulators", "#/simulators", "Practise in your browser"], ["🏆", "Challenges", "#/challenges", "Test yourself and earn points"],
+      ["🤖", "AI Assistant", "#/ai", "Ask a question or check your CV"], ["🌍", "Community", "#/community", "Ask and help other members"]];
+    render(head(`Hi, ${esc(u.name.split(" ")[0])}`, "Your learning at a glance: pick up where you left off.") + `
+      <div class="stats">${stat(s.points, "Reputation points")}${stat(going.length, "Courses in progress")}${stat(lessons, "Lessons done")}${stat(quizzes, "Quizzes passed")}${stat(certs.length, "Certificates")}</div>
+      <section class="section db-sec"><h2>Continue learning</h2>
+        ${going.length ? `<div class="db-list">${going.map(c => { const pct = Math.round(Store.percent(c) * 100); return `<div class="db-course card">
+            ${c.image ? `<img class="db-th" src="${esc(c.image)}" alt="" loading="lazy">` : `<span class="db-th" aria-hidden="true">${esc(c.icon)}</span>`}
+            <div class="db-main"><a href="#/course/${c.id}" translate="no"><b>${esc(c.title)}</b></a>
+              <div class="progress"><span style="width:${pct}%"></span></div><span class="small muted">${pct}% complete</span></div>
+            <a class="btn small" href="${nextStep(c)}">Continue</a></div>`; }).join("")}</div>`
+          : `<div class="card db-empty"><p>No course in progress.</p><a class="btn" href="#/academy">Browse the Academy</a></div>`}
+      </section>
+      ${rec.length ? `<section class="section rec"><h2>Recommended for you</h2>${recCards(rec)}</section>` : ""}
+      <div class="grid pf-grid">
+        <div class="card"><h3>Favorite courses</h3>${favs.length ? `<ul class="fav-list">${favs.map(c => `<li><a href="#/course/${c.id}" translate="no">${esc(c.title)}</a> ${favBtn(c)}</li>`).join("")}</ul>`
+          : `<p class="small">Use ♡ on a course to find it here.</p>`}</div>
+        <div class="card"><h3>Certificates</h3>${certList(certs)}</div>
+        <div class="card"><h3>Challenges</h3>${done.length ? `<ul class="db-ch">${done.map(c => `<li><a href="#/challenge/${c.id}"><span aria-hidden="true">${c.icon}</span> ${c.title}</a>
+            <span class="small muted">Your best: <b>${s.challenges[c.id]} pts</b></span></li>`).join("")}</ul>` : `<p class="small">No challenge taken yet. <a href="#/challenges">See the challenges</a>.</p>`}</div>
+        <div class="card"><h3>Badges</h3>${(b => `<p class="db-badges">${b.filter(x => x.got).map(x => `<span class="badge" title="${x.name}">${x.icon}</span>`).join("") || `<span class="small">None yet.</span>`}</p>
+          <p class="small muted"><span>${b.filter(x => x.got).length}/${b.length}</span> · <a href="#/profile">See all on your profile</a></p>`)(Store.badges())}</div>
         <div class="card" style="grid-column:1/-1"><h3>Bookmarks & notes</h3><div id="savedBox">${savedLessons()}</div></div>
       </div>
-      <div class="grid two" style="margin-top:1rem;align-items:start">
-        <div class="card"><h3>Settings</h3>
-          <form id="ed"><label for="eLevel">Learning level (used by the AI assistant)</label>
-            <select id="eLevel">${Object.keys(AX.levels).map(l => `<option ${l===u.level?'selected':''}>${l}</option>`).join("")}</select>
-            <button style="margin-top:.6rem">Save</button></form>
-          <hr style="border-color:var(--line);margin:1rem 0">
-          <p class="small muted">Starts your learning again from zero: course progress, points, badges and notes. Certificates you already received stay valid.</p>
-          <button class="danger" id="wipe">Reset my progress</button>
-        </div>
-        <div class="card"><h3>My data</h3>
-          <p class="small">Download everything AUTOLAXY keeps about you: your profile, progress, certificates, posts and reviews.</p>
-          <button type="button" class="ghost" id="exp">⬇ Download my data</button>
-          <hr style="border-color:var(--line);margin:1rem 0">
-          <details id="delBox"><summary class="small"><b>Delete my account</b></summary>
+      <section class="section"><h2>Keep practising</h2>
+        <div class="db-quick">${tiles.map(([i, t, h, d]) => `<a class="card db-tile" href="${h}"><span class="h-si" aria-hidden="true">${i}</span><b>${t}</b><span class="small muted">${d}</span></a>`).join("")}</div>
+      </section>`);
+  }
+
+  /* ---------- settings: account, plan, preferences and data ---------- */
+  function settingsPage(){
+    setTitle("Settings");
+    if (needMember()) return;
+    const s = st(), u = s.user, plan = AX.pricing.find(p => p.id === s.plan) || AX.pricing[0];
+    const via = u.provider === "linkedin" ? "LinkedIn" : u.provider === "google" ? "Google" : "test login";
+    const secs = [["setAccount", "Account"], ["setPlan", "Plan & access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
+    const theme = AXTheme.choice();
+    render(head("Settings", "Your account, preferences and data.") + `
+      <div class="set-layout">
+        <nav class="set-nav" aria-label="Settings sections">${secs.map(([id, t]) => `<button type="button" class="ghost" data-go="${id}">${t}</button>`).join("")}</nav>
+        <div class="set-main">
+          <section class="card set-sec" id="setAccount"><h2>Account</h2>
+            <div class="set-who">${bigAvatar(u)}<div><b translate="no">${esc(u.name)}</b><br><span class="small muted" translate="no">${esc(u.email)}</span>
+              <br><span class="small muted"><span>Signed in with</span> <b>${via}</b></span></div></div>
+            <p class="small muted">Your name, role, level and country are shown on your profile.</p>
+            <div class="row"><a class="btn ghost" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a><button type="button" class="ghost" id="out">Sign out</button></div>
+          </section>
+          <section class="card set-sec" id="setPlan"><h2>Plan & access</h2>
+            ${Store.hasFullAccess() ? `<p>${planTag()}</p><p class="small muted">${accessText()}</p>`
+              : `<p><span>Your plan:</span> ${planTag()}</p><a class="btn ghost small" href="#/pricing">See the plans</a>${couponBox()}`}
+            ${Store.isAdmin() ? `<p><a class="btn small" href="/admin.html" target="_blank" rel="noopener">Admin area ↗</a></p>` : ""}
+          </section>
+          <section class="card set-sec" id="setPrefs"><h2>Preferences</h2>
+            <label for="stLang">Language</label>
+            <select id="stLang" translate="no">${I18N.langs.map(([c, n]) => `<option value="${c}" ${c === I18N.lang ? "selected" : ""}>${n}</option>`).join("")}</select>
+            <p class="small muted">Saved with your account: it follows you on every device.</p>
+            <span class="set-label" id="thL">Theme</span>
+            <div class="seg" role="radiogroup" aria-labelledby="thL">${[["light", "Light"], ["dark", "Dark"], ["auto", "Same as my device"]].map(([k, t]) =>
+              `<button type="button" role="radio" data-th="${k}" aria-checked="${k === theme}" class="${k === theme ? "on" : ""}">${t}</button>`).join("")}</div>
+            <p class="small muted">Saved on this browser.</p>
+            <label for="eLevel">Learning level (used by the AI assistant)</label>
+            <select id="eLevel">${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select>
+          </section>
+          <section class="card set-sec" id="setData"><h2>Your data</h2>
+            <p class="small">Download everything AUTOLAXY keeps about you: your profile, progress, certificates, posts and reviews.</p>
+            <button type="button" class="ghost" id="exp">⬇ Download my data</button>
+            <hr>
+            <p class="small muted">Starts your learning again from zero: course progress, points, badges and notes. Certificates you already received stay valid.</p>
+            <button type="button" class="danger" id="wipe">Reset my progress</button>
+          </section>
+          <section class="card set-sec set-danger" id="setDelete"><h2>Delete my account</h2>
             <form id="delF"><p class="small">Your account, progress, certificates and reviews are deleted for good. Your forum posts stay, shown as written by a deleted member. This cannot be undone.</p>
               <label for="delE">Type your e-mail address to confirm</label><input id="delE" type="email" required autocomplete="off">
-              <button class="danger" style="margin-top:.6rem">Delete my account</button></form></details>
+              <button class="danger" style="margin-top:.6rem">Delete my account</button></form>
+          </section>
         </div>
       </div>`);
-    document.getElementById("ed").onsubmit = e => {
-      e.preventDefault(); u.level = document.getElementById("eLevel").value; Store.save();
-      api("POST", "/api/profile", { level:u.level }).catch(() => {}); toast("Saved");
+    app.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
+      const el = document.getElementById(b.dataset.go);
+      el.scrollIntoView({ behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block:"start" });
+      const f = el.querySelector("h2"); f.tabIndex = -1; f.focus({ preventScroll:true });
+    });
+    document.getElementById("stLang").onchange = e => I18N.set(e.target.value);   // the page is drawn again in the new language
+    app.querySelectorAll("[data-th]").forEach(b => b.onclick = () => {
+      AXTheme.set(b.dataset.th);
+      app.querySelectorAll("[data-th]").forEach(x => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-checked", String(on)); });
+    });
+    document.getElementById("eLevel").onchange = e => {
+      u.level = e.target.value; Store.save();
+      api("POST", "/api/profile", { level:u.level }).then(() => toast("Saved"), err => toast(err.message));
     };
     document.getElementById("wipe").onclick = async () => {
-      if (confirm(I18N.t("Reset your course progress, points, badges and notes? Your account and certificates stay. This cannot be undone."))){ await Store.reset(); chatHistory = []; updateChip(); profilePage(); }
+      if (confirm(I18N.t("Reset your course progress, points, badges and notes? Your account and certificates stay. This cannot be undone."))){ await Store.reset(); chatHistory = []; updateChip(); settingsPage(); toast("Your progress was reset."); }
     };
     document.getElementById("exp").onclick = async () => {
       try {
@@ -1708,11 +1892,61 @@ ${featured.length ? `<section class="section">
       Store.forget(email); chatHistory = []; await Store.useAccount(null); await loadCourses(); updateChip();
       location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
     };
-    document.getElementById("out").onclick = async () => {
-      try { await api("POST", "/auth/logout"); } catch(e){}
-      chatHistory = []; Store.useAccount(null); await loadCourses(); location.hash = "#/"; updateChip();
+    document.getElementById("out").onclick = signOut;
+    bindCoupon(settingsPage);
+  }
+
+  /* ---------- help center: short answers about how the platform works (keep them true when the rules change) ---------- */
+  const HELP = [
+    ["Getting started", [
+      ["How do I create an account?", "Choose Log in at the top right, then Create account, and sign up with Google or LinkedIn. After that, you just log in with the same account.", ["Log in or sign up", "#/profile?mode=signup"]],
+      ["Is AUTOLAXY free?", "Yes, you can start for free: the free courses, quizzes, the basic simulators, the community and the news. Premium courses, the advanced simulators and unlimited AI help come with a paid plan or a coupon code.", ["See the plans", "#/pricing"]]]],
+    ["Courses", [
+      ["How do courses work?", "A course is made of chapters. In each chapter you read the lessons one after the other, then take its quizzes. The next chapter opens when the one before is finished. A quiz is passed with 70% or more.", ["Go to the Academy", "#/academy"]],
+      ["What happens if I fail a quiz or the exam?", "You have 3 attempts. After 3 failed attempts, you wait a moment (2 minutes for a quiz, 5 minutes for the final exam) and get 3 new ones. Leaving before you submit uses no attempt."],
+      ["Where do I find my notes and bookmarks?", "On your dashboard, in one folder per course. You can also download the notes of a course as a PDF.", ["Open my dashboard", "#/dashboard"]]]],
+    ["Points and certificates", [
+      ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam and 15 for each challenge you complete."],
+      ["How do I get a certificate?", "Finish the lessons and quizzes of a course, then pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
+      ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],
+    ["Account and data", [
+      ["How do I change my name, role or level?", "Open Profile in the account menu at the top right and choose Edit profile.", ["Edit my profile", "#/profile?edit=1"]],
+      ["How do I change the language or the theme?", "Use the buttons at the top of the page, or open Settings in the account menu. The language is saved with your account."],
+      ["How do I download or delete my data?", "Open Settings in the account menu. Under Your data you can download everything AUTOLAXY keeps about you, or delete your account.", ["Open my settings", "#/settings"]]]]
+  ];
+  function helpPage(){
+    setTitle("Help");
+    // the questions-and-answers and contact pages, when the admin published them (their links are in the menus)
+    const pageLink = id => document.querySelector(`#mainNav [data-page="${id}"], .sitefoot [data-page="${id}"]`);
+    const faq = pageLink("faq"), contact = pageLink("contact");
+    const ways = [
+      faq && ["📚", "All questions and answers", faq.getAttribute("href"), "Our full list of frequently asked questions."],
+      ["🤖", "Ask the AI assistant", "#/ai", "Technical questions about vehicles, careers and courses."],
+      ["🌍", "Ask the community", "#/community", "Other members and experts answer your questions."],
+      contact && ["✉️", "Contact us", contact.getAttribute("href"), "Write to the AUTOLAXY team. We answer by e-mail."]
+    ].filter(Boolean);
+    let n = 0;
+    render(head("Help center", "Quick answers about AUTOLAXY, and where to ask when you need more.") + `
+      <div class="help-search"><input id="hQ" type="search" placeholder="Search the help" aria-label="Search the help" autocomplete="off" class="search-big"></div>
+      <div class="help-ways">${ways.map(([i, t, h, d]) => `<a class="card db-tile" href="${esc(h)}"><span class="h-si" aria-hidden="true">${i}</span><b>${t}</b><span class="small muted">${d}</span></a>`).join("")}</div>
+      <div id="hList">${HELP.map(([group, qs]) => `<section class="section help-group"><h2>${group}</h2><div class="faq-list">${qs.map(([q, a, link]) => `
+        <details class="faq-item" id="hq${++n}"><summary>${q}</summary><div class="faq-a"><p>${a}</p>${link ? `<p><a href="${link[1]}"><span>${link[0]}</span> <span aria-hidden="true">→</span></a></p>` : ""}</div></details>`).join("")}</div></section>`).join("")}</div>
+      <p class="muted" id="hNone" hidden>No answer matches your search. Try another word, or ask the AI assistant.</p>`);
+    const inp = document.getElementById("hQ");
+    inp.oninput = () => {
+      const words = fold(inp.value.trim()).split(/\s+/).filter(Boolean);
+      let shown = 0;
+      app.querySelectorAll(".help-group").forEach(sec => {
+        let any = false;
+        sec.querySelectorAll(".faq-item").forEach(d => {
+          const hit = words.every(w => fold(d.textContent).includes(w));   // the text in the visitor's language
+          d.hidden = !hit; if (hit){ any = true; shown++; }
+          d.open = !!words.length && hit;
+        });
+        sec.hidden = !any;
+      });
+      document.getElementById("hNone").hidden = shown > 0;
     };
-    bindCoupon(profilePage);
   }
 
   function signInPage(){
@@ -1749,7 +1983,7 @@ ${featured.length ? `<section class="section">
     const dev = document.getElementById("dev");
     if (dev) dev.onsubmit = async e => {
       e.preventDefault(); sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
-      try { await Store.useAccount(await api("POST", "/auth/dev", { email:dev.dEmail.value })); await loadCourses(); updateChip(); profilePage(); }
+      try { await useMe(await api("POST", "/auth/dev", { email:dev.dEmail.value })); await loadCourses(); updateChip(); profilePage(); }
       catch(err){ toast(err.message); }
     };
   }

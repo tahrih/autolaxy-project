@@ -22,7 +22,12 @@
   };
   window.AXTheme = {
     get: read,
-    set(t){ try { localStorage.setItem(KEY, t); } catch(e){} apply(t); window.dispatchEvent(new CustomEvent("ax-theme", { detail:t })); },
+    // what the visitor chose: "light", "dark" or "auto" (follow the device)
+    choice: () => saved() || "auto",
+    set(t){
+      try { t === "auto" ? localStorage.removeItem(KEY) : localStorage.setItem(KEY, t); } catch(e){}
+      apply(read()); window.dispatchEvent(new CustomEvent("ax-theme", { detail:read() }));
+    },
     toggle(){ AXTheme.set(read() === "dark" ? "light" : "dark"); }
   };
   apply(read());

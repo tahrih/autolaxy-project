@@ -19,7 +19,7 @@ CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 LEVELS = ("Beginner", "Intermediate", "Advanced")
 EVENTS = {"page_view", "course_open", "lesson_done", "quiz", "exam_pass", "sim_open", "ai_question",
-          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post"}
+          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share"}
 
 
 def _path(name):
@@ -552,7 +552,7 @@ def stats(days):
     visitors, prev_visitors, views, prev_views = set(), set(), 0, 0
     signed_in = set()
     pages, courses_c, course_v, sims, specs, countries_j = Counter(), Counter(), defaultdict(set), Counter(), Counter(), Counter()
-    counts = Counter()
+    counts, shared, share_nets, share_titles = Counter(), Counter(), Counter(), {}
     for e in _events(prev_start):
         if e["t"] < start:
             prev_visitors.add(e["v"])
@@ -574,6 +574,11 @@ def stats(days):
             course_v[p.get("course")].add(e["v"])
         elif e["e"] == "sim_open":
             sims[p.get("sim")] += 1
+        elif e["e"] == "news_share":   # share buttons of the news articles (js/pages.js)
+            shared[p.get("id")] += 1
+            share_nets[p.get("net")] += 1
+            if p.get("title"):
+                share_titles[p.get("id")] = p["title"]
         elif e["e"] == "job_search":
             if p.get("spec"):
                 specs[p["spec"]] += 1
@@ -597,11 +602,12 @@ def stats(days):
                    "signedIn": len(signed_in), "users": len(users), "newUsers": new_users,
                    "aiQuestions": counts["ai_question"], "cvAnalyses": counts["cv_analyse"], "quizzes": counts["quiz"],
                    "exams": counts["exam_pass"], "lessons": counts["lesson_done"], "challenges": counts["challenge"],
-                   "coupons": counts["coupon"], "posts": counts["post"]},
+                   "coupons": counts["coupon"], "posts": counts["post"], "shares": counts["news_share"]},
         "series": series,
         "pages": top(pages, 10),
         "courses": [{"key": k, "count": v, "visitors": len(course_v[k])} for k, v in courses_c.most_common(10) if k],
-        "sims": top(sims), "jobSpecs": top(specs), "jobCountries": top(countries_j),
+        "sims": top(sims), "shared": [{**r, "title": share_titles.get(r["key"], "")} for r in top(shared)],
+        "shareNets": top(share_nets), "jobSpecs": top(specs), "jobCountries": top(countries_j),
         "roles": top(roles), "levels": top(levels), "countries": top(countries),
     }
 
@@ -649,13 +655,13 @@ def attempts(times, wait, now=None):
 
 def exam_tries(email, cid, lang):
     """The times of the member's failed tries at this exam."""
-    s = learner_state(email) or {}
+    s = _fold_langs(learner_state(email) or {})
     return ((s.get("progress") or {}).get(_pkey(cid, lang)) or {}).get("tries", {}).get("exam", [])
 
 
 def _exam_failed(email, cid, lang):
     with lock:
-        s = learner_state(email) or _blank_state()
+        s = _fold_langs(learner_state(email) or _blank_state())
         p = s["progress"].setdefault(_pkey(cid, lang), {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
         p.setdefault("tries", {})["exam"] = (p.get("tries", {}).get("exam", []) + [int(time.time() * 1000)])[-TRIES_KEEP:]
         write(_learner_file(email), s)
@@ -705,6 +711,8 @@ def _clean_state(s):
                                "picks": [int(a) if isinstance(a, int) and not isinstance(a, bool) and -1 <= a < 6 else -1 for a in v["picks"][:50]]}
         out["progress"][k] = {"lessons": lessons, "quizzes": quizzes, "exam": _num(p.get("exam"), 0, 1), "certifiedAt": cert_at,
                               "chapters": chapters, "tries": tries, "answers": answers}  # chapters: those whose points were given
+        if p.get("lang") in LANGS:
+            out["progress"][k]["lang"] = p["lang"]  # the language version the learner used last
     for k, v in list((s.get("challenges") or {}).items())[:200]:
         if KEY_RE.match(str(k)) and _num(v, 0, 100000) is not None:
             out["challenges"][k] = _num(v, 0, 100000)
@@ -725,24 +733,64 @@ def _clean_state(s):
     return out
 
 
+def _merge_progress(o, p):
+    """Adds the progress record p to o: a lesson done stays done, the best quiz score is kept."""
+    o.setdefault("lessons", {}).update(p.get("lessons", {}))
+    o.setdefault("chapters", {}).update(p.get("chapters", {}))
+    o.setdefault("quizzes", {})
+    for q, v in p.get("quizzes", {}).items():
+        o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
+    for q, v in p.get("tries", {}).items():  # failed tries from every device
+        o.setdefault("tries", {})[q] = sorted(set(o["tries"].get(q, [])) | set(v))[-TRIES_KEEP:]
+    for q, v in p.get("answers", {}).items():  # the newest submitted answers of each quiz
+        if v["t"] >= o.setdefault("answers", {}).get(q, {}).get("t", 0):
+            o["answers"][q] = v
+    if p.get("exam") is not None:
+        o["exam"] = max(p["exam"], o.get("exam") or 0)
+    dates = [d for d in (o.get("certifiedAt"), p.get("certifiedAt")) if d]
+    o["certifiedAt"] = min(dates) if dates else None
+    if p.get("lang"):
+        o["lang"] = p["lang"]
+    return o
+
+
+def _fold_langs(s):
+    """A course has one progress record for all its language versions (key: the course id). Until December 2026 each
+    version had its own ("c-x@fr"): those records, and their notes and bookmarks ("c-x@fr|0-1"), are added to the
+    course's. A note written in two versions keeps both texts. The same rule as foldLangs in js/store.js."""
+    for k in [k for k in s.get("progress", {}) if "@" in k]:
+        cid, lang = k.split("@", 1)
+        p = s["progress"].pop(k)
+        o = s["progress"].get(cid)
+        if o is None:
+            s["progress"][cid] = dict(p, lang=p.get("lang") or lang)
+            continue
+        mine = len(p.get("lessons", {})) > len(o.get("lessons", {}))  # the version where the learner did more
+        _merge_progress(o, p)
+        if mine or not o.get("lang"):
+            o["lang"] = p.get("lang") or lang
+    for field in ("notes", "bookmarks"):
+        items = s.get(field, {})
+        for k in [k for k in items if "@" in k.split("|")[0]]:
+            pk, _, pos = k.partition("|")
+            nk = pk.split("@")[0] + ("|" + pos if pos else "")
+            v, o = items.pop(k), items.get(nk)
+            if o is None:
+                items[nk] = v
+            elif field == "notes":
+                new, old = (v, o) if v["t"] >= o["t"] else (o, v)
+                text = new["text"] if not old["text"].strip() or old["text"].strip() in new["text"] else (new["text"].rstrip() + "\n\n" + old["text"].strip()).strip()
+                items[nk] = {"t": max(v["t"], o["t"]), "text": text[:5000]}
+            elif v["t"] > o["t"]:
+                items[nk] = v
+    return s
+
+
 def _merge_state(old, new):
     """Combine two copies: a lesson done on any device stays done, the best quiz score is kept, the newest note wins."""
     m = json.loads(json.dumps(old))
     for k, p in new["progress"].items():
-        o = m["progress"].setdefault(k, {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
-        o["lessons"].update(p["lessons"])
-        o.setdefault("chapters", {}).update(p["chapters"])
-        for q, v in p["quizzes"].items():
-            o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
-        for q, v in p.get("tries", {}).items():  # failed tries from every device
-            o.setdefault("tries", {})[q] = sorted(set(o["tries"].get(q, [])) | set(v))[-TRIES_KEEP:]
-        for q, v in p.get("answers", {}).items():  # the newest submitted answers of each quiz
-            if v["t"] >= o.setdefault("answers", {}).get(q, {}).get("t", 0):
-                o["answers"][q] = v
-        if p["exam"] is not None:
-            o["exam"] = max(p["exam"], o.get("exam") or 0)
-        dates = [d for d in (o.get("certifiedAt"), p["certifiedAt"]) if d]
-        o["certifiedAt"] = min(dates) if dates else None
+        _merge_progress(m["progress"].setdefault(k, {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None}), p)
     for k, v in new["challenges"].items():
         m["challenges"][k] = max(v, m["challenges"].get(k, 0))
     for k, v in new["flags"].items():
@@ -763,11 +811,13 @@ def learner_state(email):
 
 def state_for(email):
     """The member's saved state, with the certificates issued by the server marked on their progress."""
-    s = learner_state(email) or _blank_state()
+    s = _fold_langs(learner_state(email) or _blank_state())
     for c in certificates().values():
         if c["email"] == email:
             p = s["progress"].setdefault(_pkey(c["course"], c["lang"]), {"lessons": {}, "quizzes": {}, "exam": None, "certifiedAt": None})
-            p["cert"] = c["id"]
+            p.setdefault("lang", c["lang"])
+            if not p.get("cert") or c["lang"] == p["lang"]:  # one certificate per language version: the one of the version in use
+                p["cert"] = c["id"]
             p["certifiedAt"] = p.get("certifiedAt") or c["date"]
             if c.get("score") is not None:
                 p["exam"] = max(c["score"], p.get("exam") or 0)
@@ -776,7 +826,7 @@ def state_for(email):
 
 def save_state(email, body):
     """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other."""
-    incoming = _clean_state(body.get("state"))
+    incoming = _fold_langs(_clean_state(body.get("state")))
     delta = int(_num(body.get("pointsDelta"), 0, 2000) or 0)
     with lock:
         cur = learner_state(email)
@@ -785,7 +835,7 @@ def save_state(email, body):
         elif cur is None:
             merged = incoming            # first time this member syncs: the browser's copy is the starting point
         else:
-            merged = _merge_state(cur, incoming)
+            merged = _merge_state(_fold_langs(cur), incoming)
             merged["points"] = cur.get("points", 0) + delta
         merged["updated"] = int(time.time())
         write(_learner_file(email), merged)
@@ -793,7 +843,8 @@ def save_state(email, body):
 
 
 def _pkey(cid, lang):
-    return cid if lang == "en" else f"{cid}@{lang}"
+    """The key of a course's progress: the course id, the same for all its language versions (see _fold_langs)."""
+    return cid
 
 
 # ---------------------------------------------------------------- certificates (issued and checked by the server)
@@ -1010,6 +1061,216 @@ def forum_delete(email, is_admin, tid, rid=None):
         write("forum.json", data)
 
 
+# ---------------------------------------------------------------- comments on the news articles
+# data/comments.json: {article id: [comment]}. A comment: {id, parent ("" or the id of the comment it is under: one
+# level of replies), to/toe (name and e-mail of the member answered), body, author, email, t (seconds), voters (hashed e-mails: likes),
+# deleted}. A comment with replies that is deleted keeps its place ("deleted": its text and author are removed).
+# server.py checks that the article is published before a comment is added.
+MAX_COMMENT, MAX_COMMENTS = 2000, 2000
+
+
+def _comments():
+    d = read("comments.json", {})
+    return d if isinstance(d, dict) else {}
+
+
+def _comment_out(c, me, is_admin):
+    h = _hash(me, 16) if me else None
+    gone = bool(c.get("deleted"))
+    return {"id": c["id"], "parent": c.get("parent", ""), "to": "" if gone else c.get("to", ""),
+            "author": "" if gone else c["author"], "body": "" if gone else c["body"], "t": c["t"], "deleted": gone,
+            "likes": len(c.get("voters", [])), "liked": bool(h and h in c.get("voters", [])),
+            "mine": bool(me and not gone and c.get("email") == me), "canDelete": not gone and bool(is_admin or (me and c.get("email") == me))}
+
+
+# Notifications (data/notifications.json, {hashed e-mail: [newest first]}): a member hears when someone replies to
+# their comment or reply, or likes it. An item: {id, kind "reply"|"like", aid, title (of the article), cid (the comment
+# to open), names + who (names and hashed e-mails of the people; several likes of one comment are one item until it
+# is read), excerpt, t, read}. Nobody is told about their own actions.
+MAX_NOTES = 100
+
+
+def _notes():
+    d = read("notifications.json", {})
+    return d if isinstance(d, dict) else {}
+
+
+def _notify(notes, email, kind, actor, aid, title, cid, excerpt):
+    """Adds a notification for email (call under lock, then write notes). actor: (name, hashed e-mail)."""
+    if not email:
+        return
+    mine = notes.setdefault(_hash(email, 32), [])
+    if kind == "like":
+        same = next((n for n in mine if n["kind"] == "like" and n["cid"] == cid and not n["read"]), None)
+        if same:
+            if actor[1] not in same["who"]:
+                same["names"].insert(0, actor[0])
+                same["who"].insert(0, actor[1])
+            same["t"] = int(time.time())
+            mine.remove(same)
+            mine.insert(0, same)
+            return
+    mine.insert(0, {"id": _new_id("n"), "kind": kind, "aid": aid, "title": clean_str(title, 140), "cid": cid,
+                    "names": [actor[0]], "who": [actor[1]], "excerpt": clean_str(excerpt.replace("\n", " "), 140),
+                    "t": int(time.time()), "read": False})
+    del mine[MAX_NOTES:]
+
+
+def notifications(email):
+    mine = _notes().get(_hash(email, 32), [])
+    out = [{"id": n["id"], "kind": n["kind"], "aid": n["aid"], "title": n["title"], "cid": n["cid"], "by": n["names"][0],
+            "others": len(n["names"]) - 1, "excerpt": n["excerpt"], "t": n["t"], "read": n["read"]} for n in mine]
+    return {"items": out, "unread": sum(1 for n in mine if not n["read"])}
+
+
+def read_notifications(email, ids):
+    """Marks notifications as read: a list of ids, or "all"."""
+    with lock:
+        notes = _notes()
+        for n in notes.get(_hash(email, 32), []):
+            if ids == "all" or (isinstance(ids, list) and n["id"] in ids):
+                n["read"] = True
+        write("notifications.json", notes)
+    return notifications(email)
+
+
+def comments_for(aid, me=None, is_admin=False):
+    """The comments of an article: threads newest first, the replies of each in the order they were written."""
+    items = _comments().get(aid, [])
+    tops = sorted((c for c in items if not c.get("parent")), key=lambda c: -c["t"])
+    out = []
+    for c in tops:
+        replies = sorted((r for r in items if r.get("parent") == c["id"]), key=lambda r: r["t"])
+        if c.get("deleted") and not replies:
+            continue
+        out.append({**_comment_out(c, me, is_admin), "replies": [_comment_out(r, me, is_admin) for r in replies]})
+    return {"comments": out, "count": sum(1 for c in items if not c.get("deleted"))}
+
+
+def add_comment(email, aid, body, title=""):
+    """title: of the article, for the notifications of the people answered."""
+    text = re.sub(r"\n{3,}", "\n\n", str(body.get("body") or "").replace("\r", "")).strip()[:MAX_COMMENT]
+    if len(text) < 2:
+        raise ValueError("Write your comment first.")
+    with lock:
+        data = _comments()
+        items = data.setdefault(aid, [])
+        if len(items) >= MAX_COMMENTS:
+            raise ValueError("This article cannot take more comments.")
+        parent, to, toe, told = str(body.get("parent") or ""), "", None, []
+        if parent:
+            p = next((c for c in items if c["id"] == parent), None)
+            if not p:
+                raise LookupError("The comment you answer was deleted in the meantime.")
+            told.append(p.get("email"))   # the author of what is answered…
+            if p.get("parent"):   # an answer to a reply goes into the same thread, addressed to its author
+                to, toe = ("", None) if p.get("deleted") else (p["author"], p.get("email"))
+                parent = p["parent"]
+                top = next((c for c in items if c["id"] == parent), {})
+                told.append(top.get("email"))   # …and of the comment that started the thread
+        c = {"id": _new_id("c"), "parent": parent, "to": to, "toe": toe, "body": text, "author": _author(email), "email": email,
+             "t": int(time.time()), "voters": []}
+        items.append(c)
+        write("comments.json", data)
+        if told:
+            notes = _notes()
+            for who in dict.fromkeys(e for e in told if e and e != email):
+                _notify(notes, who, "reply", (c["author"], _hash(email, 16)), aid, title, c["id"], text)
+            write("notifications.json", notes)
+
+
+def _comment(data, aid, cid):
+    c = next((x for x in data.get(aid, []) if x["id"] == cid and not x.get("deleted")), None)
+    if not c:
+        raise LookupError("This comment does not exist (any more).")
+    return c
+
+
+def like_comment(email, aid, cid, title=""):
+    """Like, or take the like back. One like per member and comment. The author hears of a like (a like taken
+    back before they read it is taken out of the notification)."""
+    with lock:
+        data = _comments()
+        c = _comment(data, aid, cid)
+        h = _hash(email, 16)
+        voters = c.setdefault("voters", [])
+        voters.remove(h) if h in voters else voters.append(h)
+        write("comments.json", data)
+        owner = c.get("email")
+        if not owner or owner == email:
+            return
+        notes = _notes()
+        if h in voters:
+            _notify(notes, owner, "like", (_display_name(email), h), aid, title, cid, c["body"])
+        else:
+            mine = notes.get(_hash(owner, 32), [])
+            n = next((n for n in mine if n["kind"] == "like" and n["cid"] == cid and not n["read"] and h in n["who"]), None)
+            if n:
+                i = n["who"].index(h)
+                del n["who"][i], n["names"][i]
+                if not n["who"]:
+                    mine.remove(n)
+        write("notifications.json", notes)
+
+
+def delete_comment(email, is_admin, aid, cid):
+    with lock:
+        data = _comments()
+        c = _comment(data, aid, cid)
+        if not is_admin and c.get("email") != email:
+            raise PermissionError("You can only delete your own comments.")
+        items = data[aid]
+        if not c.get("parent") and any(r.get("parent") == cid for r in items):
+            c.update(deleted=True, body="", author="", email=None, to="", toe=None, voters=[])   # its replies stay
+        else:
+            items.remove(c)
+            p = next((x for x in items if x["id"] == c.get("parent")), None)
+            if p and p.get("deleted") and not any(r.get("parent") == p["id"] for r in items):
+                items.remove(p)   # the last reply of a deleted comment: the thread goes
+        if not items:
+            data.pop(aid)
+        write("comments.json", data)
+        _forget_notes(lambda n: n["cid"] == cid)
+
+
+def _forget_notes(gone):
+    """Removes the notifications about comments that no longer exist."""
+    with lock:
+        notes = _notes()
+        changed = False
+        for k, mine in notes.items():
+            keep = [n for n in mine if not gone(n)]
+            changed |= len(keep) != len(mine)
+            notes[k] = keep
+        if changed:
+            write("notifications.json", notes)
+
+
+def move_comments(old, new):
+    """An article got a new address (id): its comments follow it."""
+    if old == new:
+        return
+    with lock:
+        data = _comments()
+        if old in data:
+            data[new] = data.get(new, []) + data.pop(old)
+            write("comments.json", data)
+            notes = _notes()
+            for mine in notes.values():
+                for n in mine:
+                    if n["aid"] == old:
+                        n["aid"] = new
+            write("notifications.json", notes)
+
+
+def drop_comments(aid):
+    with lock:
+        data = _comments()
+        if data.pop(aid, None) is not None:
+            write("comments.json", data)
+            _forget_notes(lambda n: n["aid"] == aid)
+
+
 # ---------------------------------------------------------------- course ratings & reviews
 def _reviews():
     return read("reviews.json", {})
@@ -1091,7 +1352,7 @@ def _all_states():
 def learning_stats():
     """Per course and language version: how many learners started and finished, how many completed each lesson
     and quiz, and where the learners who have not finished stopped (the last item they completed)."""
-    states, certs, ratings = _all_states(), list(certificates().values()), review_summary()
+    states, certs, ratings = [_fold_langs(s) for s in _all_states()], list(certificates().values()), review_summary()
     month_ago = time.time() - 30 * 86400
     out = []
     for c in courses(include_drafts=True):
@@ -1108,6 +1369,9 @@ def learning_stats():
             for s in states:
                 p = s.get("progress", {}).get(_pkey(c["id"], lang))
                 if not p or not (p.get("lessons") or p.get("quizzes")):
+                    continue
+                # progress is shared by the versions: the learner counts in the version they used last
+                if (p.get("lang") if p.get("lang") in c["versions"] else next(iter(c["versions"]))) != lang:
                     continue
                 started += 1
                 active += s.get("updated", 0) >= month_ago
@@ -1152,11 +1416,15 @@ def export_account(email):
         "forumThreads": [strip({**t, "replies": [r for r in t["replies"] if mine(r)]}) for t in forum["threads"] if mine(t)],
         "forumReplies": [{"thread": t["title"], **strip(r)} for t in forum["threads"] for r in t["replies"] if mine(r)],
         "reviews": [{"course": cid, **{k: v for k, v in r.items() if k != "email"}} for cid, rs in _reviews().items() for r in rs if r["email"] == email],
+        "newsComments": [{"article": aid, **{k: v for k, v in c.items() if k not in ("email", "toe", "voters")}}
+                         for aid, cs in _comments().items() for c in cs if c.get("email") == email],
+        "notifications": notifications(email)["items"],
     }
 
 
 def delete_account(email):
-    """Removes the member's account and personal data. Forum posts stay (others replied to them) but lose the name.
+    """Removes the member's account and personal data. Forum posts and news comments stay (others replied to them)
+    but lose the name.
     The admin's full-access list is not changed: it is the admin's own list."""
     tag, h = _deleted_tag(email), _hash(email, 16)
     with lock:
@@ -1181,6 +1449,25 @@ def delete_account(email):
                 if h in p.get("voters", []):
                     p["voters"].remove(h)
         write("forum.json", forum)
+        comments = _comments()
+        for cs in comments.values():
+            for c in cs:
+                if c.get("email") == email:
+                    c.update(email=None, author="Deleted member")
+                if c.get("toe") == email:
+                    c.update(toe=None, to="Deleted member")
+                if h in c.get("voters", []):
+                    c["voters"].remove(h)
+        if comments:
+            write("comments.json", comments)
+        notes = _notes()
+        notes.pop(_hash(email, 32), None)
+        for mine in notes.values():   # the notifications of others keep the action, not the name
+            for n in mine:
+                for i, w in enumerate(n["who"]):
+                    if w == h:
+                        n["names"][i] = "Deleted member"
+        write("notifications.json", notes)
         data = read("coupons.json", {"coupons": []})
         for c in data["coupons"]:
             for u in c["uses"]:

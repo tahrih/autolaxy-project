@@ -3,10 +3,12 @@
    so the same progress shows on every device. The server merges copies from several devices. */
 (function(){
   let KEY = "autolaxy:v1:guest";
+  let pendingPoints = 0, timer = null, inFlight = false, dirty = false;   // sync with the server (below)
   let account = null; // { user:{email,name,picture,provider}, admin, fullAccess } from /api/me
   const blank = () => ({
     user:null, plan:"free", points:0,
-    progress:{},            // courseId (or courseId@lang) -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…", tries:{quizKey|"exam": [ms…]}}
+    progress:{},            // courseId -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…", tries:{quizKey|"exam": [ms…]}, lang}
+                            // one record for all the language versions of a course; lang: the version used last
     challenges:{},          // challengeId -> best score
     flags:{},               // misc achievements; flags.posts counts forum posts
     notes:{},               // "<course key>|<chapter>-<lesson>" -> {t, text}   private notes
@@ -20,12 +22,48 @@
     try { state = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); }
     catch(e){ state = blank(); }
     delete state.threads; delete state.votes;   // the forum lives on the server now
+    foldLangs();
+  }
+  /* Progress is shared by the language versions of a course (key: the course id). Until December 2026 each version had
+     its own record ("c-x@fr") and its own notes and bookmarks ("c-x@fr|0-1"): they are added to the course's. A note
+     written in two versions keeps both texts. The same rule as _fold_langs in server/datastore.py. */
+  function foldLangs(){
+    let moved = false;
+    Object.keys(state.progress).filter(k => k.includes("@")).forEach(k => {
+      const [cid, lang] = k.split("@"), p = state.progress[k], o = state.progress[cid];
+      delete state.progress[k]; moved = true;
+      if (!o){ state.progress[cid] = Object.assign(p, { lang:p.lang || lang }); return; }
+      const mine = Object.keys(p.lessons || {}).length > Object.keys(o.lessons || {}).length;
+      Object.assign(o.lessons = o.lessons || {}, p.lessons);
+      Object.assign(o.chapters = o.chapters || {}, p.chapters);
+      o.quizzes = o.quizzes || {};
+      Object.entries(p.quizzes || {}).forEach(([q, v]) => { o.quizzes[q] = Math.max(v, o.quizzes[q] || 0); });
+      Object.entries(p.tries || {}).forEach(([q, v]) => { o.tries = o.tries || {}; o.tries[q] = [...new Set([...(o.tries[q] || []), ...v])].sort((a, b) => a - b); });
+      Object.entries(p.answers || {}).forEach(([q, v]) => { o.answers = o.answers || {}; if (!o.answers[q] || v.t >= o.answers[q].t) o.answers[q] = v; });
+      if (p.exam != null) o.exam = Math.max(p.exam, o.exam || 0);
+      const dates = [o.certifiedAt, p.certifiedAt].filter(Boolean).sort(); o.certifiedAt = dates[0] || null;
+      if (!o.cert && p.cert) o.cert = p.cert;
+      if (mine || !o.lang) o.lang = p.lang || lang;
+    });
+    ["notes", "bookmarks"].forEach(field => {
+      const items = state[field];
+      Object.keys(items).filter(k => k.split("|")[0].includes("@")).forEach(k => {
+        const [pk, pos] = k.split("|"), nk = pk.split("@")[0] + (pos ? "|" + pos : ""), v = items[k], o = items[nk];
+        delete items[k]; moved = true;
+        if (!o) items[nk] = v;
+        else if (field === "notes"){
+          const [nw, old] = v.t >= o.t ? [v, o] : [o, v];
+          const text = !old.text.trim() || nw.text.includes(old.text.trim()) ? nw.text : (nw.text.trimEnd() + "\n\n" + old.text.trim()).trim();
+          items[nk] = { t:Math.max(v.t, o.t), text:text.slice(0, 5000) };
+        } else if (v.t > o.t) items[nk] = v;
+      });
+    });
+    if (moved) dirty = true;
   }
   load();
   const writeLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e){} };
 
   /* ---- sync with the server ---- */
-  let pendingPoints = 0, timer = null, inFlight = false, dirty = false;
   const payload = extra => ({
     state:{ points:state.points, progress:state.progress, challenges:state.challenges, flags:state.flags, notes:state.notes,
             bookmarks:state.bookmarks, roadmap:state.roadmap, plan:state.plan, skills:(state.user && state.user.skills) || [] },
@@ -37,7 +75,7 @@
     // The open lesson or quiz page holds its course's progress object: that same object is updated, never replaced,
     // otherwise what the learner does next on the page would be written to a copy nobody saves.
     Object.keys(mine).forEach(k => { state.progress[k] = Object.assign(mine[k], state.progress[k]); });
-    moveChapterNotes();
+    foldLangs(); moveChapterNotes();
     state.points = (s.points || 0) + pendingPoints;
     if (state.user) state.user.skills = s.skills || [];
     writeLocal();
@@ -132,10 +170,14 @@
     courseProgress(id){
       const k = S.pkey(id);
       if (!state.progress[k]) state.progress[k] = { lessons:{}, quizzes:{}, exam:null, certifiedAt:null };
+      // the language version in use: a course started in a language that is not the visitor's any more stays in it
+      const c = window.AX && (AX.courses || []).find(x => x.id === id);
+      if (c && c.lang) state.progress[k].lang = c.lang;
       return state.progress[k];
     },
-    /* Each language version of a course is a separate course for progress (its chapters can differ). */
-    pkey(id){ const l = window.I18N ? I18N.lang : "en"; return l === "en" ? id : id + "@" + l; },
+    /* One progress record per course, shared by its language versions: a lesson done in English is done in French.
+       (Lessons and quizzes are matched by their place: the versions of a course should have the same chapters.) */
+    pkey(id){ return id; },
     prog(id){ return state.progress[S.pkey(id)]; },
     /* Lessons open one after the other, then the quizzes of the chapter. What was done once stays open. */
     lessonOpen(course, ci, li){
