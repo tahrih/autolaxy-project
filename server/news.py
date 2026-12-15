@@ -1136,7 +1136,7 @@ def render_article(aid, base, admin=False):
 <p class="nw-back"><a href="/#/news">← All news</a></p>
 </div>
 {more}"""
-    return pages.shell(head, main, lang, "wrap wide", "#news")
+    return pages.shell(head, main, lang, "wrap", "#news")
 
 
 def sitemap(base):

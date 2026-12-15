@@ -128,7 +128,7 @@ window.Admin = (function(){
       if (map[p]) return map[p];
       let m;
       if ((m = p.match(/^\/course\/([\w-]+)/))) return "Course: " + courseName(m[1]);
-      if ((m = p.match(/^\/sim\/(\w+)/))) return "Simulator: " + simName(m[1]);
+      if ((m = p.match(/^\/sim\/([\w-]+)/))) return "Simulator: " + simName(m[1]);
       if ((m = p.match(/^\/(exam|certificate)\/([\w-]+)/))) return (m[1] === "exam" ? "Exam: " : "Certificate: ") + courseName(m[2]);
       if (p.startsWith("/article/")) return "News article";
       if (p.startsWith("/thread/")) return "Community thread";

@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datastore as ds  # noqa: E402
 import pages  # noqa: E402
 import news  # noqa: E402
+import sims  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -67,6 +68,16 @@ LIMITS = {
     "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
     "account": (10, 600), "contact": (5, 3600), "apikey": (300, 600), "apibad": (20, 600),
 }
+
+
+# Uploaded simulators (/sims/<id>.html) run in a sandbox: an origin of their own, so they cannot use the visitor's
+# session, storage or the platform's API, also when the file is opened directly. Same rights as the <iframe sandbox>
+# of js/app.js simPage.
+SIM_SANDBOX = ("sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox "
+               "allow-downloads allow-pointer-lock")
+SIM_LOCKED = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Premium simulator</title>'
+              '<body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;color:#555">'
+              '<p>This simulator is part of Premium. Log in with a Premium account to open it.</p></body></html>')
 
 
 # ---------------------------------------------------------------- config & data
@@ -254,6 +265,41 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(data)
         return True
 
+    def send_sim(self, sid):
+        """A simulator's HTML file in the visitor's language (?lang=; ?file= one language's file, for the admin's
+        preview), for the frame of the simulator page (server/sims.py). Hidden ones only for admins; Premium ones only
+        for members with full access or a Premium/Pro plan."""
+        s = sims.get(sid)
+        email = self.me_email()
+        admin = email in self.cfg()["admins"]
+        if not s or not (s.get("published") or admin):
+            return self.send_error(404)
+        if not s.get("free") and not admin and not self.premium(email):
+            return self.send_html(SIM_LOCKED, 403)
+        q = self.query()
+        text = sims.page(s, q.get("lang", "en"), q.get("theme", "dark"), q.get("file"))
+        if text is None:
+            return self.send_error(404)
+        return self.send_html(text, 200, [("Content-Security-Policy", SIM_SANDBOX)])
+
+    def premium(self, email):
+        """Full access (admin, access list, coupon) or a Premium/Pro plan chosen on the Pricing page."""
+        if not email:
+            return False
+        if ds.access_info(email, self.cfg()["admins"])["fullAccess"]:
+            return True
+        return (ds.learner_state(email) or {}).get("plan") in ("premium", "pro")
+
+    def send_html(self, text, status=200, extra_headers=None):
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
     def redirect(self, url, extra_headers=None):
         self.send_response(302)
         self.send_header("Location", url)
@@ -340,6 +386,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"courses": ds.courses(), "home": ds.home_courses()})
         if path == "/api/news":
             return self.send_json({"articles": news.public_list()})
+        if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
+            return self.send_json({"sims": sims.public_list(self.me_email() in self.cfg()["admins"])})
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
         if m:  # comments of a published article (anyone can read them)
             if self.guarded(news.public_get, m.group(1)) is Ellipsis:
@@ -390,6 +438,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self.auth_callback(m.group(1))
         if self.send_seo(path):
             return None
+        m = re.fullmatch(r"/sims/([a-z0-9-]{2,40})\.html", path)
+        if m:
+            return self.send_sim(m.group(1))
         if self.blocked(path):
             return self.send_error(404)
         return None if self.send_page(path) else super().do_GET()
@@ -626,9 +677,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.path.startswith(("/api", "/auth")):
             self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
-        # The site cannot be shown inside another site (clickjacking); lesson PDFs can be shown inside our own pages.
-        pdf = re.fullmatch(r"/uploads/[\w.-]+\.pdf", self.path.split("?")[0])
-        self.send_header("X-Frame-Options", "SAMEORIGIN" if pdf else "DENY")
+        # The site cannot be shown inside another site (clickjacking); lesson PDFs and uploaded simulators can be shown
+        # inside our own pages.
+        own = re.fullmatch(r"/uploads/[\w.-]+\.pdf|/sims/[a-z0-9-]+\.html", self.path.split("?")[0])
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if own else "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         if self.https():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -721,6 +773,21 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
         if path == "/api/admin/learning":
             return self.send_json(ds.learning_stats())
+        if path == "/api/admin/sims":
+            if q.get("raw"):  # the HTML file of one language as it was uploaded, to download it
+                lang = q.get("lang", "en")
+                data = sims.raw_file(q["raw"], lang)
+                if data is None:
+                    return self.send_json({"error": "This simulator has no HTML file in this language."}, 404)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", SIM_SANDBOX)
+                self.send_header("Content-Disposition", f'attachment; filename="{q["raw"]}.{lang}.html"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            return self.send_json(sims.admin_all())
         if path == "/api/admin/news":
             if q.get("id"):
                 a = self.guarded(news.admin_get, q["id"])
@@ -740,11 +807,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"url": ds.save_upload(self.rfile.read(n))})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-        body = self.read_json(6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 10000)
+        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 10000
+        body = self.read_json(3 * sims.MAX_HTML if path == "/api/admin/sims" else big)  # one HTML file of a simulator
         if body is None:
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
         if path == "/api/admin/news":
             r = self.guarded(self.admin_news, body)
+            return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/sims":
+            r = self.guarded(self.admin_sims, body)
             return None if r is Ellipsis else self.send_json(r)
         try:
             if path == "/api/admin/access":
@@ -778,6 +849,25 @@ class Handler(SimpleHTTPRequestHandler):
         except (ValueError, TypeError, AttributeError) as e:
             return self.send_json({"error": str(e)}, 400)
         return self.send_json({"error": "Not found"}, 404)
+
+    def admin_sims(self, body):
+        """POST /api/admin/sims: a simulator ({sim, originalId}), the HTML file of one language ({file: {id, lang, html}},
+        html null = remove it), {order: [ids]}, {publish: {id, published}}, {restore: id} (an original simulator)."""
+        if not isinstance(body, dict):
+            raise ValueError("Send a JSON object.")
+        if "order" in body:
+            return sims.arrange(body["order"])
+        if "publish" in body:
+            p = body["publish"] if isinstance(body["publish"], dict) else {}
+            return sims.set_published(str(p.get("id", "")), p.get("published"))
+        if "restore" in body:
+            return sims.restore(str(body["restore"]))
+        if "file" in body:
+            f = body["file"] if isinstance(body["file"], dict) else {}
+            return sims.save_file(str(f.get("id", "")), str(f.get("lang", "")), f.get("html"))
+        if "sim" in body:
+            return sims.save(body["sim"], body.get("originalId") or None)
+        raise ValueError("Nothing to do.")
 
     def admin_news(self, body):
         """POST /api/admin/news: an article ({article, originalId}), an API key ({key:{name, publish}} answers the key
@@ -830,6 +920,9 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.guarded(news.delete_article, q.get("id", "")) is Ellipsis:
                 return
             return self.send_json(news.admin_all())
+        if path == "/api/admin/sims":
+            r = self.guarded(sims.delete, q.get("id", ""))
+            return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/messages":
             ds.delete_message(q.get("id", ""))
             return self.send_json({"messages": ds.messages()})

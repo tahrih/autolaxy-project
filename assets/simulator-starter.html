@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stopping Distance Simulator</title>
+<!--
+  AUTOLAXY starter simulator: a complete example to copy from.
+
+  How a simulator file works
+  - One HTML file, with its CSS and JavaScript inside it. Pictures: https:// addresses, or pictures uploaded in the admin
+    site (the "Upload a picture" button of the simulator editor gives an address such as /uploads/123-abc.png).
+  - The platform shows it in a sandboxed frame: it cannot use the visitor's account or the platform's data.
+    localStorage works, but only while the page is open. Links to other sites need target="_blank".
+  - The platform adds a small script to the file. It gives you:
+      window.AUTOLAXY.lang    "en", "es", "fr" or "de": the visitor's language
+      window.AUTOLAXY.theme   "dark" or "light": the platform's theme
+      window.AUTOLAXY.on(fn)  fn({lang, theme}) is called when the visitor switches the theme
+      window.AUTOLAXY.flag(name)  marks what the learner did, for the platform's badges
+      <html data-ax-theme="light"> and data-ax-lang, for your CSS
+    (Opened on its own, outside the platform, window.AUTOLAXY is missing: the code below falls back to English and dark.)
+  - Height: with "Fits its content" in the admin site, the frame takes the height of the page. Do not use height:100vh
+    then; for a page that fills the window, choose a fixed height.
+  - One file per language: upload this file as the English one, and a translated copy for Spanish, French and German
+    (a simulator without a file in the visitor's language shows the English file). One file can also adapt itself to
+    window.AUTOLAXY.lang, as this example does.
+  - The file is shown inside the simulator's page, without a frame: use a transparent background or the platform's
+    (#1C232D dark, #F4F6F9 light), as below.
+  - Names, descriptions, the emoji and the picture of the simulator's card are set in the admin site, not here.
+-->
+<style>
+  :root{
+    --bg:#1C232D; --card:#28323F; --line:#3A4757; --ink:#ECF2F5; --muted:#9DAEBB;
+    --teal:#1DE9C3; --amber:#F2B53A; --red:#F0675A; --green:#1EDB86; color-scheme:dark;
+  }
+  html[data-ax-theme="light"]{
+    --bg:#F4F6F9; --card:#FFFFFF; --line:#D2DBE4; --ink:#16202A; --muted:#526070;
+    --teal:#08806B; --amber:#9A6200; --red:#C0392B; --green:#12804B; color-scheme:light;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:1rem;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  h2{margin:0 0 .2rem;font-size:1.15rem}
+  .muted{color:var(--muted)}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1rem;margin:1rem 0}
+  label{display:block;font-weight:600;margin-bottom:.2rem}
+  input[type=range]{width:100%;accent-color:var(--teal)}
+  select{width:100%;padding:.4rem;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit}
+  .val{float:right;font-variant-numeric:tabular-nums;color:var(--teal)}
+  .road{position:relative;height:72px;border-radius:8px;background:repeating-linear-gradient(90deg,var(--line) 0 18px,transparent 18px 36px) center/100% 3px no-repeat,var(--bg);border:1px solid var(--line);overflow:hidden}
+  .seg{position:absolute;top:22px;height:28px;transition:width .25s,left .25s}
+  .seg.react{background:var(--amber);border-radius:6px 0 0 6px}
+  .seg.brake{background:var(--red);border-radius:0 6px 6px 0}
+  .wall{position:absolute;top:8px;width:6px;height:56px;background:var(--ink);border-radius:3px;transition:left .25s}
+  .car{position:absolute;top:20px;font-size:28px;line-height:1;transform:scaleX(-1)}
+  .scale{display:flex;justify-content:space-between;font-size:.8rem;margin-top:.2rem}
+  .legend{display:flex;flex-wrap:wrap;gap:1rem;margin:.6rem 0 0;font-size:.9rem}
+  .legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:3px;margin-right:.3rem;vertical-align:-1px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem;margin-top:1rem}
+  .stat{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.6rem .8rem}
+  .stat b{display:block;font-size:1.3rem;font-variant-numeric:tabular-nums}
+  .verdict{margin-top:1rem;padding:.7rem 1rem;border-radius:8px;font-weight:700;border-left:4px solid}
+  .verdict.ok{border-color:var(--green);background:color-mix(in srgb,var(--green) 12%,transparent)}
+  .verdict.bad{border-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent)}
+  button{font:inherit;font-weight:700;padding:.5rem 1rem;border-radius:8px;border:0;background:var(--teal);color:#0D1A1A;cursor:pointer}
+  html[data-ax-theme="light"] button{color:#fff}
+</style>
+</head>
+<body>
+  <div class="panel">
+    <h2 data-t="title"></h2>
+    <p class="muted" style="margin:0" data-t="lead"></p>
+    <div class="grid">
+      <div><label for="speed"><span data-t="speed"></span> <span class="val" id="speedV"></span></label><input type="range" id="speed" min="20" max="180" step="5" value="90"></div>
+      <div><label for="react"><span data-t="react"></span> <span class="val" id="reactV"></span></label><input type="range" id="react" min="0.5" max="2.5" step="0.1" value="1"></div>
+      <div><label for="road" data-t="road"></label><select id="road"></select></div>
+      <div><label for="wall"><span data-t="obstacle"></span> <span class="val" id="wallV"></span></label><input type="range" id="wall" min="10" max="250" step="5" value="80"></div>
+    </div>
+    <div class="road" id="track"><div class="seg react" id="segR"></div><div class="seg brake" id="segB"></div><div class="wall" id="wallBar"></div><div class="car" id="car">🚗</div></div>
+    <div class="scale muted"><span>0 m</span><span id="scaleMax"></span></div>
+    <div class="legend"><span><i style="background:var(--amber)"></i><span data-t="lReact"></span></span><span><i style="background:var(--red)"></i><span data-t="lBrake"></span></span><span><i style="background:var(--ink)"></i><span data-t="lWall"></span></span></div>
+    <div class="stats">
+      <div class="stat"><span class="muted" data-t="sReact"></span><b id="oReact"></b></div>
+      <div class="stat"><span class="muted" data-t="sBrake"></span><b id="oBrake"></b></div>
+      <div class="stat"><span class="muted" data-t="sTotal"></span><b id="oTotal"></b></div>
+    </div>
+    <div class="verdict" id="verdict"></div>
+    <p style="margin:1rem 0 0"><button type="button" id="go" data-t="brake"></button></p>
+  </div>
+
+<script>
+(function(){
+  // The platform's language and theme (window.AUTOLAXY), or English and dark when the file is opened on its own.
+  var AXL = window.AUTOLAXY || { lang: "en", theme: "dark", on: function(){} };
+  var T = {
+    en: { title:"Stopping distance", lead:"How far does a car travel before it stops? Change the speed, the driver's reaction time and the road, then brake.",
+          speed:"Speed", react:"Reaction time", road:"Road surface", obstacle:"Obstacle ahead", lReact:"Reaction distance", lBrake:"Braking distance", lWall:"Obstacle",
+          sReact:"Reaction distance", sBrake:"Braking distance", sTotal:"Stopping distance", brake:"▶ Brake!", dry:"Dry asphalt", wet:"Wet asphalt", snow:"Packed snow", ice:"Ice",
+          ok:"The car stops {0} m before the obstacle.", bad:"The car hits the obstacle at {0} km/h." },
+    es: { title:"Distancia de detención", lead:"¿Cuánto recorre un coche antes de detenerse? Cambia la velocidad, el tiempo de reacción y la carretera, y frena.",
+          speed:"Velocidad", react:"Tiempo de reacción", road:"Firme", obstacle:"Obstáculo delante", lReact:"Distancia de reacción", lBrake:"Distancia de frenado", lWall:"Obstáculo",
+          sReact:"Distancia de reacción", sBrake:"Distancia de frenado", sTotal:"Distancia de detención", brake:"▶ ¡Frena!", dry:"Asfalto seco", wet:"Asfalto mojado", snow:"Nieve compacta", ice:"Hielo",
+          ok:"El coche se detiene {0} m antes del obstáculo.", bad:"El coche choca contra el obstáculo a {0} km/h." },
+    fr: { title:"Distance d’arrêt", lead:"Quelle distance parcourt une voiture avant de s’arrêter ? Changez la vitesse, le temps de réaction et la route, puis freinez.",
+          speed:"Vitesse", react:"Temps de réaction", road:"Revêtement", obstacle:"Obstacle devant", lReact:"Distance de réaction", lBrake:"Distance de freinage", lWall:"Obstacle",
+          sReact:"Distance de réaction", sBrake:"Distance de freinage", sTotal:"Distance d’arrêt", brake:"▶ Freinez !", dry:"Asphalte sec", wet:"Asphalte mouillé", snow:"Neige tassée", ice:"Verglas",
+          ok:"La voiture s’arrête {0} m avant l’obstacle.", bad:"La voiture percute l’obstacle à {0} km/h." },
+    de: { title:"Anhalteweg", lead:"Wie weit fährt ein Auto, bevor es steht? Ändere Geschwindigkeit, Reaktionszeit und Fahrbahn, dann bremse.",
+          speed:"Geschwindigkeit", react:"Reaktionszeit", road:"Fahrbahn", obstacle:"Hindernis voraus", lReact:"Reaktionsweg", lBrake:"Bremsweg", lWall:"Hindernis",
+          sReact:"Reaktionsweg", sBrake:"Bremsweg", sTotal:"Anhalteweg", brake:"▶ Bremsen!", dry:"Trockener Asphalt", wet:"Nasser Asphalt", snow:"Festgefahrener Schnee", ice:"Eis",
+          ok:"Das Auto hält {0} m vor dem Hindernis.", bad:"Das Auto prallt mit {0} km/h auf das Hindernis." }
+  };
+  var t = T[AXL.lang] || T.en;
+  var ROADS = [["dry", 0.8], ["wet", 0.5], ["snow", 0.25], ["ice", 0.1]], G = 9.81, MAXM = 300;
+  var $ = function(id){ return document.getElementById(id); };
+  var num = function(n){ return n.toLocaleString(AXL.lang, { maximumFractionDigits: 0 }); };
+
+  document.querySelectorAll("[data-t]").forEach(function(el){ el.textContent = t[el.getAttribute("data-t")]; });
+  $("road").innerHTML = ROADS.map(function(r){ return '<option value="' + r[1] + '">' + t[r[0]] + "</option>"; }).join("");
+  $("scaleMax").textContent = MAXM + " m";
+
+  function calc(){
+    var v = $("speed").value / 3.6, tr = +$("react").value, mu = +$("road").value, wall = +$("wall").value;
+    var dr = v * tr, db = v * v / (2 * mu * G), total = dr + db, free = wall - dr;
+    var hit = total > wall ? (free <= 0 ? v : Math.sqrt(Math.max(0, v * v - 2 * mu * G * free))) : 0;
+    return { v: v, dr: dr, db: db, total: total, wall: wall, hit: hit };
+  }
+  var pct = function(m){ return Math.min(100, m / MAXM * 100); };
+  function draw(){
+    var c = calc();
+    $("speedV").textContent = $("speed").value + " km/h";
+    $("reactV").textContent = (+$("react").value).toFixed(1) + " s";
+    $("wallV").textContent = c.wall + " m";
+    $("segR").style.left = "0"; $("segR").style.width = pct(c.dr) + "%";
+    $("segB").style.left = pct(c.dr) + "%"; $("segB").style.width = Math.max(0, pct(c.total) - pct(c.dr)) + "%";
+    $("wallBar").style.left = "calc(" + pct(c.wall) + "% - 3px)";
+    $("car").style.left = "0";
+    $("oReact").textContent = num(c.dr) + " m"; $("oBrake").textContent = num(c.db) + " m"; $("oTotal").textContent = num(c.total) + " m";
+    var v = $("verdict");
+    v.className = "verdict " + (c.hit ? "bad" : "ok");
+    v.textContent = c.hit ? t.bad.replace("{0}", num(c.hit * 3.6)) : t.ok.replace("{0}", num(c.wall - c.total));
+  }
+  // Brake!: the car drives the reaction distance at full speed, then slows down until it stops (or meets the obstacle).
+  var anim = 0;
+  function brake(){
+    cancelAnimationFrame(anim);
+    var c = calc(), mu = +$("road").value, end = Math.min(c.total, c.wall), t0 = performance.now(), speedUp = 2;
+    var tr = +$("react").value, tb = c.v / (mu * G);
+    (function step(now){
+      var s = (now - t0) / 1000 * speedUp, x;
+      if (s < tr) x = c.v * s;
+      else { var u = Math.min(s - tr, tb); x = c.dr + c.v * u - mu * G * u * u / 2; }
+      x = Math.min(x, end);
+      $("car").style.left = "calc(" + pct(x) + "% - 28px)";
+      if (x < end && s < tr + tb) anim = requestAnimationFrame(step);
+    })(t0);
+  }
+  ["speed", "react", "road", "wall"].forEach(function(id){ $(id).addEventListener("input", draw); });
+  $("go").addEventListener("click", brake);
+  draw();
+})();
+</script>
+</body>
+</html>

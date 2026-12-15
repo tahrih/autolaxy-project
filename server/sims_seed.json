@@ -1,0 +1,202 @@
+[
+ {
+  "id": "can",
+  "icon": "🛰️",
+  "free": true,
+  "title": "CAN Bus Simulator",
+  "desc": "Create CAN messages, set IDs, signals and cycle times, watch arbitration, and inject failures.",
+  "intro": "Three ECUs share one bus. Change engine speed, watch the frames in the trace, then disconnect an ECU or corrupt a CRC and see how the network reacts.",
+  "texts": {
+   "es": {
+    "title": "Simulador de bus CAN",
+    "desc": "Crea mensajes CAN, define ID, señales y tiempos de ciclo, observa el arbitraje e inyecta fallos.",
+    "intro": "Tres ECU comparten un bus. Cambia el régimen del motor, observa las tramas en la traza y luego desconecta una ECU o corrompe un CRC para ver cómo reacciona la red."
+   },
+   "fr": {
+    "title": "Simulateur de bus CAN",
+    "desc": "Créez des messages CAN, définissez ID, signaux et cycles, observez l’arbitrage et injectez des défauts.",
+    "intro": "Trois calculateurs partagent un bus. Changez le régime moteur, observez les trames dans la trace, puis déconnectez un calculateur ou corrompez un CRC pour voir la réaction du réseau."
+   },
+   "de": {
+    "title": "CAN-Bus-Simulator",
+    "desc": "Erstelle CAN-Botschaften, lege IDs, Signale und Zykluszeiten fest, beobachte die Arbitrierung und speise Fehler ein.",
+    "intro": "Drei Steuergeräte teilen sich einen Bus. Ändere die Motordrehzahl, beobachte die Frames im Trace, trenne dann ein Steuergerät oder verfälsche eine CRC und sieh, wie das Netz reagiert."
+   }
+  }
+ },
+ {
+  "id": "ev",
+  "icon": "🔋",
+  "free": true,
+  "title": "Electric Vehicle Simulator",
+  "desc": "See how speed, temperature and climate control change energy use and range.",
+  "intro": "Change the conditions and watch consumption and range update. Then run a trip until the battery reaches reserve.",
+  "texts": {
+   "es": {
+    "title": "Simulador de VE",
+    "desc": "Mira cómo la velocidad, la temperatura y la climatización cambian el consumo y la autonomía.",
+    "intro": "Cambia las condiciones y observa cómo se actualizan el consumo y la autonomía. Luego haz un viaje hasta que la batería llegue a la reserva."
+   },
+   "fr": {
+    "title": "Simulateur de véhicule électrique",
+    "desc": "Voyez comment la vitesse, la température et la climatisation modifient la consommation et l’autonomie.",
+    "intro": "Modifiez les conditions et observez la consommation et l’autonomie évoluer. Puis faites un trajet jusqu’à la réserve de la batterie."
+   },
+   "de": {
+    "title": "Elektroauto-Simulator",
+    "desc": "Sieh, wie Geschwindigkeit, Temperatur und Klimatisierung Verbrauch und Reichweite verändern.",
+    "intro": "Ändere die Bedingungen und beobachte, wie sich Verbrauch und Reichweite ändern. Fahre dann, bis die Batterie die Reserve erreicht."
+   }
+  }
+ },
+ {
+  "id": "diag",
+  "icon": "🩺",
+  "free": false,
+  "title": "Automotive Diagnostics",
+  "desc": "Talk UDS to an engine ECU: sessions, security access, DTCs and fault injection.",
+  "intro": "Send UDS requests to the engine ECU, inject a fault, read the trouble codes and clear them.",
+  "texts": {
+   "es": {
+    "title": "Diagnóstico del automóvil",
+    "desc": "Habla UDS con la ECU del motor: sesiones, acceso de seguridad, DTC e inyección de fallos.",
+    "intro": "Envía peticiones UDS a la ECU del motor, inyecta un fallo, lee los códigos de avería y bórralos."
+   },
+   "fr": {
+    "title": "Diagnostic automobile",
+    "desc": "Dialoguez en UDS avec le calculateur moteur : sessions, accès sécurisé, DTC et injection de défauts.",
+    "intro": "Envoyez des requêtes UDS au calculateur moteur, injectez un défaut, lisez les codes défaut et effacez-les."
+   },
+   "de": {
+    "title": "Fahrzeugdiagnose",
+    "desc": "Sprich UDS mit dem Motorsteuergerät: Sitzungen, Security Access, DTCs und Fehlereinspeisung.",
+    "intro": "Sende UDS-Anfragen an das Motorsteuergerät, speise einen Fehler ein, lies die Fehlercodes und lösche sie."
+   }
+  }
+ },
+ {
+  "id": "gateway",
+  "icon": "🔗",
+  "free": true,
+  "title": "ECU Communication",
+  "desc": "Route signals between a powertrain and a body CAN through a gateway without overloading the slow bus.",
+  "intro": "The instrument cluster sits on the slow body CAN but needs data from the powertrain CAN. Build the gateway routing table to meet every goal.",
+  "texts": {
+   "es": {
+    "title": "Comunicación entre ECU",
+    "desc": "Enruta señales entre un CAN de tren motriz y uno de carrocería a través de un gateway sin sobrecargar el bus lento.",
+    "intro": "El cuadro de instrumentos está en el CAN lento de carrocería pero necesita datos del CAN del tren motriz. Crea la tabla de enrutamiento del gateway para cumplir todos los objetivos."
+   },
+   "fr": {
+    "title": "Communication entre calculateurs",
+    "desc": "Routez des signaux entre un CAN groupe motopropulseur et un CAN carrosserie via une passerelle sans surcharger le bus lent.",
+    "intro": "Le combiné d’instruments est sur le CAN carrosserie, lent, mais a besoin de données du CAN groupe motopropulseur. Construisez la table de routage de la passerelle pour atteindre tous les objectifs."
+   },
+   "de": {
+    "title": "Steuergeräte-Kommunikation",
+    "desc": "Leite Signale über ein Gateway zwischen Antriebs- und Karosserie-CAN, ohne den langsamen Bus zu überlasten.",
+    "intro": "Das Kombiinstrument hängt am langsamen Karosserie-CAN, braucht aber Daten vom Antriebs-CAN. Baue die Routingtabelle des Gateways, um alle Ziele zu erreichen."
+   }
+  }
+ },
+ {
+  "id": "arch",
+  "icon": "🧩",
+  "free": true,
+  "title": "Vehicle Architecture",
+  "desc": "Compare distributed, domain and zonal E/E architectures: ECUs, wiring and the cost of new features.",
+  "intro": "The same car wired three ways. Switch architecture, then add a new feature and compare what it costs.",
+  "texts": {
+   "es": {
+    "title": "Arquitectura del vehículo",
+    "desc": "Compara arquitecturas E/E distribuidas, por dominios y zonales: ECU, cableado y coste de nuevas funciones.",
+    "intro": "El mismo coche cableado de tres formas. Cambia de arquitectura, añade una función nueva y compara lo que cuesta."
+   },
+   "fr": {
+    "title": "Architecture du véhicule",
+    "desc": "Comparez les architectures E/E distribuées, par domaines et zonales : calculateurs, câblage et coût des nouvelles fonctions.",
+    "intro": "La même voiture câblée de trois façons. Changez d’architecture, puis ajoutez une fonction et comparez son coût."
+   },
+   "de": {
+    "title": "Fahrzeugarchitektur",
+    "desc": "Vergleiche verteilte, Domänen- und Zonen-E/E-Architekturen: Steuergeräte, Verkabelung und Kosten neuer Funktionen.",
+    "intro": "Dasselbe Auto, dreimal anders verkabelt. Wechsle die Architektur, füge eine neue Funktion hinzu und vergleiche die Kosten."
+   }
+  }
+ },
+ {
+  "id": "fusa",
+  "icon": "🛡️",
+  "free": true,
+  "title": "Functional Safety",
+  "desc": "Rate hazards to get an ASIL, then add safety mechanisms until every steering fault reaches a safe state.",
+  "intro": "First rate hazards to find their ASIL. Then inject faults into an electric power steering system and add safety mechanisms until every fault ends safely.",
+  "texts": {
+   "es": {
+    "title": "Seguridad funcional",
+    "desc": "Evalúa peligros para obtener un ASIL y añade mecanismos de seguridad hasta que cada fallo de dirección alcance un estado seguro.",
+    "intro": "Primero evalúa los peligros para obtener su ASIL. Luego inyecta fallos en una dirección asistida eléctrica y añade mecanismos de seguridad hasta que cada fallo termine de forma segura."
+   },
+   "fr": {
+    "title": "Sécurité fonctionnelle",
+    "desc": "Évaluez les dangers pour obtenir un ASIL, puis ajoutez des mécanismes de sécurité jusqu’à ce que chaque défaut de direction atteigne un état sûr.",
+    "intro": "Évaluez d’abord les dangers pour trouver leur ASIL. Puis injectez des défauts dans une direction assistée électrique et ajoutez des mécanismes de sécurité jusqu’à ce que chaque défaut se termine en sécurité."
+   },
+   "de": {
+    "title": "Funktionale Sicherheit",
+    "desc": "Bewerte Gefährdungen, um ein ASIL zu erhalten, und füge Sicherheitsmechanismen hinzu, bis jeder Lenkungsfehler einen sicheren Zustand erreicht.",
+    "intro": "Bewerte zuerst Gefährdungen, um ihr ASIL zu bestimmen. Speise dann Fehler in eine elektrische Servolenkung ein und füge Sicherheitsmechanismen hinzu, bis jeder Fehler sicher endet."
+   }
+  }
+ },
+ {
+  "id": "adas",
+  "icon": "📡",
+  "free": false,
+  "title": "ADAS Simulator",
+  "desc": "Radar, camera, sensor fusion, ACC and AEB in five scenarios and five weather conditions.",
+  "intro": "Pick a scenario and the weather, choose sensors and functions, then run it. Can the car stop in time?",
+  "texts": {
+   "es": {
+    "title": "Simulador ADAS",
+    "desc": "Radar, cámara, fusión de sensores, ACC y AEB en cinco escenarios y cinco condiciones meteorológicas.",
+    "intro": "Elige un escenario y el tiempo, selecciona sensores y funciones y ejecútalo. ¿Podrá el coche frenar a tiempo?"
+   },
+   "fr": {
+    "title": "Simulateur ADAS",
+    "desc": "Radar, caméra, fusion de capteurs, ACC et AEB dans cinq scénarios et cinq conditions météo.",
+    "intro": "Choisissez un scénario et la météo, sélectionnez capteurs et fonctions, puis lancez. La voiture s’arrêtera-t-elle à temps ?"
+   },
+   "de": {
+    "title": "ADAS-Simulator",
+    "desc": "Radar, Kamera, Sensorfusion, ACC und AEB in fünf Szenarien und fünf Wetterlagen.",
+    "intro": "Wähle ein Szenario und das Wetter, dann Sensoren und Funktionen, und starte. Hält das Auto rechtzeitig?"
+   }
+  }
+ },
+ {
+  "id": "autosar",
+  "icon": "🏗️",
+  "free": false,
+  "title": "AUTOSAR Simulator",
+  "desc": "Connect SWC ports, generate the RTE and schedule runnables on OS tasks.",
+  "intro": "Connect the software components, generate the RTE, then map runnables to OS tasks and check the timing.",
+  "texts": {
+   "es": {
+    "title": "Simulador AUTOSAR",
+    "desc": "Conecta puertos de SWC, genera el RTE y planifica runnables en tareas del SO.",
+    "intro": "Conecta los componentes de software, genera el RTE, asigna los runnables a tareas del SO y comprueba los tiempos."
+   },
+   "fr": {
+    "title": "Simulateur AUTOSAR",
+    "desc": "Connectez les ports des SWC, générez le RTE et planifiez les runnables sur les tâches de l’OS.",
+    "intro": "Connectez les composants logiciels, générez le RTE, puis affectez les runnables aux tâches de l’OS et vérifiez le timing."
+   },
+   "de": {
+    "title": "AUTOSAR-Simulator",
+    "desc": "Verbinde SWC-Ports, generiere die RTE und plane Runnables auf OS-Tasks.",
+    "intro": "Verbinde die Softwarekomponenten, generiere die RTE, ordne Runnables OS-Tasks zu und prüfe das Timing."
+   }
+  }
+ }
+]

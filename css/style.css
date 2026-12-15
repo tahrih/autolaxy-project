@@ -24,6 +24,11 @@
 /* Simulators keep their dark instrument-panel look in both themes (their drawings use dark-theme colours). */
 .sim-panel{border-radius:14px;padding:1rem}
 [data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
+/* Simulators (HTML files, js/app.js simPage): a sandboxed frame without a box, part of the page; it fits its content. */
+.sim-embed{display:block;width:100%;border:0;background:transparent}
+/* Simulator cards with a picture: the picture fills the top of the card. */
+.sim-card.has-img{padding-top:0;overflow:hidden}
+.sim-card-img{display:block;width:calc(100% + 2.4rem);max-width:none;margin:0 -1.2rem .9rem;aspect-ratio:16/9;object-fit:cover;background:var(--bg2)}
 /* Search, language and light/dark: plain line icons on the bar; on hover they look like the menu links. */
 .top-tools{display:flex;gap:.25rem;align-items:center;flex:0 0 auto}
 .theme-btn,.lang-btn{height:36px;min-width:36px;display:inline-flex;align-items:center;justify-content:center;gap:.35rem;padding:0 .5rem;
@@ -801,7 +806,7 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 .nw-side .nw-story{padding:1.2rem 0;border-top:1px solid var(--line)}
 .nw-side .nw-story:first-child{padding-top:0;border-top:0}
 .nw-side h3.nw-hl{font-size:1.45rem}
-.nw-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2.4rem 1.6rem}
+.nw-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2.4rem 1.6rem}
 .nw-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .nw-empty{color:var(--muted);padding:2rem 0}
 .pager{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:.4rem;margin:3rem 0 .4rem;padding-top:1.6rem;border-top:1px solid var(--line)}
@@ -960,7 +965,6 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 .nw-back{margin:1.2rem 0 0}
 .nw-more{margin:3rem 0 0;padding-top:1.6rem;border-top:1px solid var(--line)}
 .nw-more h2{font-stretch:78%;font-weight:800;font-size:1.7rem;margin:0 0 1.4rem}
-@media (max-width:1100px){.nw-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:900px){.nw-front{grid-template-columns:minmax(0,1fr);gap:1.8rem}.nw-side .nw-story:first-child{padding-top:1.2rem;border-top:1px solid var(--line)}
   .nw-grid,.nw-grid.three{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:600px){.nw-grid,.nw-grid.three{grid-template-columns:minmax(0,1fr)}.nw-tabs{gap:1.1rem}

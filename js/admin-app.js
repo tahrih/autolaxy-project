@@ -24,10 +24,15 @@
       return { ...c, title:v.title || c.id, chapters:v.chapters || [] }; });
     list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
   }
+  // every simulator, hidden ones too (names for the dashboard; edited in js/admin-sims.js)
+  async function loadSims(){
+    try { AX.sims = (await api("GET", "/api/admin/sims")).sims; } catch(e){ AX.sims = []; }
+  }
   const head = (title, sub, crumbs) => `<div class="page-head">${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>`;
 
   window.AXapp = {
-    esc, api, head, loadCourses, SIMS: AX.sims,
+    esc, api, head, loadCourses, loadSims,
+    get SIMS(){ return AX.sims; },
     render: html => { app.innerHTML = html; },
     setTitle: t => { document.title = (t ? t + " — " : "") + "AUTOLAXY Admin"; },
     setCleanup: f => { cleanup = f; },
@@ -42,6 +47,8 @@
     [/^\/course\/([\w-]+)$/, id => Admin.editor(id)],
     [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
     [/^\/news$/, () => AdminNews.list()],
+    [/^\/sims$/, () => AdminSims.list()],
+    [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
     [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];
   let guard = null, lastHash = location.hash;
@@ -53,7 +60,7 @@
     const path = (location.hash.replace(/^#/, "") || "/").split("?")[0];
     const hit = routes.find(([re]) => re.test(path));
     document.querySelectorAll("[data-nav]").forEach(a => {
-      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/"));
+      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/"));
       a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
     });
     if (!hit){ app.innerHTML = head("Page not found", `<a href="#/dashboard">Back to the dashboard</a>`); return; }
@@ -78,7 +85,7 @@
     }
     const out = document.getElementById("admOut"); out.hidden = false;
     out.onclick = async () => { try { await api("POST", "/auth/logout"); } catch(e){} location.href = "/"; };
-    await loadCourses();
+    await Promise.all([loadCourses(), loadSims()]);
     api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
     addEventListener("hashchange", route);
     route();

@@ -439,6 +439,11 @@ window.AX_TR = {
 "AUTOSAR Simulator": ["Simulador AUTOSAR", "Simulateur AUTOSAR", "AUTOSAR-Simulator"],
 "Connect SWC ports, generate the RTE and schedule runnables on OS tasks.": ["Conecta puertos de SWC, genera el RTE y planifica runnables en tareas del SO.", "Connectez les ports des SWC, générez le RTE et planifiez les runnables sur les tâches de l’OS.", "Verbinde SWC-Ports, generiere die RTE und plane Runnables auf OS-Tasks."],
 "Advanced simulators are part of Premium.": ["Los simuladores avanzados forman parte de Premium.", "Les simulateurs avancés font partie de Premium.", "Erweiterte Simulatoren gehören zu Premium."],
+"Hidden": ["Oculto", "Masqué", "Ausgeblendet"],
+"This simulator is hidden: only admins can open it.": ["Este simulador está oculto: solo los administradores pueden abrirlo.", "Ce simulateur est masqué : seuls les administrateurs peuvent l’ouvrir.", "Dieser Simulator ist ausgeblendet: Nur Admins können ihn öffnen."],
+"The Premium simulators need an account.": ["Los simuladores Premium requieren una cuenta.", "Les simulateurs Premium nécessitent un compte.", "Die Premium-Simulatoren erfordern ein Konto."],
+"This simulator has no file yet.": ["Este simulador aún no tiene archivo.", "Ce simulateur n’a pas encore de fichier.", "Dieser Simulator hat noch keine Datei."],
+"No simulator is available yet. Come back soon.": ["Todavía no hay ningún simulador disponible. Vuelve pronto.", "Aucun simulateur n’est encore disponible. Revenez bientôt.", "Noch ist kein Simulator verfügbar. Schau bald wieder vorbei."],
 "— in this prototype you can switch plans for free.": ["— en este prototipo puedes cambiar de plan gratis.", "— dans ce prototype, vous pouvez changer d’offre gratuitement.", "— in diesem Prototyp kannst du den Tarif kostenlos wechseln."],
 
 /* ---------------------------------------------------------------- community */

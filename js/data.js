@@ -155,14 +155,6 @@ AX.comparison = [
   ["AI CV Analyzer","Limited","✓"],["AI Learning Assistant","Limited","✓"],["Career Roadmap","Basic","Advanced"],["Job portal","✓","✓"]
 ];
 
-/* Simulators (shown on the Simulators page; names also used by the admin dashboard). */
-AX.sims = [
-  { id:"can", icon:"🛰️", title:"CAN Bus Simulator", free:true, desc:"Create CAN messages, set IDs, signals and cycle times, watch arbitration, and inject failures." },
-  { id:"ev", icon:"🔋", title:"Electric Vehicle Simulator", free:true, desc:"See how speed, temperature and climate control change energy use and range." },
-  { id:"diag", icon:"🩺", title:"Automotive Diagnostics", free:false, desc:"Talk UDS to an engine ECU: sessions, security access, DTCs and fault injection." },
-  { id:"gateway", icon:"🔗", title:"ECU Communication", free:true, desc:"Route signals between a powertrain and a body CAN through a gateway without overloading the slow bus." },
-  { id:"arch", icon:"🧩", title:"Vehicle Architecture", free:true, desc:"Compare distributed, domain and zonal E/E architectures: ECUs, wiring and the cost of new features." },
-  { id:"fusa", icon:"🛡️", title:"Functional Safety", free:true, desc:"Rate hazards to get an ASIL, then add safety mechanisms until every steering fault reaches a safe state." },
-  { id:"adas", icon:"📡", title:"ADAS Simulator", free:false, desc:"Radar, camera, sensor fusion, ACC and AEB in five scenarios and five weather conditions." },
-  { id:"autosar", icon:"🏗️", title:"AUTOSAR Simulator", free:false, desc:"Connect SWC ports, generate the RTE and schedule runnables on OS tasks." }
-];
+/* Simulators: filled from the server (/api/sims; the admin site from /api/admin/sims). They are edited in the admin
+   site; the built-in ones start from server/sims_seed.json (server/sims.py). */
+AX.sims = [];

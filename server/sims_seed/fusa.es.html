@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seguridad funcional</title>
+<!--
+  AUTOLAXY simulator "Functional Safety", Spanish version. One file: its styles, its script and the Spanish translations of its texts.
+  Change it in any text editor (or ask an AI assistant to change it), then upload it in the admin site:
+  Simulators > Functional Safety > Spanish > HTML file. The platform shows it inside the simulator's page.
+  It runs in a sandbox: window.AUTOLAXY gives the language, the theme and flag(name) (badges); see the starter file
+  /assets/simulator-starter.html for what a simulator file can use.
+-->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root,[data-theme="dark"]{--bg:#1C232D; --bg2:#232B37; --card:#28323F; --card2:#2F3A48; --line:#3A4757;
+  --ink:#ECF2F5; --muted:#9DAEBB; --teal:#1DE9C3; --green:#1EDB86; --amber:#F2B53A;
+  --red:#F0675A; --blue:#5AA8F0; --violet:#B99CF6;
+  --on-accent:#0D1A1A; --accent-hover:#7FF5DD; --topbar:rgba(28,35,45,.92);
+  --grid:#35414F; --base:#4C5A6B; --screen:#141A22; --screen-line:#1F2833; --shadow:rgba(0,0,0,.4);
+  --teal-soft:rgba(29,233,195,.12); --backdrop:rgba(5,10,15,.65);
+  color-scheme:dark;}
+:root{--radius:12px; --radius-sm:8px;}
+[data-theme="light"]{--bg:#F4F6F9; --bg2:#E9EEF3; --card:#FFFFFF; --card2:#F0F3F7; --line:#D2DBE4;
+  --ink:#16202A; --muted:#526070; --teal:#08806B; --green:#12804B; --amber:#9A6200;
+  --red:#C0392B; --blue:#1F6FBF; --violet:#6A44B5;
+  --on-accent:#FFFFFF; --accent-hover:#06604F; --topbar:rgba(255,255,255,.92);
+  --grid:#E1E7EE; --base:#AEB9C5; --screen:#EEF2F6; --screen-line:#DDE4EB; --shadow:rgba(20,32,42,.14);
+  --teal-soft:rgba(8,128,107,.1); --backdrop:rgba(20,32,42,.45);
+  color-scheme:light;}
+[data-theme] [data-theme="dark"]{background:var(--bg);color:var(--ink)}
+.sim-panel{border-radius:14px;padding:1rem}
+[data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
+@keyframes ax-spin{from{transform:rotate(-90deg) scale(.6);opacity:.3}to{transform:none;opacity:1}}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;scrollbar-gutter:stable}
+body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:"Archivo",system-ui,"Segoe UI",sans-serif;font-size:1rem;line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
+main{flex:1;outline:none}
+main:focus,main:focus-visible{outline:none}
+a{color:var(--teal)}
+a:hover{color:var(--accent-hover)}
+img{max-width:100%}
+h1,h2,h3,h4{line-height:1.15;margin:0 0 .5rem;font-stretch:92%}
+h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(1.4rem,3vw,1.9rem);font-weight:750}
+h3{font-size:1.15rem;font-weight:700}
+p{margin:.4rem 0 .8rem}
+.muted{color:var(--muted)}
+.small{font-size:.86rem}
+.mono{font-family:var(--mono)}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+button,.btn{font:inherit;font-weight:700;font-size:.93rem;background:var(--teal);color:var(--on-accent);border:0;padding:.55rem 1rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:.4rem;line-height:1.3;border-radius:var(--radius-sm)}
+button:hover,.btn:hover{filter:brightness(1.08);color:var(--on-accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.btn.ghost,button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.ghost:hover,button.ghost:hover{border-color:var(--teal);color:var(--teal)}
+button.small,.btn.small{padding:.3rem .65rem;font-size:.82rem}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:.5rem .7rem;width:100%}
+textarea{min-height:7rem;resize:vertical}
+input[type=range]{padding:0;accent-color:var(--teal)}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--teal);flex:0 0 auto}
+label{display:block;font-weight:600;font-size:.88rem;margin:.6rem 0 .25rem;color:var(--muted)}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;align-content:flex-start}
+.row > *{flex:0 0 auto}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.2rem .8rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1.2rem;position:relative}
+a.card{display:block;text-decoration:none;color:inherit;transition:transform .15s,border-color .15s}
+a.card:hover{transform:translateY(-2px);border-color:var(--teal);color:inherit}
+:is(.card,.grid,.stats,.split,.notice,.lesson-body) + :is(.card,.grid,.stats,.split,.lesson-body){margin-top:1rem}
+:is(.grid,.stats) > :is(.card,.grid,.stats,.notice){margin-top:0;margin-bottom:0}
+.card p{color:var(--muted);font-size:.94rem}
+.card h3{color:var(--ink)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 20rem;gap:1.5rem;align-items:start}
+@media (max-width:900px){
+.split{grid-template-columns:minmax(0,1fr);gap:1rem}
+}
+.stat{font-size:1.8rem;font-weight:800;color:var(--teal);line-height:1}
+.notice{border-left:4px solid var(--amber);background:rgba(242,181,58,.08);padding:.8rem 1rem;border-radius:var(--radius-sm);margin:1rem 0}
+.notice.ok{border-color:var(--green);background:rgba(30,219,134,.08)}
+.notice.bad{border-color:var(--red);background:rgba(240,103,90,.08)}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.row .small.muted{align-self:center}
+@media print{
+body{background:#fff}
+}
+.tabs{display:flex;gap:.3rem;border-bottom:1px solid var(--line);margin:1rem 0;flex-wrap:wrap}
+.tabs button{background:transparent;color:var(--muted);border-radius:8px 8px 0 0;border-bottom:3px solid transparent}
+.tabs button.on{color:var(--teal);border-bottom-color:var(--teal)}
+.rich img:is([style*="margin-left:auto"],[style*="margin-left: auto"],[style*="margin-right:auto"],[style*="margin-right: auto"]){display:block}
+figure[data-align="center"]{margin-left:auto;margin-right:auto;text-align:center}
+figure[data-align="right"]{margin-left:auto;text-align:right}
+@media (max-width:520px){
+.card > table{display:block;overflow-x:auto}
+.row > *{max-width:100%;overflow-wrap:anywhere}
+.row input{flex-shrink:1;min-width:0}
+}
+label.check{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);font-weight:600}
+.road{list-style:none;padding:0;margin:0;position:relative}
+.road li{position:relative;padding:.7rem 1rem .7rem 2.6rem;margin:.4rem 0;background:var(--card);border:1px solid var(--line);border-radius:var(--radius-sm)}
+.road li::before{content:attr(data-n);position:absolute;left:.7rem;top:.75rem;width:1.4rem;height:1.4rem;border-radius:50%;background:var(--card2);color:var(--muted);font-size:.75rem;font-weight:800;display:grid;place-items:center}
+.road li.done::before{content:"✓";background:var(--green);color:var(--on-accent)}
+.sim-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1rem;align-items:start}
+@media (max-width:1000px){
+.sim-grid{grid-template-columns:minmax(0,1fr)}
+}
+.bus-svg{width:100%;height:auto;display:block;background:var(--bg2);border-radius:var(--radius);border:1px solid var(--line)}
+.ecu-box{fill:var(--card2);stroke:var(--line);stroke-width:2}
+.ecu-box.off{stroke:var(--red);stroke-dasharray:6 4}
+.ecu-box.busoff{stroke:var(--red)}
+.compare td:not(:first-child),.compare th:not(:first-child){text-align:center}
+@media (prefers-reduced-motion:reduce){
+*{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius:3px;padding:0 .1em}
+@keyframes h-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+.nw-body :is(ul,ol){margin:0 0 1.3em;padding-left:1.5rem}
+.nw-body :is(th,td){border:0;border-bottom:1px solid var(--line);padding:.65rem .9rem}
+.nw-body tr:last-child > :is(td,th){border-bottom:0}
+@keyframes cm-in{from{background:var(--teal-soft)}to{background:transparent}}
+@keyframes cm-hl{0%,60%{background:var(--teal-soft);box-shadow:0 0 0 .35rem var(--teal-soft)}100%{background:transparent;box-shadow:0 0 0 .35rem transparent}}
+.stat small{font-size:.55em;color:var(--muted);font-weight:700}
+</style>
+<style>
+  /* inside the platform's page: no background or margin of its own */
+  html,body{background:transparent!important;margin:0;padding:0;min-height:0}
+  .sim-panel{box-shadow:none!important}
+</style>
+<script>
+  // light or dark like the platform (the panel itself keeps its dark instrument look)
+  (function(){
+    var ax = window.AUTOLAXY, set = function(t){ document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark"); };
+    if (ax){ set(ax.theme); ax.on(function(e){ set(e.theme); }); }
+  })();
+</script>
+</head>
+<body>
+<div id="sim" class="sim-panel" data-theme="dark"></div>
+<script>
+  /* Badges: the simulator marks what the learner did (Store.get().flags.x = true); the platform keeps it. */
+  window.Store = { get: function(){ return { flags: new Proxy({}, { set: function(o, k, v){ o[k] = v; if (v && window.AUTOLAXY && AUTOLAXY.flag) AUTOLAXY.flag(String(k)); return true; } }) }; }, save: function(){} };
+</script>
+<script>
+/* Functional Safety Simulator.
+   Part 1: HARA / ASIL calculator (ISO 26262-3 table: S+E+C sum rule).
+   Part 2: Electric power steering failure scenarios with safety mechanisms and FTTI. */
+(function(){
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const S_ = ["S0 — No injuries","S1 — Light and moderate injuries","S2 — Severe injuries, survival probable","S3 — Life-threatening or fatal injuries"];
+  const E_ = ["E0 — Incredible","E1 — Very low probability","E2 — Low probability","E3 — Medium probability","E4 — High probability"];
+  const C_ = ["C0 — Controllable in general","C1 — Simply controllable","C2 — Normally controllable","C3 — Difficult to control or uncontrollable"];
+  const PRESETS = [
+    { item:"Electric power steering", mal:"Unintended steering torque", sit:"Motorway at 130 km/h", s:3, e:4, c:3 },
+    { item:"Electric power steering", mal:"Loss of steering assist", sit:"Parking manoeuvre", s:1, e:4, c:1 },
+    { item:"Brake-by-wire", mal:"Unintended full braking", sit:"Motorway, dense traffic", s:3, e:4, c:3 },
+    { item:"Brake-by-wire", mal:"Reduced braking force", sit:"City at 50 km/h", s:2, e:4, c:2 },
+    { item:"Power window", mal:"Window closes on a hand", sit:"Child in the rear seat", s:1, e:3, c:2 },
+    { item:"Headlamps", mal:"Both headlamps off", sit:"Unlit country road at night", s:3, e:2, c:2 },
+    { item:"Infotainment", mal:"Radio volume jumps to maximum", sit:"Any driving", s:0, e:4, c:1 }
+  ];
+  const asil = (s,e,c) => { if (!s || !e || !c) return "QM"; return {10:"D",9:"C",8:"B",7:"A"}[s+e+c] || "QM"; };
+  const ASIL_TXT = {
+    QM:"Quality management is enough. No ISO 26262 safety requirements.",
+    A:"Lowest ASIL. Basic safety requirements and reviews.",
+    B:"Moderate rigour, e.g. hardware metrics SPFM ≥ 90%, LFM ≥ 60%.",
+    C:"High rigour, e.g. SPFM ≥ 97%, LFM ≥ 80%.",
+    D:"Highest rigour, e.g. SPFM ≥ 99%, LFM ≥ 90%, independent assessment."
+  };
+
+  /* Power steering faults: which mechanism detects them and how fast (ms). */
+  const FAULTS = [
+    { id:"drift", name:"Torque sensor drifts (reads +4 Nm too much)", hazard:"Unintended steering torque", by:{ plaus:8 } },
+    { id:"bitflip", name:"Calculation error in the main CPU (bit flip)", hazard:"Wrong motor torque command", by:{ lockstep:1 } },
+    { id:"hang", name:"Software hangs in an endless loop", hazard:"Motor torque frozen at last value", by:{ watchdog:20, lockstep:null } },
+    { id:"short", name:"Short circuit in the motor driver", hazard:"Uncontrolled motor torque", by:{ current:3 } },
+    { id:"supply", name:"ECU power supply fails", hazard:"Sudden loss of steering assist", by:{ voltage:2 }, failSilent:true }
+  ];
+  const MECHS = [
+    ["plaus","Redundant torque sensor + plausibility check"],
+    ["lockstep","Lockstep CPU cores (compare every instruction)"],
+    ["watchdog","External watchdog (20 ms window)"],
+    ["current","Motor current monitoring"],
+    ["voltage","Supply voltage monitoring + warning lamp"]
+  ];
+  const FTTI = 50, REACT = 15;
+  let root, H, F;
+
+  function render(){
+    root.innerHTML = `
+<div class="tabs" role="tablist"><button class="on" data-t="hara">1 · Hazard analysis (HARA)</button><button data-t="fail">2 · Failure scenarios</button></div>
+<div id="fsBody"></div>`;
+    root.querySelectorAll("[data-t]").forEach(b => b.onclick = () => {
+      root.querySelectorAll("[data-t]").forEach(x => x.classList.toggle("on", x === b));
+      b.dataset.t === "hara" ? hara() : fail();
+    });
+    hara();
+  }
+
+  function hara(){
+    const body = root.querySelector("#fsBody");
+    body.innerHTML = `
+<div class="sim-grid"><div class="card">
+  <label for="hPre">Start from an example</label>
+  <select id="hPre">${PRESETS.map((p,i) => `<option value="${i}">${esc(p.item)}: ${esc(p.mal)} — ${esc(p.sit)}</option>`).join("")}</select>
+  <div class="field-grid">
+    <div><label for="hItem">Item</label><input id="hItem"></div>
+    <div><label for="hMal">Malfunction</label><input id="hMal"></div>
+    <div><label for="hSit">Driving situation</label><input id="hSit"></div>
+  </div>
+  <label for="hS">Severity</label><select id="hS">${S_.map((t,i)=>`<option value="${i}">${t}</option>`).join("")}</select>
+  <label for="hE">Exposure</label><select id="hE">${E_.map((t,i)=>`<option value="${i}">${t}</option>`).join("")}</select>
+  <label for="hC">Controllability</label><select id="hC">${C_.map((t,i)=>`<option value="${i}">${t}</option>`).join("")}</select>
+  <button id="hAdd" style="margin-top:.8rem">Add to HARA table</button>
+</div>
+<div class="card"><h3>Result</h3><div id="hOut"></div></div></div>
+<div class="card" style="margin-top:1rem"><h3>Your HARA table</h3><div id="hTable"></div>
+<p class="small muted">Rule used (ISO 26262-3, Table 4): with S1–S3, E1–E4, C1–C3, the sum S+E+C of 10 gives ASIL D, 9 C, 8 B, 7 A, and less is QM. Any class 0 gives QM.</p></div>`;
+    const $ = id => body.querySelector("#"+id);
+    const load = i => { const p = PRESETS[i]; $("hItem").value = p.item; $("hMal").value = p.mal; $("hSit").value = p.sit; $("hS").value = p.s; $("hE").value = p.e; $("hC").value = p.c; out(); };
+    const out = () => {
+      const s = +$("hS").value, e = +$("hE").value, c = +$("hC").value, a = asil(s,e,c);
+      const color = { QM:"var(--muted)", A:"var(--green)", B:"var(--teal)", C:"var(--amber)", D:"var(--red)" }[a];
+      $("hOut").innerHTML = `<div class="stat" style="color:${color};font-size:3rem">${a === "QM" ? "QM" : "ASIL " + a}</div>
+        <p class="mono small">S${s} + E${e} + C${c}${s&&e&&c ? " = " + (s+e+c) : " (a class is 0)"}</p><p>${ASIL_TXT[a]}</p>
+        ${a !== "QM" ? `<h3>Safety goal</h3><p>Avoid “${esc($("hMal").value.toLowerCase())}” of the ${esc($("hItem").value.toLowerCase())} (ASIL ${a}).</p>` : ""}`;
+    };
+    ["hS","hE","hC","hItem","hMal"].forEach(id => $(id).addEventListener("input", out));
+    $("hPre").onchange = e => load(+e.target.value);
+    $("hAdd").onclick = () => { H.push({ item:$("hItem").value, mal:$("hMal").value, sit:$("hSit").value, s:+$("hS").value, e:+$("hE").value, c:+$("hC").value }); table(); };
+    const table = () => {
+      $("hTable").innerHTML = H.length ? `<table class="small"><tr><th>Item</th><th>Malfunction</th><th>Situation</th><th>S</th><th>E</th><th>C</th><th>ASIL</th><th></th></tr>
+        ${H.map((r,i) => `<tr><td>${esc(r.item)}</td><td>${esc(r.mal)}</td><td>${esc(r.sit)}</td><td>S${r.s}</td><td>E${r.e}</td><td>C${r.c}</td><td><b>${asil(r.s,r.e,r.c)}</b></td><td><button class="ghost small" data-x="${i}" aria-label="Remove">✕</button></td></tr>`).join("")}</table>`
+        : `<p class="small muted">Add hazards to build a table. The highest ASIL for an item decides its safety goals.</p>`;
+      $("hTable").querySelectorAll("[data-x]").forEach(b => b.onclick = () => { H.splice(+b.dataset.x, 1); table(); });
+    };
+    load(0); table();
+  }
+
+  function fail(){
+    const body = root.querySelector("#fsBody");
+    body.innerHTML = `
+<p>Item: <b>Electric power steering</b>. Safety goal: <b>avoid unintended steering torque (ASIL D)</b>. Fault tolerant time interval (FTTI): <b>${FTTI} ms</b> — after that, the driver can no longer correct the car.</p>
+<div class="sim-grid"><div>
+  <svg class="bus-svg" viewBox="0 0 700 230" role="img" aria-label="Power steering system diagram">
+    ${box(20,30,"Torque sensor A","plaus","drift")}${box(20,130,"Torque sensor B","plaus",null,!F.mech.plaus)}
+    ${box(250,30,"Main CPU core","lockstep","bitflip hang")}${box(250,130,"Checker core","lockstep",null,!F.mech.lockstep)}
+    ${box(480,30,"Motor driver","current","short")}${box(480,130,"Assist motor",null,null)}
+    <rect x="250" y="195" width="160" height="28" rx="6" class="ecu-box ${F.fault==='supply'?'busoff':''}"/><text x="330" y="214" text-anchor="middle" fill="#ECF2F5" font-size="12">Power supply 12 V</text>
+    <path d="M180 55 H250 M180 155 H215 V70 H250 M410 55 H480 M560 80 V130" stroke="#9DAEBB" stroke-width="2" fill="none"/>
+    ${F.mech.watchdog ? `<rect x="430" y="195" width="110" height="28" rx="6" class="ecu-box"/><text x="485" y="214" text-anchor="middle" fill="#1DE9C3" font-size="12">Watchdog</text>` : ""}
+  </svg>
+  <h3 style="margin-top:1rem">Timeline</h3>
+  <div id="fTime"></div>
+  <div id="fOut"></div>
+</div>
+<div class="card">
+  <h3>1. Choose a fault</h3>
+  ${FAULTS.map(f => `<label class="row" style="margin:.35rem 0;color:var(--ink);font-weight:500"><input type="radio" name="flt" value="${f.id}" ${F.fault===f.id?'checked':''}> ${f.name}</label>`).join("")}
+  <h3 style="margin-top:1rem">2. Enable safety mechanisms</h3>
+  ${MECHS.map(([k,t]) => `<label class="row" style="margin:.35rem 0;color:var(--ink);font-weight:500"><input type="checkbox" data-m="${k}" ${F.mech[k]?'checked':''}> ${t}</label>`).join("")}
+  <p class="small muted">Safe state: switch off steering assist and turn on the warning lamp. The driver still steers mechanically. Reaction time ${REACT} ms.</p>
+  <h3>Score</h3><p class="small" id="fScore"></p>
+</div></div>`;
+    body.querySelectorAll("[name=flt]").forEach(r => r.onchange = () => { F.fault = r.value; fail(); });
+    body.querySelectorAll("[data-m]").forEach(c => c.onchange = () => { F.mech[c.dataset.m] = c.checked; fail(); });
+    evaluate(body);
+  }
+
+  function box(x, y, label, mech, faults, dim){
+    const broken = faults && faults.split(" ").includes(F.fault);
+    return `<g opacity="${dim ? .25 : 1}"><rect x="${x}" y="${y}" width="160" height="50" rx="8" class="ecu-box ${broken ? 'busoff' : ''}"/>
+      <text x="${x+80}" y="${y+24}" text-anchor="middle" fill="#ECF2F5" font-size="13" font-weight="700">${label}</text>
+      <text x="${x+80}" y="${y+41}" text-anchor="middle" fill="${broken ? '#F0675A' : '#9DAEBB'}" font-size="11">${broken ? "FAULT" : dim ? "not fitted" : mech && F.mech[mech] ? "monitored" : ""}</text></g>`;
+  }
+
+  function outcome(f){
+    const det = Object.entries(f.by).filter(([m, t]) => t && F.mech[m]).map(([m, t]) => t);
+    const t = det.length ? Math.min(...det) : null;
+    if (f.failSilent){
+      return t !== null ? { cls:"ok", t, title:"Safe: loss of assist detected and signalled", text:"The ECU stops on its own (fail-silent). Voltage monitoring turns on the warning lamp, so the driver knows steering will be heavy. Loss of assist is controllable (C1–C2), so this is acceptable." }
+        : { cls:"", t:null, title:"Degraded: assist lost without warning", text:"The steering suddenly becomes heavy and the driver is not warned. No unintended torque, so the ASIL D goal is not violated — but this violates the lower-ASIL goal “avoid loss of assist without warning”." };
+    }
+    if (t === null) return { cls:"bad", t:null, title:"HAZARD: safety goal violated", text:`${f.hazard}. No mechanism detects this fault, so the system keeps acting on wrong data. The car can steer itself into another lane.` };
+    const total = t + REACT;
+    if (total <= FTTI) return { cls:"ok", t, title:`Safe state reached in ${total} ms (FTTI ${FTTI} ms)`, text:`Detected after ${t} ms, assist switched off ${REACT} ms later. The driver keeps control.` };
+    return { cls:"bad", t, title:`Too slow: ${total} ms > FTTI ${FTTI} ms`, text:"The fault is detected, but the safe state comes too late to prevent the hazard." };
+  }
+
+  function evaluate(body){
+    const f = FAULTS.find(x => x.id === F.fault), o = outcome(f);
+    const W = 100 / 80;
+    body.querySelector("#fTime").innerHTML = `
+      <div style="position:relative;height:56px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;margin:.4rem 0 1rem">
+        <div style="position:absolute;left:${FTTI*W}%;top:0;bottom:0;border-left:2px dashed var(--amber)"></div>
+        <div class="small mono" style="position:absolute;left:calc(${FTTI*W}% + 4px);top:2px;color:var(--amber)">FTTI ${FTTI} ms</div>
+        <div class="small mono" style="position:absolute;left:4px;top:2px;color:var(--red)">fault at 0 ms</div>
+        ${o.t !== null ? `<div style="position:absolute;left:0;width:${o.t*W}%;bottom:8px;height:14px;background:var(--amber);border-radius:4px" title="Detection"></div>
+          <div style="position:absolute;left:${o.t*W}%;width:${REACT*W}%;bottom:8px;height:14px;background:var(--teal);border-radius:4px" title="Reaction"></div>
+          <div class="small mono" style="position:absolute;left:calc(${(o.t+REACT)*W}% + 4px);bottom:6px">safe state</div>`
+        : `<div style="position:absolute;left:0;right:0;bottom:8px;height:14px;background:repeating-linear-gradient(90deg,var(--red) 0 10px,transparent 10px 16px);border-radius:4px"></div>`}
+      </div>`;
+    body.querySelector("#fOut").innerHTML = `<div class="notice ${o.cls}"><b>${o.title}</b><br>${o.text}</div>`;
+    const safeCount = FAULTS.filter(x => outcome(x).cls === "ok").length;
+    body.querySelector("#fScore").innerHTML = `${safeCount} of ${FAULTS.length} faults reach a safe state with your mechanisms.${safeCount === FAULTS.length ? " <b style='color:var(--green)'>All covered — well done!</b>" : ""}`;
+    if (safeCount === FAULTS.length){ Store.get().flags.fusaAll = true; Store.save(); }
+  }
+
+  window.FusaSim = {
+    mount(el){ root = el; H = []; F = { fault:"drift", mech:{ plaus:false, lockstep:false, watchdog:false, current:false, voltage:false } }; render(); },
+    unmount(){ root = null; }
+  };
+})();
+
+</script>
+<script>
+/* Spanish translations: "English text written by the script": "Spanish text". The script writes English; the
+   words are changed on the page as they appear. "{0}", "{1}" stand for numbers or names filled in by the script. */
+var T = {
+  "🛡️ Functional Safety": "🛡️ Seguridad funcional",
+  "First rate hazards to find their ASIL. Then inject faults into an electric power steering system and add safety mechanisms until every fault ends safely.": "Primero evalúa los peligros para obtener su ASIL. Luego inyecta fallos en una dirección asistida eléctrica y añade mecanismos de seguridad hasta que cada fallo termine de forma segura.",
+  "1 · Hazard analysis (HARA)": "1 · Análisis de peligros (HARA)",
+  "2 · Failure scenarios": "2 · Escenarios de fallo",
+  "Start from an example": "Partir de un ejemplo",
+  "Item": "Elemento",
+  "Malfunction": "Mal funcionamiento",
+  "Driving situation": "Situación de conducción",
+  "Severity": "Gravedad",
+  "S0 — No injuries": "S0 — Sin lesiones",
+  "S1 — Light and moderate injuries": "S1 — Lesiones leves y moderadas",
+  "S2 — Severe injuries, survival probable": "S2 — Lesiones graves, supervivencia probable",
+  "S3 — Life-threatening or fatal injuries": "S3 — Lesiones mortales o potencialmente mortales",
+  "Exposure": "Exposición",
+  "E0 — Incredible": "E0 — Inverosímil",
+  "E1 — Very low probability": "E1 — Probabilidad muy baja",
+  "E2 — Low probability": "E2 — Probabilidad baja",
+  "E3 — Medium probability": "E3 — Probabilidad media",
+  "E4 — High probability": "E4 — Probabilidad alta",
+  "Controllability": "Controlabilidad",
+  "C0 — Controllable in general": "C0 — Controlable en general",
+  "C1 — Simply controllable": "C1 — Fácilmente controlable",
+  "C2 — Normally controllable": "C2 — Normalmente controlable",
+  "C3 — Difficult to control or uncontrollable": "C3 — Difícil de controlar o incontrolable",
+  "Add to HARA table": "Añadir a la tabla HARA",
+  "Result": "Resultado",
+  "Highest rigour, e.g. SPFM ≥ 99%, LFM ≥ 90%, independent assessment.": "Máximo rigor, p. ej. SPFM ≥ 99%, LFM ≥ 90%, evaluación independiente.",
+  "Safety goal": "Objetivo de seguridad",
+  "Your HARA table": "Tu tabla HARA",
+  "Add hazards to build a table. The highest ASIL for an item decides its safety goals.": "Añade peligros para crear una tabla. El ASIL más alto de un elemento determina sus objetivos de seguridad.",
+  "Rule used (ISO 26262-3, Table 4): with S1–S3, E1–E4, C1–C3, the sum S+E+C of 10 gives ASIL D, 9 C, 8 B, 7 A, and less is QM. Any class 0 gives QM.": "Regla usada (ISO 26262-3, tabla 4): con S1–S3, E1–E4, C1–C3, la suma S+E+C de 10 da ASIL D, 9 C, 8 B, 7 A y menos es QM. Cualquier clase 0 da QM.",
+  "Item:": "Elemento:",
+  "Electric power steering": "Dirección asistida eléctrica",
+  ". Safety goal:": ". Objetivo de seguridad:",
+  "avoid unintended steering torque (ASIL D)": "evitar un par de dirección no deseado (ASIL D)",
+  ". Fault tolerant time interval (FTTI):": ". Intervalo de tiempo tolerante a fallos (FTTI):",
+  "— after that, the driver can no longer correct the car.": "— después, el conductor ya no puede corregir el coche.",
+  "Power steering system diagram": "Diagrama del sistema de dirección asistida",
+  "Torque sensor A": "Sensor de par A",
+  "Torque sensor B": "Sensor de par B",
+  "FAULT": "FALLO",
+  "not fitted": "no montado",
+  "monitored": "supervisado",
+  "Main CPU core": "Núcleo principal de CPU",
+  "Checker core": "Núcleo verificador",
+  "Motor driver": "Driver del motor",
+  "Assist motor": "Motor de asistencia",
+  "Power supply 12 V": "Alimentación 12 V",
+  "Timeline": "Cronología",
+  "fault at 0 ms": "fallo a los 0 ms",
+  "Detection": "Detección",
+  "Reaction": "Reacción",
+  "safe state": "estado seguro",
+  "HAZARD: safety goal violated": "PELIGRO: objetivo de seguridad incumplido",
+  "1. Choose a fault": "1. Elige un fallo",
+  "Torque sensor drifts (reads +4 Nm too much)": "El sensor de par deriva (mide +4 Nm de más)",
+  "Calculation error in the main CPU (bit flip)": "Error de cálculo en la CPU principal (bit invertido)",
+  "Software hangs in an endless loop": "El software se bloquea en un bucle infinito",
+  "Short circuit in the motor driver": "Cortocircuito en el driver del motor",
+  "ECU power supply fails": "Falla la alimentación de la ECU",
+  "2. Enable safety mechanisms": "2. Activa mecanismos de seguridad",
+  "Redundant torque sensor + plausibility check": "Sensor de par redundante + comprobación de plausibilidad",
+  "Lockstep CPU cores (compare every instruction)": "Núcleos de CPU en lockstep (comparan cada instrucción)",
+  "External watchdog (20 ms window)": "Watchdog externo (ventana de 20 ms)",
+  "Motor current monitoring": "Supervisión de la corriente del motor",
+  "Supply voltage monitoring + warning lamp": "Supervisión de la tensión + testigo de aviso",
+  "Safe state: switch off steering assist and turn on the warning lamp. The driver still steers mechanically. Reaction time 15 ms.": "Estado seguro: desactivar la asistencia de dirección y encender el testigo de aviso. El conductor sigue dirigiendo mecánicamente. Tiempo de reacción 15 ms.",
+  "Score": "Puntuación",
+  "{0} of {1} faults reach a safe state with your mechanisms.": "{0} de {1} fallos alcanzan un estado seguro con tus mecanismos.",
+  "Safe state reached in {0} ms (FTTI {1} ms)": "Estado seguro alcanzado en {0} ms (FTTI {1} ms)",
+  "Detected after {0} ms, assist switched off {1} ms later. The driver keeps control.": "Detectado a los {0} ms, asistencia desactivada {1} ms después. El conductor mantiene el control.",
+  "Unintended steering torque. No mechanism detects this fault, so the system keeps acting on wrong data. The car can steer itself into another lane.": "Par de dirección no deseado. Ningún mecanismo detecta este fallo, así que el sistema sigue actuando con datos erróneos. El coche puede girar solo hacia otro carril.",
+  "Main": "Principal",
+  "All": "Todo",
+  "Functional Safety": "Seguridad funcional",
+  "Basic": "Básico",
+  "off": "apagado",
+  "on": "encendido",
+  "Driving": "Conducción",
+  "Infotainment": "Infoentretenimiento",
+  "{0} reviews": "{0} reseñas",
+  "{0} of {1} done": "{0} de {1} completados",
+  "Start": "Empezar",
+  "Light": "Claro"
+};
+(function(){
+  var norm = function(s){ return s.replace(/\s+/g, " ").trim(); };
+  var exact = new Map(), pats = [];
+  Object.keys(T).forEach(function(k){
+    if (!/\{\d\}/.test(k)){ exact.set(norm(k), T[k]); return; }
+    var re = new RegExp("^" + k.split(/(\{\d\})/).map(function(p){ return /^\{\d\}$/.test(p) ? "(.+?)" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("") + "$");
+    pats.push({ re:re, order:(k.match(/\{\d\}/g) || []).map(function(x){ return +x[1]; }), t:T[k], len:k.replace(/\{\d\}/g, "").length });
+  });
+  pats.sort(function(a, b){ return b.len - a.len; });
+  function lookup(core){
+    if (exact.has(core)) return exact.get(core);
+    for (var i = 0; i < pats.length; i++){
+      var p = pats[i], m = core.match(p.re); if (!m) continue;
+      var vals = {}; p.order.forEach(function(n, j){ vals[n] = m[j + 1]; });
+      return p.t.replace(/\{(\d)\}/g, function(_, n){ var v = vals[+n] == null ? "" : vals[+n]; return lookup(v) || v; });
+    }
+    return null;
+  }
+  function tr(s){
+    if (!s || !/[A-Za-z]/.test(s)) return s;
+    var m = s.match(/^(\s*)([\s\S]*?)(\s*)$/), out = lookup(norm(m[2]));
+    return out == null ? s : m[1] + out + m[3];
+  }
+  var ATTRS = ["placeholder", "title", "aria-label", "alt"], SKIP = "script,style,textarea,code,pre,[translate=no],[contenteditable]";
+  var origText = new WeakMap(), lastText = new WeakMap(), origAttr = new WeakMap();
+  function skipped(el){ return !!(el && el.closest && el.closest(SKIP)); }
+  function doText(n){
+    if (skipped(n.parentElement)) return;
+    var cur = n.data, orig = lastText.has(n) && lastText.get(n) === cur ? origText.get(n) : cur, out = tr(orig);
+    origText.set(n, orig); lastText.set(n, out);
+    var p = n.parentElement;   // an <option> without a value keeps its English text as value, for the script
+    if (out !== orig && p && p.tagName === "OPTION" && !p.hasAttribute("value")) p.setAttribute("value", norm(orig));
+    if (out !== cur) n.data = out;
+  }
+  function doAttrs(el){
+    if (skipped(el)) return;
+    var o = origAttr.get(el); if (!o){ o = {}; origAttr.set(el, o); }
+    ATTRS.forEach(function(a){
+      if (!el.hasAttribute(a)) return;
+      var cur = el.getAttribute(a);
+      if (!o[a] || o[a].out !== cur) o[a] = { orig:cur };
+      var out = tr(o[a].orig); o[a].out = out;
+      if (out !== cur) el.setAttribute(a, out);
+    });
+  }
+  function walk(root){
+    if (root.nodeType === 3) return doText(root);
+    if (root.nodeType !== 1 || skipped(root)) return;
+    doAttrs(root);
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode:function(n){
+      return n.nodeType === 1 && n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; } });
+    for (var n = w.nextNode(); n; n = w.nextNode()) n.nodeType === 3 ? doText(n) : doAttrs(n);
+  }
+  walk(document.body);
+  new MutationObserver(function(list){
+    list.forEach(function(m){
+      if (m.type === "characterData") doText(m.target);
+      else if (m.type === "attributes") doAttrs(m.target);
+      else m.addedNodes.forEach(walk);
+    });
+  }).observe(document.body, { childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:ATTRS });
+})();
+</script>
+<script>
+FusaSim.mount(document.getElementById("sim"));
+</script>
+</body>
+</html>

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AUTOSAR Simulator</title>
+<!--
+  AUTOLAXY simulator "AUTOSAR Simulator", English version. One file: its styles, its script.
+  Change it in any text editor (or ask an AI assistant to change it), then upload it in the admin site:
+  Simulators > AUTOSAR Simulator > English > HTML file. The platform shows it inside the simulator's page.
+  It runs in a sandbox: window.AUTOLAXY gives the language, the theme and flag(name) (badges); see the starter file
+  /assets/simulator-starter.html for what a simulator file can use.
+-->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root,[data-theme="dark"]{--bg:#1C232D; --bg2:#232B37; --card:#28323F; --card2:#2F3A48; --line:#3A4757;
+  --ink:#ECF2F5; --muted:#9DAEBB; --teal:#1DE9C3; --green:#1EDB86; --amber:#F2B53A;
+  --red:#F0675A; --blue:#5AA8F0; --violet:#B99CF6;
+  --on-accent:#0D1A1A; --accent-hover:#7FF5DD; --topbar:rgba(28,35,45,.92);
+  --grid:#35414F; --base:#4C5A6B; --screen:#141A22; --screen-line:#1F2833; --shadow:rgba(0,0,0,.4);
+  --teal-soft:rgba(29,233,195,.12); --backdrop:rgba(5,10,15,.65);
+  color-scheme:dark;}
+:root{--radius:12px; --radius-sm:8px;}
+[data-theme="light"]{--bg:#F4F6F9; --bg2:#E9EEF3; --card:#FFFFFF; --card2:#F0F3F7; --line:#D2DBE4;
+  --ink:#16202A; --muted:#526070; --teal:#08806B; --green:#12804B; --amber:#9A6200;
+  --red:#C0392B; --blue:#1F6FBF; --violet:#6A44B5;
+  --on-accent:#FFFFFF; --accent-hover:#06604F; --topbar:rgba(255,255,255,.92);
+  --grid:#E1E7EE; --base:#AEB9C5; --screen:#EEF2F6; --screen-line:#DDE4EB; --shadow:rgba(20,32,42,.14);
+  --teal-soft:rgba(8,128,107,.1); --backdrop:rgba(20,32,42,.45);
+  color-scheme:light;}
+[data-theme] [data-theme="dark"]{background:var(--bg);color:var(--ink)}
+.sim-panel{border-radius:14px;padding:1rem}
+[data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
+@keyframes ax-spin{from{transform:rotate(-90deg) scale(.6);opacity:.3}to{transform:none;opacity:1}}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;scrollbar-gutter:stable}
+body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:"Archivo",system-ui,"Segoe UI",sans-serif;font-size:1rem;line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
+main{flex:1;outline:none}
+main:focus,main:focus-visible{outline:none}
+a{color:var(--teal)}
+a:hover{color:var(--accent-hover)}
+img{max-width:100%}
+h1,h2,h3,h4{line-height:1.15;margin:0 0 .5rem;font-stretch:92%}
+h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(1.4rem,3vw,1.9rem);font-weight:750}
+h3{font-size:1.15rem;font-weight:700}
+p{margin:.4rem 0 .8rem}
+.muted{color:var(--muted)}
+.small{font-size:.86rem}
+.mono{font-family:var(--mono)}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+button,.btn{font:inherit;font-weight:700;font-size:.93rem;background:var(--teal);color:var(--on-accent);border:0;padding:.55rem 1rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:.4rem;line-height:1.3;border-radius:var(--radius-sm)}
+button:hover,.btn:hover{filter:brightness(1.08);color:var(--on-accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.small,.btn.small{padding:.3rem .65rem;font-size:.82rem}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:.5rem .7rem;width:100%}
+textarea{min-height:7rem;resize:vertical}
+input[type=range]{padding:0;accent-color:var(--teal)}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--teal);flex:0 0 auto}
+label{display:block;font-weight:600;font-size:.88rem;margin:.6rem 0 .25rem;color:var(--muted)}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;align-content:flex-start}
+.row > *{flex:0 0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(17rem,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1.2rem;position:relative}
+a.card{display:block;text-decoration:none;color:inherit;transition:transform .15s,border-color .15s}
+a.card:hover{transform:translateY(-2px);border-color:var(--teal);color:inherit}
+:is(.card,.grid,.stats,.split,.notice,.lesson-body) + :is(.card,.grid,.stats,.split,.lesson-body){margin-top:1rem}
+:is(.grid,.stats) > :is(.card,.grid,.stats,.notice){margin-top:0;margin-bottom:0}
+.card p{color:var(--muted);font-size:.94rem}
+.card h3{color:var(--ink)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 20rem;gap:1.5rem;align-items:start}
+@media (max-width:900px){
+.split{grid-template-columns:minmax(0,1fr);gap:1rem}
+}
+.progress{height:8px;background:var(--card2);border-radius:99px;overflow:hidden}
+.progress > span{display:block;height:100%;background:linear-gradient(90deg,var(--teal),var(--green))}
+.notice{border-left:4px solid var(--amber);background:rgba(242,181,58,.08);padding:.8rem 1rem;border-radius:var(--radius-sm);margin:1rem 0}
+.notice.ok{border-color:var(--green);background:rgba(30,219,134,.08)}
+.notice.bad{border-color:var(--red);background:rgba(240,103,90,.08)}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.step{margin:.4rem 0}
+.step > *{display:flex;align-items:center;gap:.7rem;padding:.6rem .8rem;border-radius:var(--radius-sm);background:var(--bg2);border:1px solid var(--line);color:var(--ink);text-decoration:none}
+.step > a:hover{border-color:var(--teal);background:var(--teal-soft);color:var(--ink)}
+.step.now > a{border-color:var(--teal);background:var(--teal-soft)}
+@media (max-width:640px){
+.step > *{gap:.5rem;padding:.6rem}
+}
+.row .small.muted{align-self:center}
+@media print{
+body{background:#fff}
+}
+.rich img:is([style*="margin-left:auto"],[style*="margin-left: auto"],[style*="margin-right:auto"],[style*="margin-right: auto"]){display:block}
+figure[data-align="center"]{margin-left:auto;margin-right:auto;text-align:center}
+figure[data-align="right"]{margin-left:auto;text-align:right}
+@media (max-width:520px){
+.card > table{display:block;overflow-x:auto}
+.row > *{max-width:100%;overflow-wrap:anywhere}
+.row input{flex-shrink:1;min-width:0}
+}
+label.check{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);font-weight:600}
+.sim-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1rem;align-items:start}
+@media (max-width:1000px){
+.sim-grid{grid-template-columns:minmax(0,1fr)}
+}
+.trace{height:16rem;overflow-y:auto;background:var(--screen);border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:.78rem}
+.trace table td,.trace table th{padding:.2rem .5rem;border-bottom:1px solid var(--screen-line);white-space:nowrap}
+.trace th{position:sticky;top:0;background:var(--screen)}
+.hexio{font-family:var(--mono);background:var(--screen);border:1px solid var(--line);border-radius:8px;padding:.8rem;min-height:14rem;max-height:24rem;overflow-y:auto;font-size:.85rem}
+.hexio .req{color:var(--blue)}
+@media (prefers-reduced-motion:reduce){
+*{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius:3px;padding:0 .1em}
+@keyframes h-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+.nw-body :is(ul,ol){margin:0 0 1.3em;padding-left:1.5rem}
+.nw-body :is(th,td){border:0;border-bottom:1px solid var(--line);padding:.65rem .9rem}
+.nw-body tr:last-child > :is(td,th){border-bottom:0}
+@keyframes cm-in{from{background:var(--teal-soft)}to{background:transparent}}
+@keyframes cm-hl{0%,60%{background:var(--teal-soft);box-shadow:0 0 0 .35rem var(--teal-soft)}100%{background:transparent;box-shadow:0 0 0 .35rem transparent}}
+</style>
+<style>
+  /* inside the platform's page: no background or margin of its own */
+  html,body{background:transparent!important;margin:0;padding:0;min-height:0}
+  .sim-panel{box-shadow:none!important}
+</style>
+<script>
+  // light or dark like the platform (the panel itself keeps its dark instrument look)
+  (function(){
+    var ax = window.AUTOLAXY, set = function(t){ document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark"); };
+    if (ax){ set(ax.theme); ax.on(function(e){ set(e.theme); }); }
+  })();
+</script>
+</head>
+<body>
+<div id="sim" class="sim-panel" data-theme="dark"></div>
+<script>
+  /* Badges: the simulator marks what the learner did (Store.get().flags.x = true); the platform keeps it. */
+  window.Store = { get: function(){ return { flags: new Proxy({}, { set: function(o, k, v){ o[k] = v; if (v && window.AUTOLAXY && AUTOLAXY.flag) AUTOLAXY.flag(String(k)); return true; } }) }; }, save: function(){} };
+</script>
+<script>
+/* AUTOSAR Simulator (Classic Platform).
+   1. Connect SWC ports (sender-receiver) and generate the RTE (type + connection checks).
+   2. Map runnables to OS tasks and run a preemptive, priority-based schedule over 100 ms
+      to see CPU load, response times and deadline misses. */
+(function(){
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const IF = { VehicleSpeed:"If_Speed (float32 km/h)", TorqueRequest:"If_Torque (float32 Nm)", DoorState:"If_Door (uint8)" };
+  const SWCS = [
+    { k:"WheelSpeedSensor", prov:["VehicleSpeed"], req:[], run:"RE_ReadWheels", exec:0.6 },
+    { k:"DoorMonitor", prov:["DoorState"], req:[], run:"RE_ReadDoors", exec:0.4 },
+    { k:"CruiseControl", prov:["TorqueRequest"], req:["VehicleSpeed"], run:"RE_CruiseCtrl", exec:1.5 },
+    { k:"EngineTorque", prov:[], req:["TorqueRequest"], run:"RE_TorqueArb", exec:1.5 },
+    { k:"Dashboard", prov:[], req:["VehicleSpeed","DoorState"], run:"RE_UpdateDisplay", exec:4 },
+    { k:"Logger", prov:[], req:["VehicleSpeed"], run:"RE_LogData", exec:12 }
+  ];
+  const TASKS = { T5:{ p:5, prio:4 }, T10:{ p:10, prio:3 }, T20:{ p:20, prio:2 }, T50:{ p:50, prio:1 }, T100:{ p:100, prio:0 } };
+  let root, C, M, X, gen;
+
+  function fresh(){
+    C = {}; SWCS.forEach(s => s.req.forEach(r => C[s.k + "." + r] = ""));
+    M = { WheelSpeedSensor:"T10", DoorMonitor:"T100", CruiseControl:"T10", EngineTorque:"T10", Dashboard:"T20", Logger:"T100" };
+    X = Object.fromEntries(SWCS.map(s => [s.k, s.exec]));
+    gen = null;
+  }
+  const providers = () => SWCS.flatMap(s => s.prov.map(p => ({ id:s.k + "." + p, swc:s.k, port:p })));
+
+  function check(){
+    const errs = [], warns = [];
+    SWCS.forEach(s => s.req.forEach(r => {
+      const to = C[s.k + "." + r];
+      if (!to) errs.push(`Required port ${s.k}.${r} is not connected.`);
+      else { const pp = to.split(".")[1]; if (pp !== r) errs.push(`Type mismatch: ${s.k}.${r} expects ${IF[r]} but is connected to ${to} (${IF[pp]}).`); }
+    }));
+    // data consumers running faster than producers read stale data
+    SWCS.forEach(s => s.req.forEach(r => {
+      const to = C[s.k + "." + r]; if (!to) return;
+      const prod = to.split(".")[0];
+      if (TASKS[M[s.k]].p < TASKS[M[prod]].p) warns.push(`${s.k} runs every ${TASKS[M[s.k]].p} ms but ${prod} only updates ${r} every ${TASKS[M[prod]].p} ms: it re-reads the same value.`);
+    }));
+    return { errs, warns };
+  }
+
+  /* Simulate 100 ms of preemptive fixed-priority scheduling, 0.1 ms resolution. */
+  function schedule(){
+    const tasks = Object.entries(TASKS).map(([k,t]) => ({ k, ...t, exec: SWCS.filter(s => M[s.k] === k).reduce((a,s) => a + X[s.k], 0) })).filter(t => t.exec > 0);
+    const step = 0.1, trace = [], jobs = [], misses = [], resp = {};
+    for (let i = 0; i < 1000; i++){
+      const t = +(i*step).toFixed(1);
+      tasks.forEach(tk => {
+        if (Math.abs(t % tk.p) < 1e-6){
+          const open = jobs.find(j => j.k === tk.k && j.left > 1e-6);
+          if (open){ misses.push({ k:tk.k, t }); open.left = 0; } // overrun: activation lost
+          jobs.push({ k:tk.k, rel:t, left:tk.exec, prio:tk.prio });
+        }
+      });
+      const ready = jobs.filter(j => j.left > 1e-6).sort((a,b) => b.prio - a.prio);
+      const j = ready[0];
+      trace.push(j ? j.k : null);
+      if (j){ j.left -= step; if (j.left <= 1e-6){ const r = t + step - j.rel; resp[j.k] = Math.max(resp[j.k] || 0, r); } }
+    }
+    const load = tasks.reduce((a,t) => a + t.exec / t.p, 0) * 100;
+    return { tasks, trace, misses, resp, load };
+  }
+
+  function render(){
+    root.innerHTML = `
+<div class="sim-grid"><div>
+  <div class="card"><h3>1 · Connect the ports (sender–receiver)</h3>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))">${SWCS.map(s => `
+      <div style="background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:.7rem">
+        <b>${s.k}</b><div class="small mono muted">${s.run}()</div>
+        ${s.prov.map(p => `<div class="small" style="color:var(--green)">▶ provides <b>${p}</b></div>`).join("")}
+        ${s.req.map(r => `<label class="small" for="c-${s.k}-${r}">◀ requires ${r}</label>
+          <select id="c-${s.k}-${r}" data-c="${s.k}.${r}"><option value="">— not connected —</option>${providers().map(p => `<option value="${p.id}" ${C[s.k+"."+r]===p.id?'selected':''}>${p.id}</option>`).join("")}</select>`).join("")}
+      </div>`).join("")}</div>
+    <div class="row" style="margin-top:.8rem"><button id="xGen">⚙ Generate RTE</button></div>
+    <div id="xGenOut"></div>
+  </div>
+  <div class="card" style="margin-top:1rem"><h3>3 · Run the ECU for 100 ms</h3>
+    <canvas id="xGantt" width="900" height="230" style="width:100%;height:auto;background:#141A22;border-radius:8px" aria-label="Task schedule"></canvas>
+    <div id="xRun"></div>
+  </div>
+</div>
+<div class="card"><h3>2 · Map runnables to OS tasks</h3>
+  <p class="small">Shorter period = higher priority (rate-monotonic). Higher-priority tasks preempt lower ones.</p>
+  <table class="small"><tr><th>Runnable</th><th>Task</th><th>Exec (ms)</th></tr>
+  ${SWCS.map(s => `<tr><td>${s.run}</td>
+    <td><select data-m="${s.k}" aria-label="Task for ${s.run}">${Object.keys(TASKS).map(k => `<option ${M[s.k]===k?'selected':''}>${k}</option>`).join("")}</select></td>
+    <td><input type="number" data-x="${s.k}" min="0.1" max="40" step="0.1" value="${X[s.k]}" style="width:4.5rem" aria-label="Execution time of ${s.run}"></td></tr>`).join("")}</table>
+  <div id="xLoad" style="margin-top:.8rem"></div>
+  <p class="small muted">Try: move RE_LogData into T10, or raise RE_UpdateDisplay to 15 ms, and watch deadlines break.</p>
+</div></div>`;
+    root.querySelectorAll("[data-c]").forEach(s => s.onchange = () => { C[s.dataset.c] = s.value; gen = null; root.querySelector("#xGenOut").innerHTML = ""; });
+    root.querySelectorAll("[data-m]").forEach(s => s.onchange = () => { M[s.dataset.m] = s.value; run(); });
+    root.querySelectorAll("[data-x]").forEach(s => s.onchange = () => { X[s.dataset.x] = Math.max(0.1, Math.min(40, +s.value || 0.1)); run(); });
+    root.querySelector("#xGen").onclick = generate;
+    run();
+  }
+
+  function generate(){
+    const { errs, warns } = check(), out = root.querySelector("#xGenOut");
+    if (errs.length){ gen = null; out.innerHTML = `<div class="notice bad"><b>RTE generation failed</b><ul>${errs.map(e => `<li>${esc(e)}</li>`).join("")}</ul></div>`; return; }
+    gen = true;
+    const code = SWCS.map(s => `/* Rte_${s.k}.h */\n` +
+      s.req.map(r => `Std_ReturnType Rte_Read_${r}_value(${r === "DoorState" ? "uint8" : "float32"}* data);  /* from ${C[s.k+"."+r]} */`).concat(
+      s.prov.map(p => `Std_ReturnType Rte_Write_${p}_value(${p === "DoorState" ? "uint8" : "float32"} data);`)).join("\n") + `\nvoid ${s.run}(void);  /* mapped to ${M[s.k]} */`).join("\n\n");
+    out.innerHTML = `<div class="notice ok"><b>RTE generated.</b> Every SWC now reads and writes data only through these generated functions.</div>
+      ${warns.length ? `<div class="notice small">${warns.map(esc).join("<br>")}</div>` : ""}
+      <pre class="hexio" style="white-space:pre;min-height:0">${esc(code)}</pre>`;
+    Store.get().flags.autosarGen = true; Store.save();
+    run();
+  }
+
+  function run(){
+    const r = schedule(), ok = !r.misses.length;
+    root.querySelector("#xLoad").innerHTML = `<div class="row" style="justify-content:space-between"><b>CPU load</b><span class="mono">${r.load.toFixed(0)}%</span></div>
+      <div class="progress"><span style="width:${Math.min(100, r.load)}%;${r.load > 100 ? 'background:var(--red)' : r.load > 75 ? 'background:var(--amber)' : ''}"></span></div>
+      <table class="small" style="margin-top:.6rem"><tr><th>Task</th><th>Period</th><th>Load</th><th>Worst response</th></tr>
+      ${r.tasks.map(t => `<tr><td>${t.k}</td><td>${t.p} ms</td><td>${t.exec.toFixed(1)} ms</td><td style="color:${(r.resp[t.k]||Infinity) > t.p ? 'var(--red)' : 'inherit'}">${r.resp[t.k] ? r.resp[t.k].toFixed(1) + " ms" : "—"}</td></tr>`).join("")}</table>`;
+    drawGantt(r);
+    root.querySelector("#xRun").innerHTML = !gen ? `<p class="small muted">Generate the RTE first to see the data flow. The schedule below already shows timing.</p>` :
+      ok ? `<div class="notice ok">All tasks met their deadlines in 100 ms. CPU load ${r.load.toFixed(0)}%.</div>`
+         : `<div class="notice bad"><b>${r.misses.length} deadline miss(es)</b>: ${[...new Set(r.misses.map(m => m.k))].join(", ")} could not finish before its next activation. On a real ECU this means stale data or an OS error hook.</div>`;
+  }
+
+  function drawGantt(r){
+    const cv = root.querySelector("#xGantt"), c = cv.getContext("2d"), W = cv.width, H = cv.height, L = 60, rowH = 34;
+    c.clearRect(0,0,W,H);
+    const colors = { T5:"#F0675A", T10:"#F2B53A", T20:"#1DE9C3", T50:"#5AA8F0", T100:"#B48CF0" };
+    const rows = r.tasks.map(t => t.k);
+    c.font = "12px JetBrains Mono"; c.fillStyle = "#9DAEBB";
+    rows.forEach((k, i) => c.fillText(k, 8, 20 + i*rowH + 14));
+    const X = t => L + t/100 * (W - L - 10);
+    for (let t = 0; t <= 100; t += 10){ c.fillStyle = "#3A4757"; c.fillRect(X(t), 10, 1, rows.length*rowH); c.fillStyle = "#9DAEBB"; c.fillText(t + "", X(t) - 6, rows.length*rowH + 26); }
+    r.trace.forEach((k, i) => { if (!k) return; const row = rows.indexOf(k); c.fillStyle = colors[k]; c.fillRect(X(i*0.1), 16 + row*rowH, Math.max(1, X(0.1) - X(0) + .5), rowH - 12); });
+    r.tasks.forEach((t, row) => { for (let a = 0; a < 100; a += t.p){ c.fillStyle = "#ECF2F5"; c.fillRect(X(a), 12 + row*rowH, 2, 6); } });
+    r.misses.forEach(m => { const row = rows.indexOf(m.k); c.fillStyle = "#F0675A"; c.font = "bold 16px Archivo"; c.fillText("✕", X(m.t) - 5, 12 + row*rowH + 24); });
+    c.fillStyle = "#9DAEBB"; c.font = "12px Archivo"; c.fillText("ms", W - 30, rows.length*rowH + 26);
+  }
+
+  window.AutosarSim = {
+    mount(el){ root = el; fresh(); render(); },
+    unmount(){ root = null; }
+  };
+})();
+
+</script>
+<script>
+AutosarSim.mount(document.getElementById("sim"));
+</script>
+</body>
+</html>

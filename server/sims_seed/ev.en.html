@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Electric Vehicle Simulator</title>
+<!--
+  AUTOLAXY simulator "Electric Vehicle Simulator", English version. One file: its styles, its script.
+  Change it in any text editor (or ask an AI assistant to change it), then upload it in the admin site:
+  Simulators > Electric Vehicle Simulator > English > HTML file. The platform shows it inside the simulator's page.
+  It runs in a sandbox: window.AUTOLAXY gives the language, the theme and flag(name) (badges); see the starter file
+  /assets/simulator-starter.html for what a simulator file can use.
+-->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root,[data-theme="dark"]{--bg:#1C232D; --bg2:#232B37; --card:#28323F; --card2:#2F3A48; --line:#3A4757;
+  --ink:#ECF2F5; --muted:#9DAEBB; --teal:#1DE9C3; --green:#1EDB86; --amber:#F2B53A;
+  --red:#F0675A; --blue:#5AA8F0; --violet:#B99CF6;
+  --on-accent:#0D1A1A; --accent-hover:#7FF5DD; --topbar:rgba(28,35,45,.92);
+  --grid:#35414F; --base:#4C5A6B; --screen:#141A22; --screen-line:#1F2833; --shadow:rgba(0,0,0,.4);
+  --teal-soft:rgba(29,233,195,.12); --backdrop:rgba(5,10,15,.65);
+  color-scheme:dark;}
+:root{--radius:12px; --radius-sm:8px;}
+[data-theme="light"]{--bg:#F4F6F9; --bg2:#E9EEF3; --card:#FFFFFF; --card2:#F0F3F7; --line:#D2DBE4;
+  --ink:#16202A; --muted:#526070; --teal:#08806B; --green:#12804B; --amber:#9A6200;
+  --red:#C0392B; --blue:#1F6FBF; --violet:#6A44B5;
+  --on-accent:#FFFFFF; --accent-hover:#06604F; --topbar:rgba(255,255,255,.92);
+  --grid:#E1E7EE; --base:#AEB9C5; --screen:#EEF2F6; --screen-line:#DDE4EB; --shadow:rgba(20,32,42,.14);
+  --teal-soft:rgba(8,128,107,.1); --backdrop:rgba(20,32,42,.45);
+  color-scheme:light;}
+[data-theme] [data-theme="dark"]{background:var(--bg);color:var(--ink)}
+.sim-panel{border-radius:14px;padding:1rem}
+[data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
+@keyframes ax-spin{from{transform:rotate(-90deg) scale(.6);opacity:.3}to{transform:none;opacity:1}}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;scrollbar-gutter:stable}
+body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:"Archivo",system-ui,"Segoe UI",sans-serif;font-size:1rem;line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
+main{flex:1;outline:none}
+main:focus,main:focus-visible{outline:none}
+a{color:var(--teal)}
+a:hover{color:var(--accent-hover)}
+img{max-width:100%}
+h1,h2,h3,h4{line-height:1.15;margin:0 0 .5rem;font-stretch:92%}
+h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(1.4rem,3vw,1.9rem);font-weight:750}
+h3{font-size:1.15rem;font-weight:700}
+p{margin:.4rem 0 .8rem}
+.muted{color:var(--muted)}
+.small{font-size:.86rem}
+.mono{font-family:var(--mono)}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+button,.btn{font:inherit;font-weight:700;font-size:.93rem;background:var(--teal);color:var(--on-accent);border:0;padding:.55rem 1rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:.4rem;line-height:1.3;border-radius:var(--radius-sm)}
+button:hover,.btn:hover{filter:brightness(1.08);color:var(--on-accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.btn.ghost,button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.ghost:hover,button.ghost:hover{border-color:var(--teal);color:var(--teal)}
+button.small,.btn.small{padding:.3rem .65rem;font-size:.82rem}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:.5rem .7rem;width:100%}
+textarea{min-height:7rem;resize:vertical}
+input[type=range]{padding:0;accent-color:var(--teal)}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--teal);flex:0 0 auto}
+label{display:block;font-weight:600;font-size:.88rem;margin:.6rem 0 .25rem;color:var(--muted)}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;align-content:flex-start}
+.row > *{flex:0 0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1.2rem;position:relative}
+a.card{display:block;text-decoration:none;color:inherit;transition:transform .15s,border-color .15s}
+a.card:hover{transform:translateY(-2px);border-color:var(--teal);color:inherit}
+:is(.card,.grid,.stats,.split,.notice,.lesson-body) + :is(.card,.grid,.stats,.split,.lesson-body){margin-top:1rem}
+:is(.grid,.stats) > :is(.card,.grid,.stats,.notice){margin-top:0;margin-bottom:0}
+.card p{color:var(--muted);font-size:.94rem}
+.card h3{color:var(--ink)}
+.progress{height:8px;background:var(--card2);border-radius:99px;overflow:hidden}
+.progress > span{display:block;height:100%;background:linear-gradient(90deg,var(--teal),var(--green))}
+.stat{font-size:1.8rem;font-weight:800;color:var(--teal);line-height:1}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem}
+.notice{border-left:4px solid var(--amber);background:rgba(242,181,58,.08);padding:.8rem 1rem;border-radius:var(--radius-sm);margin:1rem 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.step{margin:.4rem 0}
+.step > *{display:flex;align-items:center;gap:.7rem;padding:.6rem .8rem;border-radius:var(--radius-sm);background:var(--bg2);border:1px solid var(--line);color:var(--ink);text-decoration:none}
+.step > a:hover{border-color:var(--teal);background:var(--teal-soft);color:var(--ink)}
+@media (max-width:640px){
+.step > *{gap:.5rem;padding:.6rem}
+}
+.row .small.muted{align-self:center}
+@media print{
+body{background:#fff}
+}
+.msg{max-width:85%;padding:.6rem .9rem;border-radius:12px;white-space:pre-wrap;font-size:.95rem}
+.rich img:is([style*="margin-left:auto"],[style*="margin-left: auto"],[style*="margin-right:auto"],[style*="margin-right: auto"]){display:block}
+figure[data-align="center"]{margin-left:auto;margin-right:auto;text-align:center}
+figure[data-align="right"]{margin-left:auto;text-align:right}
+@media (max-width:520px){
+.card > table{display:block;overflow-x:auto}
+.row > *{max-width:100%;overflow-wrap:anywhere}
+.row input{flex-shrink:1;min-width:0}
+}
+.sim-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1rem;align-items:start}
+@media (max-width:1000px){
+.sim-grid{grid-template-columns:minmax(0,1fr)}
+}
+canvas.chart{width:100%;height:220px;background:var(--bg2);border-radius:8px;border:1px solid var(--line)}
+@media (prefers-reduced-motion:reduce){
+*{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius:3px;padding:0 .1em}
+@keyframes h-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+.nw-body :is(ul,ol){margin:0 0 1.3em;padding-left:1.5rem}
+.nw-body :is(th,td){border:0;border-bottom:1px solid var(--line);padding:.65rem .9rem}
+.nw-body tr:last-child > :is(td,th){border-bottom:0}
+@keyframes cm-in{from{background:var(--teal-soft)}to{background:transparent}}
+@keyframes cm-hl{0%,60%{background:var(--teal-soft);box-shadow:0 0 0 .35rem var(--teal-soft)}100%{background:transparent;box-shadow:0 0 0 .35rem transparent}}
+.stat small{font-size:.55em;color:var(--muted);font-weight:700}
+</style>
+<style>
+  /* inside the platform's page: no background or margin of its own */
+  html,body{background:transparent!important;margin:0;padding:0;min-height:0}
+  .sim-panel{box-shadow:none!important}
+</style>
+<script>
+  // light or dark like the platform (the panel itself keeps its dark instrument look)
+  (function(){
+    var ax = window.AUTOLAXY, set = function(t){ document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark"); };
+    if (ax){ set(ax.theme); ax.on(function(e){ set(e.theme); }); }
+  })();
+</script>
+</head>
+<body>
+<div id="sim" class="sim-panel" data-theme="dark"></div>
+<script>
+  /* Badges: the simulator marks what the learner did (Store.get().flags.x = true); the platform keeps it. */
+  window.Store = { get: function(){ return { flags: new Proxy({}, { set: function(o, k, v){ o[k] = v; if (v && window.AUTOLAXY && AUTOLAXY.flag) AUTOLAXY.flag(String(k)); return true; } }) }; }, save: function(){} };
+</script>
+<script>
+/* Electric Vehicle Simulator: energy use, range and a simulated trip.
+   Simplified road-load model: aerodynamic drag + rolling resistance + auxiliaries,
+   with stop-and-go losses and regenerative braking for city driving. */
+(function(){
+  const G = 9.81, RHO = 1.2;
+  const CARS = {
+    compact:{ name:"Compact hatchback", mass:1600, cda:0.60, crr:0.009, kwh:58 },
+    sedan:  { name:"Aerodynamic sedan", mass:1850, cda:0.50, crr:0.008, kwh:75 },
+    suv:    { name:"Large SUV",          mass:2400, cda:0.90, crr:0.011, kwh:95 }
+  };
+  let root, P, timer;
+
+  function consumption(p, speedKmh){
+    const c = CARS[p.car], m = c.mass + p.load, v = speedKmh/3.6;
+    const eta = 0.88;
+    const aero = 0.5*RHO*c.cda*v*v*v/eta;
+    const roll = c.crr*m*G*v/eta;
+    let hvac = 0;
+    if (p.hvac){ if (p.temp < 20) hvac = Math.min(4500, (20-p.temp)*(p.heatpump ? 55 : 130)); else if (p.temp > 24) hvac = (p.temp-24)*140; }
+    const aux = 250 + hvac;
+    const perKm = w => w / Math.max(speedKmh, 1); // W ÷ km/h = Wh/km
+    let stops = 0;
+    if (p.mode === "city"){
+      const stopsPerKm = 2, ke = 0.5*m*v*v/3600; // Wh per stop
+      stops = stopsPerKm * ke * (1 - (p.regen ? 0.65 : 0)) / eta;
+    }
+    const parts = { aero:perKm(aero), roll:perKm(roll), aux:perKm(aux), stops };
+    const total = parts.aero + parts.roll + parts.aux + parts.stops;
+    return { parts, total };
+  }
+
+  function usableKwh(p){
+    const c = CARS[p.car];
+    const cold = p.temp < 10 ? 1 - (10 - p.temp)*0.007 : 1; // reduced usable capacity in the cold
+    return c.kwh * cold;
+  }
+
+  function render(){
+    root.innerHTML = `
+<div class="sim-grid">
+  <div>
+    <div class="stats" style="margin-bottom:1rem">
+      <div class="card"><div class="stat" id="eCons"></div><div class="muted small">Wh/km at current settings</div></div>
+      <div class="card"><div class="stat" id="eRange"></div><div class="muted small">Estimated range (km)</div></div>
+      <div class="card"><div class="stat" id="eSoc"></div><div class="muted small">Battery state of charge</div></div>
+      <div class="card"><div class="stat" id="eKm"></div><div class="muted small">Trip distance (km)</div></div>
+    </div>
+    <h3>Consumption versus speed</h3>
+    <canvas class="chart" id="eChart" width="900" height="260" aria-label="Chart of energy consumption against speed"></canvas>
+    <h3 style="margin-top:1rem">Where the energy goes</h3>
+    <div id="eParts"></div>
+    <div class="notice small" style="margin-top:1rem">Simplified teaching model. Real cars add drivetrain efficiency maps, battery heating, elevation and wind.</div>
+  </div>
+  <div class="card">
+    <h3>Vehicle and conditions</h3>
+    <label>Vehicle</label>
+    <select id="pCar">${Object.entries(CARS).map(([k,c])=>`<option value="${k}">${c.name} — ${c.kwh} kWh</option>`).join("")}</select>
+    <label>Speed: <span id="vSpeed"></span> km/h</label><input type="range" id="pSpeed" min="10" max="180" step="5">
+    <label>Driving</label>
+    <select id="pMode"><option value="steady">Steady speed (motorway)</option><option value="city">City — stop and go</option></select>
+    <label>Outside temperature: <span id="vTemp"></span> °C</label><input type="range" id="pTemp" min="-20" max="40" step="1">
+    <label>Extra load: <span id="vLoad"></span> kg</label><input type="range" id="pLoad" min="0" max="500" step="25">
+    <div class="row" style="margin:.7rem 0">
+      <label class="row" style="margin:0"><input type="checkbox" id="pHvac"> Climate control</label>
+      <label class="row" style="margin:0"><input type="checkbox" id="pHp"> Heat pump</label>
+      <label class="row" style="margin:0"><input type="checkbox" id="pRegen"> Regenerative braking</label>
+    </div>
+    <hr style="border-color:var(--line)">
+    <h3>Trip</h3>
+    <p class="small">Drive at these settings until the battery reaches 5%. Time runs 600× faster.</p>
+    <div class="row"><button id="pDrive">▶ Start trip</button><button class="ghost" id="pCharge">Recharge to 100%</button></div>
+    <div class="progress" style="margin-top:.8rem"><span id="pBar"></span></div>
+    <p class="small muted" id="pMsg"></p>
+  </div>
+</div>`;
+    const $ = id => root.querySelector("#"+id);
+    const set = () => {
+      P.car = $("pCar").value; P.speed = +$("pSpeed").value; P.mode = $("pMode").value; P.temp = +$("pTemp").value;
+      P.load = +$("pLoad").value; P.hvac = $("pHvac").checked; P.heatpump = $("pHp").checked; P.regen = $("pRegen").checked;
+      update();
+    };
+    $("pCar").value = P.car; $("pSpeed").value = P.speed; $("pMode").value = P.mode; $("pTemp").value = P.temp;
+    $("pLoad").value = P.load; $("pHvac").checked = P.hvac; $("pHp").checked = P.heatpump; $("pRegen").checked = P.regen;
+    root.querySelectorAll("input,select").forEach(el => el.addEventListener("input", set));
+    $("pDrive").onclick = () => timer ? stopTrip("Trip paused.") : startTrip();
+    $("pCharge").onclick = () => { stopTrip(""); P.soc = 1; P.km = 0; update(); };
+    update();
+  }
+
+  function update(){
+    const $ = id => root.querySelector("#"+id);
+    $("vSpeed").textContent = P.speed; $("vTemp").textContent = P.temp; $("vLoad").textContent = P.load;
+    const c = consumption(P, P.speed), kwh = usableKwh(P);
+    $("eCons").textContent = Math.round(c.total);
+    $("eRange").textContent = Math.round(kwh*1000*Math.max(0,P.soc-0.05)/c.total);
+    $("eSoc").textContent = Math.round(P.soc*100) + "%";
+    $("eKm").textContent = P.km.toFixed(1);
+    $("pBar").style.width = (P.soc*100) + "%";
+    const labels = { aero:"Aerodynamic drag", roll:"Rolling resistance", aux:"Climate & electronics", stops:"Stop-and-go losses" };
+    $("eParts").innerHTML = Object.entries(c.parts).filter(([,v]) => v > 0.05).map(([k,v]) => `
+      <div style="margin:.35rem 0"><div class="row" style="justify-content:space-between"><span>${labels[k]}</span><span class="mono small">${v.toFixed(0)} Wh/km · ${(v/c.total*100).toFixed(0)}%</span></div>
+      <div class="progress"><span style="width:${v/c.total*100}%"></span></div></div>`).join("");
+    drawChart();
+  }
+
+  function drawChart(){
+    const cv = root.querySelector("#eChart"), ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+    const pad = { l:56, r:20, t:16, b:40 };
+    ctx.clearRect(0,0,W,H);
+    const xs = []; for (let s = 10; s <= 180; s += 5) xs.push(s);
+    const ys = xs.map(s => consumption(P, s).total), yMax = Math.max(400, Math.ceil(Math.max(...ys)/100)*100);
+    const X = s => pad.l + (s-10)/170*(W-pad.l-pad.r), Y = v => H-pad.b - v/yMax*(H-pad.t-pad.b);
+    ctx.font = "13px Archivo, sans-serif"; ctx.fillStyle = "#9DAEBB"; ctx.strokeStyle = "#3A4757"; ctx.lineWidth = 1;
+    for (let v = 0; v <= yMax; v += yMax/4){ ctx.beginPath(); ctx.moveTo(pad.l, Y(v)); ctx.lineTo(W-pad.r, Y(v)); ctx.stroke(); ctx.fillText(Math.round(v), 12, Y(v)+4); }
+    for (let s = 20; s <= 180; s += 20) ctx.fillText(s, X(s)-8, H-pad.b+20);
+    ctx.fillText("km/h", W-pad.r-34, H-6); ctx.fillText("Wh/km", 8, 12);
+    ctx.strokeStyle = "#1DE9C3"; ctx.lineWidth = 3; ctx.beginPath();
+    xs.forEach((s,i) => i ? ctx.lineTo(X(s), Y(ys[i])) : ctx.moveTo(X(s), Y(ys[i]))); ctx.stroke();
+    const cur = consumption(P, P.speed).total;
+    ctx.fillStyle = "#F2B53A"; ctx.beginPath(); ctx.arc(X(P.speed), Y(cur), 7, 0, 7); ctx.fill();
+    ctx.fillText(`${P.speed} km/h → ${Math.round(cur)} Wh/km`, Math.min(X(P.speed)+10, W-200), Y(cur)-12);
+  }
+
+  function startTrip(){
+    if (P.soc <= 0.05){ root.querySelector("#pMsg").textContent = "Battery at reserve. Recharge first."; return; }
+    root.querySelector("#pDrive").textContent = "⏸ Pause trip";
+    Store.get().flags.evRun = true; Store.save();
+    timer = setInterval(() => {
+      const hours = 0.1*600/3600; // 100 ms real × 600
+      const km = P.speed * hours, wh = consumption(P, P.speed).total * km;
+      P.soc -= wh/1000/usableKwh(P); P.km += km;
+      if (P.soc <= 0.05){ P.soc = 0.05; stopTrip(`Reserve reached after ${P.km.toFixed(0)} km. Try a lower speed or a warmer day.`); }
+      update();
+    }, 100);
+  }
+  function stopTrip(msg){
+    clearInterval(timer); timer = null;
+    if (root){ root.querySelector("#pDrive").textContent = "▶ Start trip"; root.querySelector("#pMsg").textContent = msg; }
+  }
+
+  window.EvSim = {
+    mount(el){ root = el; P = { car:"compact", speed:110, mode:"steady", temp:15, load:75, hvac:true, heatpump:false, regen:true, soc:1, km:0 }; render(); },
+    unmount(){ clearInterval(timer); timer = null; root = null; }
+  };
+})();
+
+</script>
+<script>
+EvSim.mount(document.getElementById("sim"));
+</script>
+</body>
+</html>

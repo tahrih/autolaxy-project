@@ -19,7 +19,7 @@
     [/^\/lesson\/([\w-]+)\/(\d+)\/(\d+)$/, lessonPage], [/^\/quiz\/([\w-]+)\/(\d+)(?:\/(\d+))?$/, quizPage],
     [/^\/exam\/([\w-]+)$/, examPage], [/^\/certificate\/([\w-]+)$/, certificatePage],
     [/^\/news$/, newsPage], [/^\/article\/([\w-]+)$/, id => location.replace("/news/" + id)],   // articles have their own pages (server/news.py)
-    [/^\/simulators$/, simulatorsPage], [/^\/sim\/(can|ev|diag|gateway|arch|fusa|adas|autosar)$/, simPage],
+    [/^\/simulators$/, simulatorsPage], [/^\/sim\/([\w-]+)$/, simPage],
     [/^\/community$/, communityPage], [/^\/thread\/([\w-]+)$/, threadPage],
     [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
     [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
@@ -45,7 +45,7 @@
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
       serverCfg = { google:false, linkedin:false, devLogin:false, offline:true }; Store.useAccount(null);
     }
-    await Promise.all([loadCourses(), loadNews()]);
+    await Promise.all([loadCourses(), loadNews(), loadSims()]);
   }
 
   /* Switch to the signed-in account (null: guest), with its progress saved on the server and the language saved with it:
@@ -61,6 +61,18 @@
   async function loadNews(){
     try { AX.news = (await api("GET", "/api/news")).articles || []; } catch(e){ AX.news = []; }
   }
+  /* Simulators, in the order the admin chose (server/sims.py): HTML files, one per language, uploaded in the admin site
+     and shown in a sandboxed frame inside the page (simPage). Admins also get the hidden ones. */
+  async function loadSims(){
+    try { AX.sims = (await api("GET", "/api/sims")).sims || []; } catch(e){ AX.sims = []; }
+  }
+  const liveSims = () => (AX.sims || []).filter(s => s.published);
+  /* A simulator's texts in the visitor's language, else in English (written by the admin: not translated again).
+     key: title, desc, intro. html = escaped for a page. */
+  const simText = (s, key, html = true) => {
+    const t = ((s.texts || {})[I18N.lang] || {})[key] || s[key] || "";
+    return !html ? t : t ? `<span translate="no">${esc(t)}</span>` : "";
+  };
   /* English articles are for every visitor; an article in another language only for visitors using it. */
   const newsFor = () => (AX.news || []).filter(n => n.lang === "en" || n.lang === I18N.lang || !n.lang);
 
@@ -139,7 +151,7 @@
     track("page_view", { path });
     const hit = routes.find(([re]) => re.test(path));
     const args = hit ? path.match(hit[0]).slice(1) : [];
-    app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path) || path === "/news");   // course content uses more of the screen
+    app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path));   // course content uses more of the screen
     (hit ? hit[1] : notFound)(...args);
     document.querySelectorAll(".mainnav a").forEach(a => {
       const seg = a.getAttribute("href").slice(2);
@@ -243,7 +255,7 @@
       ["🧪","Practise","Try what you learned in simulators that run in your browser: CAN, EV, diagnostics, ADAS and more."],
       ["🚀","Get certified & hired","Earn a certificate anyone can check, then find the roles that need your new skills."]
     ];
-    const stats = [[AX.sims.length, "Simulators"], [AX.roles.length, "Career roadmaps"], [Object.keys(AX.levels).length, "Learning levels"], [4, "Languages"]];
+    const stats = [[liveSims().length, "Simulators"], [AX.roles.length, "Career roadmaps"], [Object.keys(AX.levels).length, "Learning levels"], [4, "Languages"]];
     const inProgress = AX.courses.filter(c => Store.percent(c) > 0 && !(Store.prog(c.id)||{}).certifiedAt);
     // the courses the admin chose for the home page (at most 6, in their order), those that exist in the visitor's
     // language and are published; never chosen: the newest published courses
@@ -260,7 +272,7 @@
     <p class="lede">AUTOLAXY helps enthusiasts, students, graduates and professionals discover the automotive industry, build real skills and find their next role — anywhere in the world.</p>
     <div class="row h-cta">
       ${u ? `<a class="btn big" href="#/academy">Continue learning</a>` : `<a class="btn big" href="#/profile?mode=signup">Sign up — it's free</a>`}
-      <a class="btn ghost big" href="#/sim/can">Try the CAN simulator</a>
+      ${liveSims().some(s => s.id === "can") ? `<a class="btn ghost big" href="#/sim/can">Try the CAN simulator</a>` : `<a class="btn ghost big" href="#/simulators">Simulators</a>`}
     </div>
     <ul class="h-trust">
       <li><span aria-hidden="true">✓</span> <span>Free to start</span></li>
@@ -305,7 +317,7 @@ ${featured.length ? `<section class="section">
 <section class="section">
   <div class="h-head row"><div><p class="h-kicker">Hands-on</p><h2>Learn by doing</h2></div><a class="h-more" href="#/simulators">See all simulators →</a></div>
   <div class="h-sims">
-    ${AX.sims.map(s => `<a class="h-sim" href="#/sim/${s.id}"><span class="h-si" aria-hidden="true">${s.icon}</span><span class="h-sim-t">${s.title}</span><span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span></a>`).join("")}
+    ${liveSims().slice(0, 8).map(s => `<a class="h-sim" href="#/sim/${esc(s.id)}"><span class="h-si" aria-hidden="true">${esc(s.icon)}</span><span class="h-sim-t">${simText(s, "title")}</span><span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span></a>`).join("")}
   </div>
 </section>
 
@@ -968,7 +980,7 @@ ${featured.length ? `<section class="section">
 
   /* #/news?page=N&cat=C: NEWS_PER_PAGE articles a page (on page 1 the first one is the large lead card).
      Page and category live in the address, so links, Back and reloading keep them. */
-  const NEWS_PER_PAGE = 12;
+  const NEWS_PER_PAGE = 12, NEWS_FIRST_PAGE = 13;   // 3 cards a row: page 1 = lead + 3 headlines + 9, the others 12
   const newsHref = (cat, page) => {
     const q = new URLSearchParams();
     if (cat) q.set("cat", cat);
@@ -996,9 +1008,10 @@ ${featured.length ? `<section class="section">
     const list = newsFor(), cats = [...new Set(list.map(n => n.cat))];
     const q = new URLSearchParams(location.hash.split("?")[1] || "");
     const cat = cats.includes(q.get("cat")) ? q.get("cat") : "";
-    const items = list.filter(n => !cat || n.cat === cat), pages = Math.max(1, Math.ceil(items.length / NEWS_PER_PAGE));
+    const items = list.filter(n => !cat || n.cat === cat), pages = 1 + Math.max(0, Math.ceil((items.length - NEWS_FIRST_PAGE) / NEWS_PER_PAGE));
     const page = Math.min(pages, Math.max(1, parseInt(q.get("page"), 10) || 1));
-    const shown = items.slice((page - 1) * NEWS_PER_PAGE, page * NEWS_PER_PAGE);
+    const from = page === 1 ? 0 : NEWS_FIRST_PAGE + (page - 2) * NEWS_PER_PAGE;
+    const shown = items.slice(from, from + (page === 1 ? NEWS_FIRST_PAGE : NEWS_PER_PAGE));
     // Page 1: the lead story with the next three headlines beside it, then the grid. Other pages: the grid only.
     const grid = list => list.length ? `<div class="nw-grid">${list.map(n => newsCard(n)).join("")}</div>` : "";
     const side = page === 1 ? shown.slice(1, 4) : [];
@@ -1017,36 +1030,56 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- simulators ---------- */
-  const SIMS = AX.sims;
+  /* Edited in the admin site (admin.html#/sims, server/sims.py). The file runs in a sandboxed frame without a box of its
+     own: js/sim-frame.js tells its height (unless the admin set one) and the badges it gives (SIM_FLAGS, js/store.js). */
+  const SIM_FLAGS = ["canFault", "evRun", "diagClear", "gatewayDone", "archFeature", "fusaAll", "adasRun", "autosarGen"];
+  const simTags = s => `<span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span>${s.published ? "" : ` <span class="tag">Hidden</span>`}`;
   function simulatorsPage(){
     setTitle("Simulators");
-    render(head("Automotive Simulators", "Instead of only watching videos, interact with automotive systems — without expensive equipment.") + `
-      <div class="grid">${SIMS.map(s => s.soon
-        ? `<div class="card" style="opacity:.6"><span class="icon">${s.icon}</span><h3>${s.title}</h3><div class="tags"><span class="tag">Coming soon</span></div><p>${s.desc}</p></div>`
-        : `<a class="card" href="#/sim/${s.id}"><span class="icon">${s.icon}</span><h3>${s.title}</h3><div class="tags"><span class="tag ${s.free?'free':'premium'}">${s.free?'Free':'Premium'}</span></div><p>${s.desc}</p></a>`).join("")}</div>`);
+    const list = AX.sims || [];
+    render(head("Automotive Simulators", "Instead of only watching videos, interact with automotive systems — without expensive equipment.") + (list.length
+      ? `<div class="grid">${list.map(s => `<a class="card sim-card ${s.image ? "has-img" : ""}" href="#/sim/${esc(s.id)}">
+          ${s.image ? `<img class="sim-card-img" src="${esc(s.image)}" alt="" loading="lazy">` : ""}
+          <span class="icon" aria-hidden="true">${esc(s.icon)}</span><h3>${simText(s, "title")}</h3><div class="tags">${simTags(s)}</div><p>${simText(s, "desc")}</p></a>`).join("")}</div>`
+      : `<div class="card"><p class="muted">No simulator is available yet. Come back soon.</p></div>`));
   }
   function simPage(id){
-    const s = SIMS.find(x => x.id === id);
-    setTitle(s.title);
+    const s = (AX.sims || []).find(x => x.id === id);
+    if (!s) return notFound();
+    setTitle(simText(s, "title", false));
+    const title = `<span aria-hidden="true">${esc(s.icon)}</span> ${simText(s, "title")}`, crumbs = `<a href="#/simulators">Simulators</a>`;
+    const intro = simText(s, "intro") || simText(s, "desc");
     if (!s.free && !Store.isPremium()){
-      render(head(`${s.icon} ${s.title}`, s.desc, `<a href="#/simulators">Simulators</a>`) + `<div class="notice">Advanced simulators are part of Premium. <a href="#/pricing">See plans</a> — in this prototype you can switch plans for free.</div>`);
+      render(head(title, simText(s, "desc"), crumbs) + `<div class="notice">Advanced simulators are part of Premium. <a href="#/pricing">See plans</a> — in this prototype you can switch plans for free.</div>`);
       return;
     }
-    const intro = {
-      can:"Three ECUs share one bus. Change engine speed, watch the frames in the trace, then disconnect an ECU or corrupt a CRC and see how the network reacts.",
-      ev:"Change the conditions and watch consumption and range update. Then run a trip until the battery reaches reserve.",
-      diag:"Send UDS requests to the engine ECU, inject a fault, read the trouble codes and clear them.",
-      gateway:"The instrument cluster sits on the slow body CAN but needs data from the powertrain CAN. Build the gateway routing table to meet every goal.",
-      arch:"The same car wired three ways. Switch architecture, then add a new feature and compare what it costs.",
-      fusa:"First rate hazards to find their ASIL. Then inject faults into an electric power steering system and add safety mechanisms until every fault ends safely.",
-      adas:"Pick a scenario and the weather, choose sensors and functions, then run it. Can the car stop in time?",
-      autosar:"Connect the software components, generate the RTE, then map runnables to OS tasks and check the timing."
-    }[id];
-    render(head(`${s.icon} ${s.title}`, intro, `<a href="#/simulators">Simulators</a>`) + `<div id="sim" class="sim-panel" data-theme="dark"></div>`);
-    const mod = { can:CanSim, ev:EvSim, diag:DiagSim, gateway:GatewaySim, arch:ArchSim, fusa:FusaSim, adas:AdasSim, autosar:AutosarSim }[id];
-    mod.mount(document.getElementById("sim"));
-    track("sim_open", { sim:id });
-    cleanup = () => mod.unmount();
+    // Premium files are checked by the server too: it needs the account, and the plan chosen in this browser saved
+    if (!s.free && !st().user){
+      render(head(title, intro, crumbs) + `<div class="notice"><span>The Premium simulators need an account.</span> <a href="#/profile">Log in</a></div>`);
+      return;
+    }
+    if (!(s.langs || []).length){
+      render(head(title, intro, crumbs) + `<div class="notice">This simulator has no file yet.</div>`);
+      return;
+    }
+    render(head(title, intro, crumbs) + (s.published ? "" : `<div class="notice small">This simulator is hidden: only admins can open it.</div>`) +
+      `<iframe class="sim-embed" id="simFrame" title="${esc(simText(s, "title", false))}" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock"
+        referrerpolicy="same-origin" style="height:${s.height > 0 ? s.height : 600}px"></iframe>`);
+    const frame = document.getElementById("simFrame"), my = seq;
+    const onMsg = e => {
+      const d = e.source === frame.contentWindow && e.data;
+      if (!d) return;
+      if (d.autolaxy === "height" && !(s.height > 0)){ const h = Math.round(+d.height); if (h > 0) frame.style.height = Math.min(Math.max(h, 150), 6000) + "px"; }
+      if (d.autolaxy === "flag" && SIM_FLAGS.includes(d.name) && !st().flags[d.name]){ st().flags[d.name] = true; Store.save(); }
+    };
+    const onTheme = () => { if (frame.contentWindow) frame.contentWindow.postMessage({ autolaxy:"theme", theme:AXTheme.get() }, "*"); };
+    addEventListener("message", onMsg); addEventListener("ax-theme", onTheme);
+    cleanup = () => { removeEventListener("message", onMsg); removeEventListener("ax-theme", onTheme); };
+    (s.free ? Promise.resolve() : Store.flush().catch(() => {})).then(() => {
+      if (!still(my)) return;
+      frame.src = `${s.src}&lang=${encodeURIComponent(I18N.lang)}&theme=${AXTheme.get()}`;
+      track("sim_open", { sim:id });
+    });
   }
 
   /* ---------- community ---------- */
@@ -1571,8 +1604,8 @@ ${featured.length ? `<section class="section">
           <span class="small muted" translate="no">${esc(c.title)} › ${esc(ch.title)}</span>${text ? `<p class="small" translate="no">${snippet(text, words)}</p>` : ""}</a>`);
       })));
       add("Lessons", lessons);
-      add("Simulators", AX.sims.filter(s => !s.soon && has(both(s.title, s.desc))).map(s =>
-        `<a class="search-hit" href="#/sim/${s.id}"><b><span aria-hidden="true">${s.icon}</span> ${s.title}</b><p class="small">${s.desc}</p></a>`));
+      add("Simulators", liveSims().filter(s => has([s.title, s.desc, simText(s, "title", false), simText(s, "desc", false)].join(" "))).map(s =>
+        `<a class="search-hit" href="#/sim/${esc(s.id)}"><b><span aria-hidden="true">${esc(s.icon)}</span> ${simText(s, "title")}</b><p class="small">${simText(s, "desc")}</p></a>`));
       add("News", newsFor().filter(n => has(n.title + " " + n.summary + " " + both(n.cat))).map(n =>
         `<a class="search-hit" href="/news/${esc(n.id)}"><b translate="no">${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
       add("Discussions", forum.filter(t => has(t.title + " " + both(t.cat))).map(t =>
