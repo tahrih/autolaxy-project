@@ -20,15 +20,17 @@
     [/^\/exam\/([\w-]+)$/, examPage], [/^\/certificate\/([\w-]+)$/, certificatePage],
     [/^\/news$/, newsPage], [/^\/article\/([\w-]+)$/, id => location.replace("/news/" + id)],   // articles have their own pages (server/news.py)
     [/^\/simulators$/, simulatorsPage], [/^\/sim\/([\w-]+)$/, simPage],
-    [/^\/community$/, communityPage], [/^\/thread\/([\w-]+)$/, threadPage],
+    [/^\/community$/, communityPage], [/^\/community\/new$/, composePage], [/^\/space\/([\w-]+)$/, spacePage],
+    [/^\/thread\/([\w-]+)$/, threadPage], [/^\/member\/(\w+)$/, memberPage],
     [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
+    [/^\/auth$/, authLinkPage], [/^\/confirm$/, confirmPage],
     [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
     [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
     [/^\/admin(\/.*)?$/, () => { location.replace("/admin.html"); }]
   ];
 
   /* ---------- server API ---------- */
-  let serverCfg = { google:false, linkedin:false, devLogin:false, offline:false };
+  let serverCfg = { google:false, github:false, email:false, devLogin:false, offline:false };
   async function api(method, url, body){
     const r = await fetch(url, { method, credentials:"same-origin",
       headers:{ "X-Requested-With":"autolaxy", ...(body ? { "Content-Type":"application/json" } : {}) },
@@ -43,7 +45,7 @@
       serverCfg = cfg; await useMe(me);
     } catch(e){
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
-      serverCfg = { google:false, linkedin:false, devLogin:false, offline:true }; Store.useAccount(null);
+      serverCfg = { google:false, github:false, email:false, devLogin:false, offline:true }; Store.useAccount(null);
     }
     await Promise.all([loadCourses(), loadNews(), loadSims()]);
   }
@@ -156,7 +158,7 @@
     document.querySelectorAll(".mainnav a").forEach(a => {
       const seg = a.getAttribute("href").slice(2);
       a.classList.toggle("active", path.startsWith("/" + seg) || (seg === "academy" && /^\/(course|lesson|quiz|exam|certificate)/.test(path))
-        || (seg === "simulators" && path.startsWith("/sim/")) || (seg === "news" && path.startsWith("/article")) || (seg === "community" && path.startsWith("/thread"))
+        || (seg === "simulators" && path.startsWith("/sim/")) || (seg === "news" && path.startsWith("/article")) || (seg === "community" && /^\/(thread|space|member)\//.test(path))
         || (seg === "challenges" && path.startsWith("/challenge")));
     });
     document.getElementById("mainNav").classList.remove("open");
@@ -194,6 +196,7 @@
     AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(),
       plan: plan ? plan.name : "Free" } : null);
     if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
+    confirmBar();
   }
   async function signOut(){
     try { await api("POST", "/auth/logout"); } catch(e){}
@@ -213,7 +216,7 @@
     if (/^\/course\//.test(path)) return "#/academy";
     if (/^\/article\//.test(path)) return "#/news";
     if (/^\/sim\//.test(path)) return "#/simulators";
-    if (/^\/thread\//.test(path)) return "#/community";
+    if (/^\/(thread|space|member|community)\//.test(path)) return "#/community";
     if (/^\/challenge\//.test(path)) return "#/challenges";
     if (/^\/verify\//.test(path)) return "#/verify";
     return "#/";
@@ -436,6 +439,7 @@ ${featured.length ? `<section class="section">
     const go = (href, text) => `<a class="btn big" href="${href}">${text} <span aria-hidden="true">›</span></a>`;
     if (p.certifiedAt) return box("Well done!", "You finished this course.", go(`#/certificate/${c.id}`, "View certificate"));
     if (!steps.length) return "";
+    if (allDone && mustConfirm() && !(c.premium && !Store.isPremium())) return box("One step before your certificate", "Confirm your account", go("#/profile", "Confirm my account"));
     if (allDone) return hasExam ? box("Last step", "Final exam", go(`#/exam/${c.id}`, "Start the exam"))
       : c.premium && !Store.isPremium() ? "" : box("You completed every lesson.", "Your certificate is ready.", `<button type="button" class="big" id="getCertTop">Get my certificate</button>`);
     const n = steps.filter(s => s.done).length, href = nextStep(c), s = steps.find(x => x.href === href); if (!s) return "";
@@ -480,12 +484,14 @@ ${featured.length ? `<section class="section">
       }).join("") + (hasExam ? `
         <div class="card"><h3>🎓 Final examination</h3>
           ${p.certifiedAt ? `<p>${p.exam != null ? `Passed with ${Math.round(p.exam*100)}%.` : "Course completed."}</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
+            : allDone && mustConfirm() ? `<p>You finished every chapter. Confirm your account to take the exam: your certificate shows your confirmed name.</p><a class="btn" href="#/profile">Confirm my account</a>`
             : allDone ? `<p>You finished every chapter. Score 70% or more to earn your certificate.</p><a class="btn" href="#/exam/${id}">Start the exam</a>`
             : `<p class="muted">Finish every chapter to open the exam.</p>`}
         </div>` : `
         <div class="card"><h3>🎓 Certificate</h3>
           ${p.certifiedAt ? `<p>Course completed.</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
-            : allDone ? `<p>You completed every lesson.</p>${c.premium && !Store.isPremium() ? `<a class="btn" href="#/pricing">Upgrade to get the certificate</a>` : `<button id="getCert">Get my certificate</button>`}`
+            : allDone ? `<p>You completed every lesson.</p>${c.premium && !Store.isPremium() ? `<a class="btn" href="#/pricing">Upgrade to get the certificate</a>`
+              : mustConfirm() ? `<p class="small">Confirm your account to get it: your certificate shows your confirmed name.</p><a class="btn" href="#/profile">Confirm my account</a>` : `<button id="getCert">Get my certificate</button>`}`
             : `<p class="muted">Complete every lesson to earn your certificate.</p>`}
         </div>`);
     }
@@ -860,6 +866,10 @@ ${featured.length ? `<section class="section">
     setTitle("Exam: " + c.title);
     const a = p.certifiedAt ? null : Store.attempts(p, "exam");   // once passed, no limit
     const top = head(`Final exam — ${esc(c.title)}`, `${qs.length} questions. 70% to pass.`, `<a href="#/course/${id}">${esc(c.title)}</a>`);
+    if (mustConfirm()){   // the server issues no certificate before the account is confirmed (no attempt is used meanwhile)
+      render(top + confirmBox("The final exam gives your certificate, which shows your confirmed name.") + `<div class="row"><a class="btn ghost" href="#/course/${id}">Back to course</a></div>`);
+      return bindConfirm();
+    }
     const again = () => { examPage(id); scrollTo(0, 0); };   // a new attempt: questions and answers in a new order
     const locked = until => {
       render(top + lockNotice("exam", until) + `<div class="row"><a class="btn ghost" href="#/course/${id}">Review the course</a></div>`);
@@ -906,7 +916,18 @@ ${featured.length ? `<section class="section">
     const c = course(id), p = Store.prog(id);
     if (!c || !p || !p.certifiedAt) return otherLanguageCourse(id) || notFound();
     setTitle("Certificate");
-    const name = st().user ? st().user.name : "AUTOLAXY Learner";
+    // a certificate shows the member's confirmed name: none for visitors, none before the account is confirmed
+    // (one the server issued earlier stays valid)
+    if (!st().user){
+      render(head("Certificate", "", `<a href="#/course/${id}">${esc(c.title)}</a>`) + `<div class="notice"><span>Log in and confirm your account to receive your certificate: it shows your name and an ID anyone can check.</span>
+        <a href="#/profile">Log in</a></div>`);
+      return;
+    }
+    if (!p.cert && mustConfirm()){
+      render(head("Certificate", "", `<a href="#/course/${id}">${esc(c.title)}</a>`) + confirmBox("Your certificate shows your confirmed name."));
+      return bindConfirm();
+    }
+    const name = st().user.name;
     const certId = p.cert || "AX-" + id.toUpperCase().slice(0,4) + "-" + p.certifiedAt.replace(/-/g,"");
     const link = p.cert ? location.origin + "/#/verify/" + p.cert : "";
     const hasExam = examQuestions(c).length > 0;
@@ -1083,93 +1104,498 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- community ---------- */
-  /* The forum is shared by every member and kept on the server. */
-  const countPost = () => { const f = st().flags; f.posts = (f.posts || 0) + 1; };
+  /* Communities that members join, posts (questions, discussions, news, resources, projects) and their answers, votes,
+     follows, reports, and the review of posts with links (server/community.py). Admins moderate in admin.html#/community. */
+  const CM_KINDS = [["question", "❓", "Question"], ["discussion", "💬", "Discussion"], ["news", "📰", "News & updates"],
+    ["resource", "📎", "Resource"], ["project", "🚀", "Project"], ["announcement", "📣", "Announcement"]];
+  const cmKind = k => CM_KINDS.find(x => x[0] === k) || CM_KINDS[1];
+  const CM_REASONS = [["offensive", "Offensive or hateful language"], ["spam", "Spam or advertising"], ["harassment", "Harassment or a personal attack"],
+    ["misinformation", "False or dangerous information"], ["offtopic", "Off-topic"], ["other", "Something else"]];
+  const CM_RULES = ["Be respectful: no insults, hate speech or personal attacks.", "Stay on topic: vehicles, engineering, learning and careers.",
+    "No advertising or spam. Posts with links are checked by an admin before they are shown.", "Share knowledge you can stand behind, and name your sources.",
+    "Never post personal data, yours or anyone else's.", "Report posts that break these rules: an admin will look at them."];
+  const CM_LEVELS = [[0, "Newcomer"], [20, "Contributor"], [100, "Expert"], [300, "Mentor"]];   // as community.LEVELS
+  // links in a text: the same rule as community.LINK_RE (a post with one waits for an admin)
+  const CM_TLDS = "com|net|org|io|co|info|biz|me|ly|gg|xyz|app|dev|site|online|shop|store|link|click|top|live|pro|club|ru|cn|de|fr|es|it|nl|pl|uk|us|eu|tk|ml|ga|cf|in|tv|cc|ws|to|so|ai|ma|dz|tn|eg|sa|ae|tr|br|mx|ar|ca|au|jp|kr";
+  const CM_LINK = new RegExp(`(?:https?://|www\\.)[^\\s<>"']+|(?<![\\w@.-])(?:[a-z0-9-]{1,63}\\.)+(?:${CM_TLDS})(?![\\w-])|[\\w.+-]+@(?:[a-z0-9-]{1,63}\\.)+(?:${CM_TLDS})(?![\\w-])`, "gi");
+  let cmData = null;   // the last overview (communities, my standing, rules)
+  const cmLoad = () => api("GET", "/api/community").then(r => (cmData = r));
+  const cmSpace = id => (cmData && cmData.spaces.find(s => s.id === id)) || null;
+  const spaceText = (s, k) => { const l = I18N.lang, v = l !== "en" && s.texts && s.texts[l] && s.texts[l][k]; return v || s[k]; };
+  const spaceName = s => s ? `<span translate="no">${esc(spaceText(s, "name"))}</span>` : "";
+  const agoT = t => {
+    const s = Date.now() / 1000 - t, rtf = new Intl.RelativeTimeFormat(I18N.locale(), { numeric:"auto" });
+    for (const [u, n] of [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]])
+      if (s >= n) return rtf.format(-Math.floor(s / n), u);
+    return rtf.format(0, "second");
+  };
+  const when = t => `<time datetime="${new Date(t * 1000).toISOString()}" title="${esc(new Date(t * 1000).toLocaleString(I18N.locale()))}">${esc(agoT(t))}</time>`;
+  const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  const avatar = (name, key, big) => `<span class="cm-av${big ? " big" : ""}" style="--h:${hue(key || name)}" aria-hidden="true">${esc((String(name || "?").trim()[0] || "?").toUpperCase())}</span>`;
+  // the author's name (a link to their page when they are a member), their level, and the team badge
+  const who = (p, withAv = true) => `<span class="cm-who">${withAv ? avatar(p.author, p.ah) : ""}${p.ah ? `<a href="#/member/${esc(p.ah)}" translate="no">${esc(p.author)}</a>` : `<b translate="no">${esc(p.author)}</b>`}
+    ${p.team ? `<span class="cm-badge team">Team</span>` : p.level ? `<span class="cm-badge lv-${esc(p.level.toLowerCase())}" title="${esc(I18N.t("{0} reputation points").replace("{0}", p.rep))}">${esc(p.level)}</span>` : ""}</span>`;
+  const statusTag = p => p.status === "pending" ? `<span class="tag cm-pending">⏳ Waiting for review</span>` : p.status === "removed" ? `<span class="tag cm-removed">Removed by an admin</span>` : "";
+
+  /* A post's text: paragraphs, **bold**, `code`, ```code blocks``` and links (https://… and www.…). Posts with links
+     are only shown to everyone after an admin approved them; the links get rel="nofollow ugc". */
+  function postHtml(text){
+    const parts = String(text || "").split(/```[^\n]*\n?([\s\S]*?)(?:```|$)/);
+    return parts.map((part, i) => {
+      if (i % 2) return part.trim() ? `<pre class="cm-code"><code>${esc(part.replace(/\n$/, ""))}</code></pre>` : "";
+      return part.split(/\n{2,}/).map(p => p.trim()).filter(Boolean).map(p => {
+        let h = esc(p).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+        h = h.replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<]+?)(?=[.,;:!?)]*(?:\s|$|<))/g, (m, pre, url) =>
+          `${pre}<a href="${url.startsWith("www.") ? "https://" + url : url}" target="_blank" rel="nofollow ugc noopener noreferrer">${url}</a>`);
+        return `<p>${h.replace(/\n/g, "<br>")}</p>`;
+      }).join("");
+    }).join("");
+  }
+  const hasLink = text => { CM_LINK.lastIndex = 0; return CM_LINK.test(text); };
+  const linkNote = () => cmData && cmData.linkReview && !(cmData.me && cmData.me.trusted) && !(cmData.admin)
+    ? `<p class="small cm-linknote" hidden>🔗 Your text contains a link. To keep the community safe, an admin checks posts with links before everyone can see them.</p>` : "";
+  function watchLinks(field, note){
+    if (!note) return;
+    const check = () => { note.hidden = !hasLink(field.value); };
+    field.addEventListener("input", check); check();
+  }
+  const levelBar = pts => {
+    const i = CM_LEVELS.reduce((k, l, j) => pts >= l[0] ? j : k, 0), next = CM_LEVELS[i + 1];
+    return next ? `<div class="cm-lvbar" role="progressbar" aria-valuemin="${CM_LEVELS[i][0]}" aria-valuemax="${next[0]}" aria-valuenow="${pts}"><span style="width:${Math.round((pts - CM_LEVELS[i][0]) / (next[0] - CM_LEVELS[i][0]) * 100)}%"></span></div>
+      <p class="small muted">${esc(I18N.t("{0} more points to {1}").replace("{0}", next[0] - pts).replace("{1}", I18N.t(next[1])))}</p>` : "";
+  };
+  const mutedNotice = () => {
+    const m = cmData && cmData.me && cmData.me.muted;
+    if (!m) return "";
+    return `<div class="notice bad"><b>You cannot post in the community at the moment.</b>
+      ${m.until ? `<span>${esc(I18N.t("Until {0}").replace("{0}", new Date(m.until * 1000).toLocaleString(I18N.locale(), { dateStyle:"medium", timeStyle:"short" })))}</span>` : ""}
+      ${m.reason ? `<br><span class="small">Reason:</span> <span class="small" translate="no">${esc(m.reason)}</span>` : ""}</div>`;
+  };
+  const canPost = () => st().user && cmData && cmData.me && !cmData.me.muted;
+
+  /* the community rules: the admin's own (admin.html#/community?tab=settings), else the built-in ones in the visitor's language */
+  const rulesList = () => { const own = cmData && cmData.rules.length;
+    return `<ol class="cm-rules"${own ? ` translate="no"` : ""}>${(own ? cmData.rules : CM_RULES).map(r => `<li>${esc(own ? r : I18N.t(r))}</li>`).join("")}</ol>`; };
+  // the rules and how reputation works, folded: there when someone wants them, out of the way otherwise
+  const goodToKnow = space => `<div class="card cm-know"><h3>Good to know</h3>
+      <details><summary>Community rules</summary>${rulesList()}
+        ${space && space.rules ? `<p class="small"><b>${esc(I18N.t("In {0}").replace("{0}", spaceText(space, "name")))}</b></p><p class="small" style="white-space:pre-wrap" translate="no">${esc(space.rules)}</p>` : ""}</details>
+      <details><summary>How reputation works</summary>
+        <ul class="small cm-how"><li>${esc(I18N.t("Post published: +{0}").replace("{0}", cmData.rep.thread))}</li><li>${esc(I18N.t("Answer published: +{0}").replace("{0}", cmData.rep.reply))}</li>
+          <li>${esc(I18N.t("Each upvote you receive: +{0}").replace("{0}", cmData.rep.vote))}</li><li>${esc(I18N.t("Answer accepted: +{0}").replace("{0}", cmData.rep.accepted))}</li></ul>
+        <p class="small muted">Newcomer → Contributor (20) → Expert (100) → Mentor (300)</p></details></div>`;
+
+  /* the side column: my standing, the top members, the rules */
+  function cmSide(space){
+    const me = cmData.me;
+    return `
+      ${me ? `<div class="card"><h3>Your reputation</h3>
+        <div class="cm-me">${avatar(st().user.name, me.h, true)}<div><b class="cm-rep">${me.rep}</b> <span class="small muted">points</span><br>
+          <span class="cm-badge lv-${esc(me.level.toLowerCase())}">${esc(me.level)}</span></div></div>
+        ${levelBar(me.rep)}
+        ${me.pending ? `<p class="small cm-wait">⏳ ${esc(I18N.t(me.pending === 1 ? "1 of your posts is waiting for review." : "{0} of your posts are waiting for review.").replace("{0}", me.pending))}</p>` : ""}
+        <a class="small" href="#/member/${esc(me.h)}">My community page →</a></div>` : ""}
+      ${cmData.top.length ? `<div class="card"><h3>Top contributors</h3><ol class="cm-top">${cmData.top.map(p =>
+        `<li>${who({ ...p, team:false })}<span class="small muted">${p.rep} pts</span></li>`).join("")}</ol></div>` : ""}
+      ${goodToKnow(space)}`;
+  }
+
+  /* propose a new community: a name, an emoji and one sentence; an admin opens it */
+  const CM_EMOJIS = ["💬", "🚗", "🏎️", "🔋", "⚡", "🔌", "🧩", "💻", "🛠️", "📡", "🤖", "🛰️", "🚀", "📚", "🎓", "💼", "🌍", "🔧", "🧪", "🛞"];
+  function proposeDialog(after){
+    const d = document.createElement("dialog");
+    d.className = "cm-dialog";
+    d.innerHTML = `<form id="ppF"><h2>Propose a community</h2>
+      <p class="small muted">An admin checks it before it opens. You will get a notification.</p>
+      <label for="ppName">Name</label><input id="ppName" required minlength="3" maxlength="60">
+      <label for="ppDesc">What is it about?</label><input id="ppDesc" required minlength="10" maxlength="240">
+      <fieldset class="cm-emo"><legend>Emoji</legend>${CM_EMOJIS.map((e, i) =>
+        `<label><input type="radio" name="icon" value="${e}" ${i ? "" : "checked"}><span>${e}</span></label>`).join("")}</fieldset>
+      <div class="row" style="margin-top:1rem;justify-content:flex-end"><button type="button" class="ghost" id="ppNo">Cancel</button><button id="ppYes">Send the proposal</button></div></form>`;
+    document.body.appendChild(d);
+    d.addEventListener("close", () => d.remove());
+    d.querySelector("#ppNo").onclick = () => d.close();
+    d.querySelector("#ppF").onsubmit = async e => {
+      e.preventDefault(); const b = d.querySelector("#ppYes"); b.disabled = true;
+      try { await api("POST", "/api/community/propose", { name:d.querySelector("#ppName").value.trim(), icon:d.querySelector("[name=icon]:checked").value, desc:d.querySelector("#ppDesc").value.trim() });
+        d.close(); toast(I18N.t("Thank you! An admin will look at your proposal.")); await cmLoad(); after(); }
+      catch(err){ toast(err.message); b.disabled = false; }
+    };
+    d.showModal(); d.querySelector("#ppName").focus();
+  }
+  async function joinSpace(id, btn){
+    if (!st().user){ location.hash = "#/profile"; return; }
+    btn.disabled = true;
+    try { cmData = await api("POST", "/api/community/join", { space:id }); const s = cmSpace(id); toast(I18N.t(s && s.joined ? "You joined this community." : "You left this community.")); return s; }
+    catch(err){ toast(err.message); }
+    finally { btn.disabled = false; }
+  }
+  const joinBtn = s => s.status !== "active" ? "" : s.builtin ? (st().user ? `<span class="tag free cm-member" title="${esc(I18N.t("Every member belongs to News & Announcements."))}">✓ You are a member</span>` : "") : `<button type="button" class="${s.joined ? "ghost " : ""}small cm-join" data-join="${esc(s.id)}" aria-pressed="${s.joined}">${s.joined ? "✓ Joined" : "＋ Join"}</button>`;
+  // a community in the list of the community page: one line, the whole of it opens the community
+  const spaceChip = s => `<a class="cm-schip cc${s.color % 10}" href="#/space/${esc(s.id)}">
+      <span class="cm-space-ic" aria-hidden="true">${esc(s.icon)}</span>
+      <span class="cm-schip-txt"><b>${spaceName(s)}</b><small>${s.status === "pending" ? esc(I18N.t("Waiting for approval")) : esc(I18N.t(s.threads === 1 ? "1 post" : "{0} posts").replace("{0}", s.threads))}</small></span>
+      ${s.joined ? `<span class="cm-joined" title="${esc(I18N.t("You are a member"))}" aria-label="${esc(I18N.t("You are a member"))}">✓</span>` : ""}</a>`;
+
+  /* the box at the top of the list: start a post from where you are reading (the title goes on to the full form) */
+  const quickBox = space => !st().user ? needUser("post") : cmData.me && cmData.me.muted ? mutedNotice()
+    : space && (space.status !== "active" || (space.post === "admins" && !cmData.admin)) ? ""
+    : `<form class="cm-quick" id="cmQuick">${avatar(st().user.name, cmData.me && cmData.me.h)}
+        <label for="cmQuickT" class="sr-only">Title of your post</label>
+        <input id="cmQuickT" maxlength="140" autocomplete="off" placeholder="${esc(I18N.t("Ask a question or share something…"))}">
+        <button>Create a post</button></form>`;
+  function bindQuick(space){
+    const f = document.getElementById("cmQuick");
+    if (f) f.onsubmit = e => { e.preventDefault();
+      const q = new URLSearchParams(); const t = f.cmQuickT.value.trim();
+      if (t) q.set("title", t); if (space) q.set("space", space.id);
+      location.hash = "#/community/new" + (q.toString() ? "?" + q : ""); };
+  }
+
+  /* the list of posts: one row of search, type and order; "my communities" when the member joined some */
+  function cmFeed(el, fixed, my){
+    const f = { q:"", kind:"", sort:"latest", joined:"" };
+    let page = 1, items = [], total = 0;
+    const mine = !fixed && cmData && cmData.spaces.some(s => s.joined);
+    el.innerHTML = `
+      ${mine ? `<div class="cm-seg" role="group" aria-label="Show"><button type="button" class="on" data-j="" aria-pressed="true">All communities</button><button type="button" data-j="1" aria-pressed="false">My communities</button></div>` : ""}
+      <div class="cm-bar"><input type="search" id="cmQ" placeholder="Search the community" aria-label="Search the community">
+        <select id="cmKind" aria-label="Type of post"><option value="">All types</option>${CM_KINDS.filter(k => k[0] !== "announcement").map(([k, ic, t]) => `<option value="${k}">${ic} ${t}</option>`).join("")}</select>
+        <select id="cmSort" aria-label="Sort"><option value="latest">Latest activity</option><option value="top">Most upvoted</option><option value="new">Newest</option><option value="unanswered">Unanswered questions</option></select></div>
+      <div id="cmList" aria-live="polite"><p class="muted">Loading…</p></div><div id="cmMore"></div>`;
+    const list = document.getElementById("cmList"), more = document.getElementById("cmMore");
+    async function load(reset){
+      if (reset){ page = 1; items = []; }
+      const qs = new URLSearchParams({ ...f, page, ...(fixed || {}) });
+      [...qs.keys()].forEach(k => { if (!qs.get(k)) qs.delete(k); });
+      try {
+        const r = await api("GET", "/api/community/feed?" + qs);
+        if (!still(my)) return;
+        items = reset ? r.threads : items.concat(r.threads); total = r.total;
+        draw();
+      } catch(err){ if (still(my)) list.innerHTML = `<div class="notice bad">Could not load the discussions. Is the AUTOLAXY server running?</div>`; }
+    }
+    function draw(){
+      const filtered = f.q || f.kind || f.joined || f.sort === "unanswered";
+      list.innerHTML = items.map(cmCard).join("") || `<div class="cm-empty"><p class="muted">${filtered ? "No post matches." : "No discussions here yet. Start one!"}</p></div>`;
+      more.innerHTML = items.length < total ? `<p style="text-align:center"><button type="button" class="ghost" id="cmMoreBtn">${esc(I18N.t("Show more ({0})").replace("{0}", total - items.length))}</button></p>` : "";
+      const m = document.getElementById("cmMoreBtn"); if (m) m.onclick = () => { page++; load(false); };
+    }
+    let timer;
+    document.getElementById("cmQ").oninput = e => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value.trim(); load(true); }, 250); };
+    document.getElementById("cmKind").onchange = e => { f.kind = e.target.value; load(true); };
+    document.getElementById("cmSort").onchange = e => { f.sort = e.target.value; load(true); };
+    el.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { f.joined = b.dataset.j;
+      el.querySelectorAll("[data-j]").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); }); load(true); });
+    load(true);
+  }
+  /* A team post about a new or changed course or simulator (server: community.announce), written in the visitor's
+     language; null for every other post, and once an admin has edited it (their text is shown). */
+  const AUTO = { "course-new":["New course: {0}", "A new course is now available in the Academy.", "Open the course"],
+    "course-update":["Course updated: {0}", "This course has new or improved content.", "Open the course"],
+    "sim-new":["New simulator: {0}", "A new simulator is ready to try.", "Open the simulator"],
+    "sim-update":["Simulator updated: {0}", "This simulator has been improved.", "Open the simulator"] };
+  // what an announcement of a changed course lists (server: community.course_changes), each with a link to it
+  const AUTO_ITEM = { chapter:"New chapter: {0}", lesson:"New lesson: {0}", lang:"Now available in {0}" };
+  function autoText(t){
+    const a = t.auto, x = a && AUTO[a.type + "-" + a.event];
+    if (!x) return null;
+    const pick = o => (o && (o[I18N.lang] || o.en || Object.values(o)[0])) || "";
+    const langName = l => { try { return new Intl.DisplayNames([I18N.locale()], { type:"language" }).of(l); } catch(e){ return l; } };   // "francés", "Französisch": each language's own way
+    const cid = encodeURIComponent(a.id);
+    const items = (a.items || []).filter(it => AUTO_ITEM[it.k]).map(it => ({ in:!!it.in,
+      text:I18N.t(AUTO_ITEM[it.k]).replace("{0}", it.k === "lang" ? langName(it.l) : pick(it.t)),
+      href:it.k === "lesson" ? `#/lesson/${cid}/${it.ci}/${it.li}` : it.k === "chapter" ? `#/course/${cid}` : "" }));
+    return { title:I18N.t(x[0]).replace("{0}", pick(a.names)), line:I18N.t(x[1]), desc:pick(a.descs), button:I18N.t(x[2]), items,
+      href:(a.type === "course" ? "#/course/" : "#/sim/") + cid };
+  }
+  const autoBody = au => `<p>${esc(au.line)}</p>
+    ${au.items.length ? `<ul class="cm-auto-list">${au.items.map(it => `<li class="${it.in ? "in" : ""}">${it.href ? `<a href="${it.href}">${esc(it.text)}</a>` : esc(it.text)}</li>`).join("")}</ul>` : ""}
+    ${au.desc ? `<p>${esc(au.desc)}</p>` : ""}<p><a class="btn small" href="${au.href}">${esc(au.button)} →</a></p>`;
+  function cmCard(t){
+    const s = cmSpace(t.space), [, ic, kind] = cmKind(t.kind), au = autoText(t);
+    return `<article class="cm-card${t.pinned ? " pinned" : ""}${t.status !== "published" ? " held" : ""}">
+      <div class="cm-card-main">
+        <div class="cm-card-top">${s ? `<a class="cm-chip cc${s.color % 10}" href="#/space/${esc(s.id)}"><span aria-hidden="true">${esc(s.icon)}</span> ${spaceName(s)}</a>` : ""}
+          <span class="cm-kind k-${esc(t.kind)}"><span aria-hidden="true">${ic}</span> ${kind}</span>
+          ${t.pinned ? `<span class="tag cm-pin">📌 Pinned</span>` : ""}${t.locked ? `<span class="tag">🔒 Closed</span>` : ""}${t.answered ? `<span class="tag free">✓ Answered</span>` : ""}${statusTag(t)}</div>
+        <h3 class="cm-title"><a href="#/thread/${esc(t.id)}" translate="no">${esc(au ? au.title : t.title)}</a></h3>
+        ${au ? `<p class="cm-ex" translate="no">${esc(au.items.length ? au.items.slice(0, 3).map(it => it.text).join(" · ") + (au.items.length > 3 ? " …" : "") : au.desc || au.line)}</p>` : t.excerpt ? `<p class="cm-ex" translate="no">${esc(t.excerpt)}</p>` : ""}
+        <div class="cm-card-foot">${who(t)}<span class="muted small">${when(t.t)}</span>
+          ${t.tags.length ? `<span class="cm-tags" translate="no">${t.tags.map(g => `<span>#${esc(g)}</span>`).join("")}</span>` : ""}</div>
+      </div>
+      <div class="cm-card-stats"><span><b>${t.votes}</b> <small>${t.votes === 1 ? "vote" : "votes"}</small></span>
+        <span class="${t.answered ? "ok" : ""}"><b>${t.replies}</b> <small>${t.replies === 1 ? "answer" : "answers"}</small></span></div></article>`;
+  }
+
   function communityPage(){
     setTitle("Community");
-    let cat = "", sort = "top", all = null;
     const my = seq;
-    render(head("Automotive Community", "Ask questions, share projects and help others. Earn reputation points for every contribution.") + `
-      <div class="split"><div>
-        <div class="filters" id="cats"><button class="pill on" data-c="">All</button>${AX.forumCategories.map(c => `<button class="pill" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>
-        <div class="row" style="margin-bottom:.8rem"><span class="muted small">Sort:</span><button class="pill on" data-s="top">Top</button><button class="pill" data-s="new">Newest</button></div>
-        <div id="list"></div>
-      </div>
-      <aside class="card sidebar">
-        <h3>Start a discussion</h3>
-        ${st().user ? `<form id="newT">
-          <label for="tCat">Category</label><select id="tCat">${AX.forumCategories.map(c => `<option>${esc(c)}</option>`).join("")}</select>
-          <label for="tTitle">Title</label><input id="tTitle" required maxlength="140">
-          <label for="tBody">Details</label><textarea id="tBody" required maxlength="4000"></textarea>
-          <button style="margin-top:.7rem">Post (+5 points)</button></form>` : needUser("post")}
-        <h3 style="margin-top:1rem">Reputation</h3>
-        <p class="small">Earn points for completing course chapters, answering questions, sharing resources and joining challenges.</p>
-      </aside></div>`);
-    const listEl = () => document.getElementById("list");
-    const draw = () => {
-      if (!all) return;
-      const list = all.filter(t => !cat || t.cat === cat).sort((a,b) => sort === "top" ? b.votes - a.votes : b.date.localeCompare(a.date));
-      listEl().innerHTML = list.map(t => `
-        <a class="card" href="#/thread/${esc(t.id)}" style="margin-bottom:.7rem"><div class="thread">
-          <div class="votes"><b>${t.votes}</b><span class="small muted">votes</span></div>
-          <div><h3 translate="no">${esc(t.title)}</h3><div class="tags"><span class="tag">${esc(t.cat)}</span><span class="tag">${t.replies === 1 ? "1 reply" : t.replies + " replies"}</span>${t.answered?`<span class="tag free">Answered</span>`:""}</div>
-          <p class="small">by ${esc(t.author)} · ${fmtDate(t.date)}</p></div></div></a>`).join("") || `<p class="muted">No discussions here yet. Start one!</p>`;
+    render(head("Automotive Community", "Ask questions, share projects and help others. Earn reputation points for every contribution.") + `<div id="cmBody"><p class="muted">Loading…</p></div>`);
+    cmLoad().then(() => { if (still(my)) draw(); })
+      .catch(() => { if (still(my)) document.getElementById("cmBody").innerHTML = `<div class="notice bad">Could not load the discussions. Is the AUTOLAXY server running?</div>`; });
+    function draw(){
+      const s = cmData.stats, live = cmData.spaces.filter(x => x.status !== "archived");
+      document.getElementById("cmBody").innerHTML = `
+        <div class="cm-stats"><span><b>${s.members}</b> members</span><span><b>${s.threads}</b> discussions</span><span><b>${s.replies}</b> answers</span></div>
+        <section class="cm-explore" aria-labelledby="cmExH"><div class="cm-strip-head"><h2 id="cmExH" class="cm-h">Communities</h2>
+            ${cmData.proposals && canPost() ? `<button type="button" class="ghost small" id="cmProp">＋ Propose a community</button>` : ""}</div>
+          <div class="cm-schips">${live.map(spaceChip).join("")}</div></section>
+        <div class="split cm-split"><section aria-label="Discussions">${quickBox(null)}<div id="cmFeed"></div></section>
+          <aside class="cm-side">${cmSide(null)}</aside></div>`;
+      const p = document.getElementById("cmProp"); if (p) p.onclick = () => proposeDialog(draw);
+      bindQuick(null);
+      cmFeed(document.getElementById("cmFeed"), null, my);
+    }
+  }
+
+  function spacePage(id){
+    setTitle("Community");
+    const my = seq;
+    render(head("…", "", `<a href="#/community">Community</a>`) + `<p class="muted">Loading…</p>`);
+    cmLoad().then(() => {
+      if (!still(my)) return;
+      const s = cmSpace(id);
+      if (!s){ notFound(); return; }
+      setTitle(spaceText(s, "name"));
+      const draw = () => {
+        const sp = cmSpace(id);
+        render(`<div class="page-head cm-head"><div class="crumbs"><a href="#/community">Community</a></div></div>
+          <header class="cm-banner cc${sp.color % 10}"><span class="cm-banner-ic" aria-hidden="true">${esc(sp.icon)}</span>
+            <div class="cm-banner-txt"><h1>${spaceName(sp)}</h1><p translate="no">${esc(spaceText(sp, "desc"))}</p>
+              <p class="small">${esc(I18N.t(sp.threads === 1 ? "1 post" : "{0} posts").replace("{0}", sp.threads))} · ${esc(I18N.t(sp.members === 1 ? "1 member" : "{0} members").replace("{0}", sp.members))}
+                ${sp.post === "admins" ? ` · <span>Only the AUTOLAXY team posts here</span>` : sp.post === "members" ? ` · <span>Join to post</span>` : ""}</p></div>
+            <div class="cm-banner-act">${sp.status === "pending" ? `<span class="tag cm-pending">Waiting for approval</span>` : sp.status === "archived" ? `<span class="tag">Closed</span>` : joinBtn(sp)}</div></header>
+          ${sp.status === "archived" ? `<div class="notice">This community is closed. You can still read its posts.</div>` : ""}
+          <div class="split cm-split"><section aria-label="Discussions">${quickBox(sp)}<div id="cmFeed"></div></section><aside class="cm-side">${cmSide(sp)}</aside></div>`);
+        document.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { if (await joinSpace(b.dataset.join, b) !== undefined && still(my)) draw(); });
+        bindQuick(sp);
+        cmFeed(document.getElementById("cmFeed"), { space:id }, my);
+      };
+      draw();
+    }).catch(() => { if (still(my)) notFound(); });
+  }
+
+  /* write a post: #/community/new?space=&title= — title and text first; where and what kind on one line; tags only when wanted */
+  function composePage(){
+    setTitle("Create a post");
+    const my = seq, q = new URLSearchParams(location.hash.split("?")[1] || ""), want = q.get("space") || "", title0 = q.get("title") || "";
+    render(head("Create a post", "", `<a href="#/community">Community</a>`) + `<div id="cmBody" class="cm-narrow"><p class="muted">Loading…</p></div>`);
+    if (!st().user){ document.getElementById("cmBody").innerHTML = needUser("post"); return; }
+    cmLoad().then(() => {
+      if (!still(my)) return;
+      const body = document.getElementById("cmBody");
+      if (cmData.me && cmData.me.muted){ body.innerHTML = mutedNotice(); return; }
+      const open = cmData.spaces.filter(s => s.status === "active" && (s.post !== "admins" || cmData.admin));
+      const kinds = CM_KINDS.filter(k => k[0] !== "announcement" || cmData.admin);
+      const first = /\?\s*$/.test(title0) ? "question" : "discussion";
+      body.innerHTML = `<form class="card cm-compose" id="cmF">
+          <label for="cfTitle">Title</label><input id="cfTitle" required minlength="5" maxlength="140" value="${esc(title0)}" placeholder="${esc(I18N.t("e.g. Why does my CAN bus show error frames?"))}">
+          <label for="cfBody">Details</label><textarea id="cfBody" required minlength="5" maxlength="8000" rows="8"></textarea>
+          <p class="small muted cm-fmt">Write **bold**, \`code\`, and code blocks between \`\`\` lines.</p>
+          ${linkNote()}
+          <div class="cm-where">
+            <div><label for="cfSpace">Community</label>
+              <select id="cfSpace" required>${open.map(s => `<option value="${esc(s.id)}" ${s.id === want ? "selected" : ""}>${esc(s.icon)} ${esc(spaceText(s, "name"))}${s.post === "members" && !s.joined && !cmData.admin ? " — " + esc(I18N.t("join to post")) : ""}</option>`).join("")}</select></div>
+            <fieldset class="cm-kindpick"><legend>Type of post</legend>${kinds.map(([k, ic, t]) =>
+              `<label class="cm-kopt"><input type="radio" name="kind" value="${k}" ${k === first ? "checked" : ""}><span><span aria-hidden="true">${ic}</span> ${t}</span></label>`).join("")}</fieldset>
+          </div>
+          <details class="cm-more"><summary>Add tags</summary>
+            <label for="cfTags" class="sr-only">Tags</label><input id="cfTags" maxlength="140" placeholder="can, diagnostics, python">
+            <p class="small muted">Up to 5, separated by commas. They help others find your post.</p></details>
+          <div class="cm-prev" id="cfPrev" hidden></div>
+          <div class="row cm-send"><button id="cfSend">Publish (+5 points)</button><button type="button" class="ghost" id="cfPrevBtn" aria-pressed="false">Preview</button><a class="btn ghost" href="#/community">Cancel</a></div>
+          <details class="cm-more small"><summary>Be kind and stay on topic. Read the community rules.</summary>${rulesList()}</details>
+        </form>`;
+      const f = document.getElementById("cmF"), prev = document.getElementById("cfPrev"), pb = document.getElementById("cfPrevBtn");
+      const note = f.querySelector(".cm-linknote");
+      const checkLinks = () => { if (note) note.hidden = !hasLink(f.cfTitle.value + " " + f.cfBody.value); };
+      f.cfTitle.addEventListener("input", checkLinks); f.cfBody.addEventListener("input", checkLinks); checkLinks();
+      (title0 ? f.cfBody : f.cfTitle).focus();
+      pb.onclick = () => { prev.hidden = !prev.hidden; pb.setAttribute("aria-pressed", !prev.hidden);
+        prev.innerHTML = `<h3 translate="no">${esc(f.cfTitle.value)}</h3><div class="cm-text" translate="no">${postHtml(f.cfBody.value) || `<p class="muted">…</p>`}</div>`; };
+      f.cfBody.addEventListener("input", () => { if (!prev.hidden) prev.querySelector(".cm-text").innerHTML = postHtml(f.cfBody.value); });
+      f.onsubmit = async e => {
+        e.preventDefault(); const b = document.getElementById("cfSend"); b.disabled = true;
+        const kind = f.querySelector("[name=kind]:checked").value;
+        try {
+          const r = await api("POST", "/api/community/post", { space:f.cfSpace.value, kind, title:f.cfTitle.value.trim(), body:f.cfBody.value.trim(), tags:f.cfTags.value });
+          track("post", { cat:f.cfSpace.value });
+          if (r.status === "published"){ countPost(); Store.addPoints(5, "discussion started"); }
+          else toast(I18N.t("Your post is waiting for review. You will get a notification when an admin has checked it."));
+          location.hash = "#/thread/" + r.id;
+        } catch(err){ b.disabled = false; toast(err.message); }
+      };
+    }).catch(() => { if (still(my)) document.getElementById("cmBody").innerHTML = `<div class="notice bad">Could not load the discussions. Is the AUTOLAXY server running?</div>`; });
+  }
+
+  const countPost = () => { const f = st().flags; f.posts = (f.posts || 0) + 1; };
+
+  /* report a post or an answer: why, and an optional note for the admins */
+  function reportDialog(tid, rid, after){
+    if (!st().user){ toast(I18N.t("Log in to report a post")); return; }
+    const d = document.createElement("dialog");
+    d.className = "cm-dialog";
+    d.innerHTML = `<form method="dialog" id="rpF"><h2>${rid ? "Report this answer" : "Report this post"}</h2>
+      <p class="small muted">Tell the admins what is wrong. The author does not see who reported it.</p>
+      <fieldset class="cm-reasons"><legend class="sr-only">Why do you report it?</legend>${CM_REASONS.map(([k, t], i) =>
+        `<label><input type="radio" name="reason" value="${k}" ${i === 0 ? "checked" : ""}> ${t}</label>`).join("")}</fieldset>
+      <label for="rpNote">More details (optional)</label><textarea id="rpNote" maxlength="500" rows="3"></textarea>
+      <div class="row" style="margin-top:.8rem;justify-content:flex-end"><button type="button" class="ghost" value="cancel" id="rpNo">Cancel</button><button id="rpYes">Send the report</button></div></form>`;
+    document.body.appendChild(d);
+    d.addEventListener("close", () => d.remove());
+    d.querySelector("#rpNo").onclick = () => d.close();
+    d.querySelector("#rpF").onsubmit = async e => {
+      e.preventDefault(); const b = d.querySelector("#rpYes"); b.disabled = true;
+      try { await api("POST", "/api/community/report", { thread:tid, reply:rid || "", reason:d.querySelector("[name=reason]:checked").value, note:d.querySelector("#rpNote").value.trim() });
+        d.close(); toast(I18N.t("Thank you. An admin will look at it.")); if (after) after(); }
+      catch(err){ b.disabled = false; toast(err.message); }
     };
-    listEl().innerHTML = `<p class="muted">Loading…</p>`;
-    api("GET", "/api/forum").then(r => { if (still(my)){ all = r.threads; draw(); } })
-      .catch(() => { if (still(my)) listEl().innerHTML = `<div class="notice bad">Could not load the discussions. Is the AUTOLAXY server running?</div>`; });
-    document.querySelectorAll("#cats .pill").forEach(b => b.onclick = () => { cat = b.dataset.c; document.querySelectorAll("#cats .pill").forEach(x => x.classList.toggle("on", x === b)); draw(); });
-    document.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { sort = b.dataset.s; document.querySelectorAll("[data-s]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
-    const form = document.getElementById("newT");
-    if (form) form.onsubmit = async e => {
-      e.preventDefault(); const b = form.querySelector("button"); b.disabled = true;
-      try {
-        const r = await api("POST", "/api/forum", { cat:form.tCat.value, title:form.tTitle.value.trim(), body:form.tBody.value.trim() });
-        countPost(); Store.addPoints(5, "discussion started"); track("post", { cat:form.tCat.value }); location.hash = "#/thread/" + r.id;
-      } catch(err){ b.disabled = false; toast(err.message); }
-    };
+    d.showModal();
   }
 
   function threadPage(id){
     setTitle("Community");
     render(head("…", "", `<a href="#/community">Community</a>`) + `<p class="muted">Loading…</p>`);
     const my = seq;
-    api("GET", "/api/forum/" + encodeURIComponent(id)).then(t => { if (still(my)) drawThread(t); }).catch(() => { if (still(my)) notFound(); });
+    const go = new URLSearchParams(location.hash.split("?")[1] || "").get("r");
+    Promise.all([cmData ? cmData : cmLoad().catch(() => null), api("GET", "/api/community/thread/" + encodeURIComponent(id))])
+      .then(([, t]) => { if (still(my)){ drawThread(t); if (go) focusPost(go); } }).catch(() => { if (still(my)) notFound(); });
+  }
+  function focusPost(pid){
+    const el = document.getElementById("p-" + pid);
+    if (!el) return;
+    el.scrollIntoView({ block:"center" }); el.classList.add("cm-flash"); setTimeout(() => el.classList.remove("cm-flash"), 2600);
   }
   function drawThread(t){
-    setTitle(t.title);
-    const s = st(), admin = Store.isAdmin();
-    const voteBtn = (rid, p) => `<div class="votes"><button type="button" class="${p.voted?'on':''}" data-v="${esc(rid)}" aria-label="Upvote" aria-pressed="${p.voted}">▲</button><b>${p.votes}</b></div>`;
-    const del = (rid, p) => p.mine || admin ? `<button type="button" class="ghost small" data-del="${esc(rid)}">Delete</button>` : "";
-    render(head(`<span translate="no">${esc(t.title)}</span>`, "", `<a href="#/community">Community</a> › ${esc(t.cat)}`) + `
-      <div class="card"><div class="thread">${voteBtn("", t)}<div style="flex:1">
-        <p class="small muted"><span translate="no">${esc(t.author)}</span> · ${fmtDate(t.date)} ${del("", t)}</p><p style="white-space:pre-wrap" translate="no">${esc(t.body)}</p></div></div></div>
-      <h2 style="margin-top:1.5rem">${t.replies.length === 1 ? "1 reply" : t.replies.length + " replies"}</h2>
-      ${t.replies.map(r => `<div class="reply ${r.accepted?'accepted':''}"><div class="thread">${voteBtn(r.id, r)}<div style="flex:1">
-        <p class="small muted"><span translate="no">${esc(r.author)}</span> · ${fmtDate(r.date)} ${r.accepted ? `· <b style="color:var(--green)">✓ Accepted answer</b>` : ""} ${del(r.id, r)}</p>
-        <p style="white-space:pre-wrap" translate="no">${esc(r.body)}</p>
-        ${t.mine && !r.accepted && !r.mine ? `<button type="button" class="ghost small" data-acc="${esc(r.id)}">Accept this answer</button>` : ""}</div></div></div>`).join("")}
-      <div class="card" style="margin-top:1rem">
-        <h3>Your answer</h3>
-        ${s.user ? `<form id="rep"><textarea id="rBody" required maxlength="4000" aria-label="Your answer"></textarea><button style="margin-top:.6rem">Post answer (+10 points)</button></form>` : needUser("answer")}
+    const au = autoText(t);
+    setTitle(au ? au.title : t.title);
+    const s = st(), admin = Store.isAdmin(), sp = t.space, [, ic, kind] = cmKind(t.kind);
+    const muted = cmData && cmData.me && cmData.me.muted, live = t.status === "published";
+    const voteBtn = p => `<div class="votes cm-votes"><button type="button" class="${p.voted ? "on" : ""}" data-v="${p.id === t.id ? "" : esc(p.id)}" aria-label="Upvote" aria-pressed="${p.voted}" ${p.mine || p.status !== "published" ? "disabled" : ""}>▲</button><b>${p.votes}</b></div>`;
+    const tools = (p, isReply) => `<div class="cm-tools">
+        ${!p.mine && live && p.status === "published" ? (p.reported ? `<span class="small muted">⚑ Reported</span>` : `<button type="button" class="ghost small" data-rep="${isReply ? esc(p.id) : ""}">⚑ Report</button>`) : ""}
+        ${(p.mine && p.status !== "removed") || admin ? `<button type="button" class="ghost small" data-edit="${isReply ? esc(p.id) : ""}">Edit</button>` : ""}
+        ${p.mine || admin ? `<button type="button" class="ghost small danger-text" data-del="${isReply ? esc(p.id) : ""}">Delete</button>` : ""}
+        ${isReply && t.mine && t.kind === "question" && p.status === "published" && !p.mine ? `<button type="button" class="ghost small" data-acc="${esc(p.id)}">${p.accepted ? "Undo accept" : "✓ Accept this answer"}</button>` : ""}</div>`;
+    const WHY = { link:"It contains a link.", words:"It contains words that need checking.", new:"It is the first post of a new member.", reports:"Members reported it." };
+    const held = p => p.status === "pending" ? `<div class="notice small"><span aria-hidden="true">⏳</span> <span>${p.mine ? "Only you and the admins can see this until an admin has checked it." : "Waiting for review"}</span>
+        ${(p.why || []).filter(w => WHY[w]).map(w => ` <span>${WHY[w]}</span>`).join("")}</div>`
+      : p.status === "removed" ? `<div class="notice bad small">An admin removed this post.${p.note ? ` <span>Reason:</span> <span translate="no">${esc(p.note)}</span>` : ""}</div>` : "";
+    const post = (p, isReply) => `<div class="cm-post${isReply ? " cm-reply" : ""}${p.accepted ? " accepted" : ""}" id="p-${esc(p.id)}">
+        ${voteBtn(p)}<div class="cm-post-main">
+          <div class="cm-post-head">${who(p)}<span class="small muted">${when(p.t)}${p.edited ? ` · <span title="${esc(new Date(p.edited * 1000).toLocaleString(I18N.locale()))}">edited</span>` : ""}</span>
+            ${p.accepted ? `<b class="cm-acc">✓ Accepted answer</b>` : ""}</div>
+          ${held(p)}<div class="cm-text" translate="no" data-body="${isReply ? esc(p.id) : ""}">${!isReply && au ? autoBody(au) : postHtml(p.body)}</div>
+          ${tools(p, isReply)}</div></div>`;
+    const shown = t.replies.filter(r => r.status === "published").length;
+    const replyBox = !s.user ? needUser("answer") : muted ? mutedNotice() : !live ? `<p class="small muted">You can answer once this post is published.</p>`
+      : t.locked && !admin ? `<div class="notice">🔒 This discussion is closed: no new answers.</div>`
+      : sp.post === "members" && !sp.joined && !admin ? `<div class="notice">Join this community to post in it. ${joinBtn(sp)}</div>`
+      : `<form id="rep"><label for="rBody" class="sr-only">Your answer</label><textarea id="rBody" required maxlength="4000" rows="5" placeholder="${esc(I18N.t("Share what you know. Be kind and specific."))}"></textarea>
+          ${linkNote()}<button style="margin-top:.6rem">Post answer (+10 points)</button></form>`;
+    render(`<div class="page-head cm-head"><div class="crumbs"><a href="#/community">Community</a> › <a href="#/space/${esc(sp.id)}">${spaceName(sp)}</a></div></div>
+      <div class="cm-narrow">
+      <article class="card cm-thread">
+        <div class="cm-card-top"><a class="cm-chip cc${sp.color % 10}" href="#/space/${esc(sp.id)}"><span aria-hidden="true">${esc(sp.icon)}</span> ${spaceName(sp)}</a>
+          <span class="cm-kind k-${esc(t.kind)}"><span aria-hidden="true">${ic}</span> ${kind}</span>
+          ${t.pinned ? `<span class="tag cm-pin">📌 Pinned</span>` : ""}${t.locked ? `<span class="tag">🔒 Closed</span>` : ""}${statusTag(t)}</div>
+        <h1 class="cm-h1" translate="no">${esc(au ? au.title : t.title)}</h1>
+        ${post(t, false)}
+        ${t.tags.length ? `<div class="cm-tags" translate="no">${t.tags.map(g => `<span>#${esc(g)}</span>`).join("")}</div>` : ""}
+        <div class="cm-thread-act">
+          ${s.user && live ? `<button type="button" class="ghost small" id="cmFollow" aria-pressed="${t.following}" title="${esc(I18N.t("Follow a discussion to get a notification for every new answer. You follow the discussions you start or answer."))}">${t.following ? "🔔 Following" : "🔕 Follow"}</button>` : ""}
+          <button type="button" class="ghost small" id="cmShare">🔗 Copy link</button>
+          ${admin ? `<span class="cm-admin"><b class="small">Admin:</b>
+            <button type="button" class="ghost small" data-mod="pin">${t.pinned ? "Unpin" : "📌 Pin"}</button>
+            <button type="button" class="ghost small" data-mod="lock">${t.locked ? "Reopen" : "🔒 Close"}</button>
+            ${t.status === "pending" ? `<button type="button" class="ghost small" data-mod="approve">✓ Approve</button>` : ""}
+            ${t.status !== "removed" ? `<button type="button" class="ghost small danger-text" data-mod="remove">Remove</button>` : `<button type="button" class="ghost small" data-mod="restore">Put back</button>`}
+            <a class="btn ghost small" href="/admin.html#/community" target="_blank" rel="noopener">Moderation ↗</a></span>` : ""}
+        </div>
+      </article>
+      <h2 class="cm-h" style="margin-top:1.5rem">${esc(I18N.t(shown === 1 ? "1 answer" : "{0} answers").replace("{0}", shown))}</h2>
+      ${t.replies.map(r => `<div class="card cm-rcard">${post(r, true)}${admin && r.status === "pending" ? `<p class="cm-admin"><button type="button" class="ghost small" data-mod="approve" data-r="${esc(r.id)}">✓ Approve</button> <button type="button" class="ghost small danger-text" data-mod="reject" data-r="${esc(r.id)}">Reject</button></p>` : ""}</div>`).join("")
+        || `<p class="muted">No answers yet. Be the first to help!</p>`}
+      <div class="card" style="margin-top:1rem"><h3>Your answer</h3>${replyBox}
+        <details class="cm-more small"><summary>Be kind and stay on topic. Read the community rules.</summary>${rulesList()}</details></div>
       </div>`);
     const act = async (fn, after) => { try { const r = await fn(); after ? after(r) : drawThread(r); } catch(err){ toast(err.message); } };
     app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
       if (!s.user){ toast(I18N.t("Log in to vote")); return; }
-      act(() => api("POST", `/api/forum/${t.id}/vote`, { reply:b.dataset.v || null }));
+      act(() => api("POST", "/api/community/vote", { thread:t.id, reply:b.dataset.v || null }));
     });
-    app.querySelectorAll("[data-acc]").forEach(b => b.onclick = () => act(() => api("POST", `/api/forum/${t.id}/accept`, { reply:b.dataset.acc })));
+    app.querySelectorAll("[data-acc]").forEach(b => b.onclick = () => act(() => api("POST", "/api/community/accept", { thread:t.id, reply:b.dataset.acc })));
+    app.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => reportDialog(t.id, b.dataset.rep, () => threadPage(t.id)));
     app.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
       const rid = b.dataset.del;
       if (!confirm(I18N.t(rid ? "Delete this answer?" : "Delete this discussion and all its answers?"))) return;
-      act(() => api("DELETE", `/api/forum/${t.id}` + (rid ? "?reply=" + encodeURIComponent(rid) : "")),
+      act(() => api("DELETE", `/api/community/thread/${t.id}` + (rid ? "?reply=" + encodeURIComponent(rid) : "")),
         () => { if (rid) threadPage(t.id); else location.hash = "#/community"; toast(I18N.t("Deleted")); });
     });
-    const f = document.getElementById("rep");
-    if (f) f.onsubmit = e => {
-      e.preventDefault(); const body = f.rBody.value.trim(); if (!body) return;
-      act(() => api("POST", `/api/forum/${t.id}/reply`, { body }), r => { countPost(); Store.addPoints(10, "answer posted"); drawThread(r); });
+    app.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+      const rid = b.dataset.edit, p = rid ? t.replies.find(r => r.id === rid) : t, box = app.querySelector(`[data-body="${rid}"]`);
+      b.disabled = true;
+      box.removeAttribute("translate");
+      box.innerHTML = `<form class="cm-editf">${rid ? "" : `<label>Title<input name="title" required minlength="5" maxlength="140" value="${esc(t.title)}"></label>`}
+        <label>${rid ? "Your answer" : "Details"}<textarea name="body" required maxlength="${rid ? 4000 : 8000}" rows="${rid ? 5 : 9}">${esc(p.body)}</textarea></label>
+        ${rid ? "" : `<label>Tags<input name="tags" maxlength="140" value="${esc(t.tags.join(", "))}"></label>`}${linkNote()}
+        <div class="row" style="margin-top:.5rem"><button>Save</button><button type="button" class="ghost" data-cancel>Cancel</button></div></form>`;
+      const f = box.querySelector("form");
+      watchLinks(f.body, f.querySelector(".cm-linknote"));
+      f.body.focus();
+      f.querySelector("[data-cancel]").onclick = () => drawThread(t);
+      f.onsubmit = e => { e.preventDefault();
+        act(() => api("POST", "/api/community/edit", { thread:t.id, reply:rid || null, body:f.body.value.trim(), title:f.elements.title ? f.elements.title.value.trim() : undefined, tags:f.elements.tags ? f.elements.tags.value : undefined }),
+          r => { drawThread(r); const q = rid ? r.replies.find(x => x.id === rid) : r; toast(I18N.t(q && q.status === "pending" ? "Saved. Your change is waiting for review." : "Saved")); }); };
+    });
+    app.querySelectorAll("[data-mod]").forEach(b => b.onclick = async () => {
+      const a = b.dataset.mod, rid = b.dataset.r || "";
+      let note = "";
+      if (a === "remove" || a === "reject"){ note = prompt(I18N.t("Why? The author receives this reason (optional).")); if (note === null) return; }
+      try { await api("POST", "/api/admin/community", { action:a, thread:t.id, reply:rid, note }); toast(I18N.t("Done")); threadPage(t.id); }
+      catch(err){ toast(err.message); }
+    });
+    app.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { await joinSpace(b.dataset.join, b); threadPage(t.id); });
+    const fl = document.getElementById("cmFollow");
+    if (fl) fl.onclick = () => act(() => api("POST", "/api/community/follow", { thread:t.id }), r => { drawThread(r); toast(I18N.t(r.following ? "You will be notified of new answers." : "You no longer follow this discussion.")); });
+    document.getElementById("cmShare").onclick = () => {
+      const url = location.origin + "/#/thread/" + t.id;
+      (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast(I18N.t("Link copied")), () => prompt("", url));
     };
+    const f = document.getElementById("rep");
+    if (f){
+      watchLinks(f.rBody, f.querySelector(".cm-linknote"));
+      f.onsubmit = e => {
+        e.preventDefault(); const body = f.rBody.value.trim(); if (!body) return;
+        act(() => api("POST", "/api/community/reply", { thread:t.id, body }), r => {
+          drawThread(r);
+          if (r.result && r.result.status === "published"){ countPost(); Store.addPoints(10, "answer posted"); }
+          else toast(I18N.t("Your answer is waiting for review. You will get a notification when an admin has checked it."));
+          if (r.result) focusPost(r.result.id);
+        });
+      };
+    }
+  }
+
+  /* a member's community page: #/member/<h> */
+  function memberPage(h){
+    setTitle("Community");
+    const my = seq;
+    render(head("…", "", `<a href="#/community">Community</a>`) + `<p class="muted">Loading…</p>`);
+    Promise.all([cmData ? cmData : cmLoad().catch(() => null), api("GET", "/api/community/member/" + encodeURIComponent(h))]).then(([, m]) => {
+      if (!still(my)) return;
+      setTitle(m.name);
+      render(`<div class="page-head cm-head"><div class="crumbs"><a href="#/community">Community</a></div></div>
+        <header class="cm-profile">${avatar(m.name, m.h, true)}<div><h1 translate="no">${esc(m.name)}</h1>
+          <p>${m.team ? `<span class="cm-badge team">Team</span>` : `<span class="cm-badge lv-${esc(m.level.toLowerCase())}">${esc(m.level)}</span>`}
+            ${m.role ? ` · <span>${esc(m.role)}</span>` : ""}${m.country ? ` · <span>${esc(countryLabel(m.country))}</span>` : ""}
+            · <span class="muted">${esc(I18N.t("Member since {0}").replace("{0}", fmtDate(m.joined)))}</span></p></div></header>
+        <div class="cm-mstats"><div><b>${m.rep}</b><span>reputation</span></div><div><b>${m.threads}</b><span>posts</span></div>
+          <div><b>${m.replies}</b><span>answers</span></div><div><b>${m.accepted}</b><span>accepted answers</span></div></div>
+        ${m.spaces.length ? `<h2 class="cm-h">Communities</h2><div class="cm-chips">${m.spaces.map(s => `<a class="cm-chip cc${s.color % 10}" href="#/space/${esc(s.id)}"><span aria-hidden="true">${esc(s.icon)}</span> ${spaceName(s)}</a>`).join("")}</div>` : ""}
+        <h2 class="cm-h">Posts</h2>${m.posts.map(cmCard).join("") || `<p class="muted">No posts yet.</p>`}`);
+    }).catch(() => { if (still(my)) notFound(); });
   }
 
   /* ---------- AI assistant ---------- */
@@ -1578,7 +2004,7 @@ ${featured.length ? `<section class="section">
       <div id="sOut" style="margin-top:1.2rem"></div>`);
     const my = seq, inp = document.getElementById("sQ");
     let forum = [];
-    if (!serverCfg.offline) api("GET", "/api/forum").then(r => { if (still(my)){ forum = r.threads; run(); } }).catch(() => {});
+    if (!serverCfg.offline) Promise.all([api("GET", "/api/community/feed?per=500"), cmLoad()]).then(([r]) => { if (still(my)){ forum = r.threads; run(); } }).catch(() => {});
     const both = (...xs) => xs.map(x => x + " " + I18N.t(x)).join(" ");   // the English text and its translation both match
     const pages = [["Academy","#/academy"],["Simulators","#/simulators"],["News","#/news"],["Community","#/community"],["AI Assistant","#/ai"],
       ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Dashboard","#/dashboard"],["Settings","#/settings"],["Help center","#/help"],["Check a certificate","#/verify"]];
@@ -1608,8 +2034,8 @@ ${featured.length ? `<section class="section">
         `<a class="search-hit" href="#/sim/${esc(s.id)}"><b><span aria-hidden="true">${esc(s.icon)}</span> ${simText(s, "title")}</b><p class="small">${simText(s, "desc")}</p></a>`));
       add("News", newsFor().filter(n => has(n.title + " " + n.summary + " " + both(n.cat))).map(n =>
         `<a class="search-hit" href="/news/${esc(n.id)}"><b translate="no">${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
-      add("Discussions", forum.filter(t => has(t.title + " " + both(t.cat))).map(t =>
-        `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted"><span>${esc(t.cat)}</span> · <span>${t.replies === 1 ? "1 reply" : t.replies + " replies"}</span></span></a>`));
+      add("Discussions", forum.filter(t => { const s = cmSpace(t.space); return has([t.title, t.excerpt, t.tags.join(" "), s ? s.name + " " + spaceText(s, "name") : ""].join(" ")); }).map(t =>
+        `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted">${spaceName(cmSpace(t.space))} · <span>${t.replies === 1 ? "1 answer" : t.replies + " answers"}</span></span>${t.excerpt ? `<p class="small" translate="no">${snippet(t.excerpt, words)}</p>` : ""}</a>`));
       add("Jobs", AX.jobs.filter(j => has(both(j.title, j.spec, j.type) + " " + [j.company, j.city, j.country, I18N.t(j.country), ...j.skills].join(" "))).map(j =>
         `<a class="search-hit" href="#/jobs"><b translate="no">${marked(j.title, words)}</b><span class="small muted" translate="no">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</span></a>`));
       add("Challenges", AX.challenges.filter(c => has(both(c.title))).map(c =>
@@ -1700,23 +2126,26 @@ ${featured.length ? `<section class="section">
       render(head("Create your account", "One last step. You only do this once: next time, just log in.") + `
         <form class="card" id="su" style="max-width:34rem">
           ${mode === "login" ? `<div class="notice small" style="margin-top:0">No AUTOLAXY account was found for this e-mail yet, so let's create one.</div>` : ""}
-          <p class="small muted">${u.provider === "linkedin" ? "LinkedIn account" : u.provider === "google" ? "Google account" : "Test account"}: <b>${esc(u.email)}</b></p>
-          <label for="sName">Name (shown on certificates and posts)</label><input id="sName" required maxlength="60" autocomplete="name" value="${esc(u.name)}">
+          <p class="small muted"><span>Signed in with</span> <b>${methodName(u.provider)}</b> · <b translate="no">${esc(u.email)}</b></p>
+          <label for="sName">Name (shown on certificates and posts)</label><input id="sName" required maxlength="60" autocomplete="name" value="${esc(u.name)}" aria-describedby="sNameH">
+          <p class="small muted" id="sNameH">Write your full name as it should appear on your certificates. You confirm it with the e-mail we send you; after that, it can no longer be changed.</p>
           <label for="sRole">I am a…</label><select id="sRole">${roles.map(r => `<option value="${r}">${r}</option>`).join("")}</select>
           <label for="sLevel">My level</label><select id="sLevel">${Object.entries(AX.levels).map(([k,v]) => `<option value="${k}">${k} — ${v}</option>`).join("")}</select>
-          <label for="sCountry">Country</label><input id="sCountry" maxlength="60" autocomplete="country-name">
+          <label for="sCountry">Country</label>${countrySelect("sCountry", "")}
           <button style="margin-top:.8rem">Create my account</button>
           <button type="button" class="ghost" id="suCancel" style="margin-top:.8rem">Cancel</button>
         </form>`);
       document.getElementById("su").onsubmit = async e => {
         e.preventDefault(); const f = e.target, b = f.querySelector("button");
-        const prof = { name:f.sName.value.trim() || u.name, role:f.sRole.value, level:f.sLevel.value, country:f.sCountry.value.trim(), lang:I18N.lang };
+        const prof = { name:f.sName.value.trim() || u.name, role:f.sRole.value, level:f.sLevel.value, country:f.sCountry.value, lang:I18N.lang };
         b.disabled = true;
         try { await api("POST", "/api/profile", prof); }
         catch(err){ b.disabled = false; toast(err.message); return; }
         Object.assign(u, prof);
         track("signup", { role:u.role, level:u.level });
-        Store.save(); Store.addPoints(10, "welcome to AUTOLAXY"); profilePage(); updateChip();
+        Store.save(); Store.addPoints(10, "welcome to AUTOLAXY");
+        await sendConfirm().catch(err => toast(err.message));   // the e-mail that confirms the account and its name
+        profilePage(); updateChip();
       };
       document.getElementById("suCancel").onclick = async () => {
         try { await api("POST", "/auth/logout"); } catch(e){}
@@ -1735,12 +2164,12 @@ ${featured.length ? `<section class="section">
     const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
     if (u.role && !roles.includes(u.role)) roles.push(u.role);
     const got = badges.filter(b => b.got).length;
-    render(`
+    render((mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : "") + `
       <section class="pf-hero card">
         ${bigAvatar(u)}
         <div class="pf-id">
-          <h1 translate="no">${esc(u.name)}</h1>
-          <p class="pf-line"><span>${esc(u.role)}</span>${u.level ? ` <span aria-hidden="true">·</span> <span>${esc(u.level)}</span>` : ""}${u.country ? ` <span aria-hidden="true">·</span> <span translate="no">${esc(u.country)}</span>` : ""}</p>
+          <h1><span translate="no">${esc(u.name)}</span>${u.confirmed ? ` <span class="tag ok pf-ok" title="${esc(I18N.t("Your account and your name are confirmed."))}">✓ <span>Confirmed</span></span>` : ""}</h1>
+          <p class="pf-line"><span>${esc(u.role)}</span>${u.level ? ` <span aria-hidden="true">·</span> <span>${esc(u.level)}</span>` : ""}${u.country ? ` <span aria-hidden="true">·</span> <span translate="no">${esc(countryLabel(u.country))}</span>` : ""}</p>
           <p class="small muted">Member since ${fmtDate(u.joined)}</p>
           <p class="tags">${planTag()}${Store.isAdmin() ? `<span class="tag">Admin</span>` : ""}</p>
         </div>
@@ -1752,12 +2181,13 @@ ${featured.length ? `<section class="section">
       <form class="card pf-form" id="pfForm" hidden>
         <h2>Edit profile</h2>
         <div class="field-grid">
-          <div><label for="pName">Name</label><input id="pName" required maxlength="60" autocomplete="name" value="${esc(u.name)}"></div>
+          <div><label for="pName">Name</label><input id="pName" required maxlength="60" autocomplete="name" value="${esc(u.name)}" ${u.confirmed ? `readonly aria-describedby="pNameH"` : ""}></div>
           <div><label for="pRole">I am a…</label><select id="pRole">${roles.map(r => `<option value="${esc(r)}" ${r === u.role ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
           <div><label for="pLevel">My level</label><select id="pLevel">${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-          <div><label for="pCountry">Country</label><input id="pCountry" maxlength="60" autocomplete="country-name" value="${esc(u.country || "")}"></div>
+          <div><label for="pCountry">Country</label>${countrySelect("pCountry", u.country)}</div>
         </div>
-        <p class="small muted">Your name is shown on your certificates and posts. Certificates you already received keep the name they were issued with.</p>
+        <p class="small muted" id="pNameH">${u.confirmed ? "Your name is confirmed: it is the one on your certificates and can no longer be changed."
+          : "Your name is shown on your certificates and posts. Once you confirm your account, it can no longer be changed."}</p>
         <div class="row"><button>Save changes</button><button type="button" class="ghost" id="pfCancel">Cancel</button></div>
       </form>
       <div class="stats pf-stats">
@@ -1777,13 +2207,154 @@ ${featured.length ? `<section class="section">
     document.getElementById("pfCancel").onclick = () => { form.reset(); showForm(false); edit.focus(); };
     form.onsubmit = async e => {
       e.preventDefault(); const b = form.querySelector("button");
-      const prof = { name:form.pName.value.trim() || u.name, role:form.pRole.value, level:form.pLevel.value, country:form.pCountry.value.trim() };
+      const prof = { role:form.pRole.value, level:form.pLevel.value, country:form.pCountry.value };
+      if (!u.confirmed) prof.name = form.pName.value.trim() || u.name;   // a confirmed name is fixed
+      const renamed = prof.name && prof.name !== u.name;
       b.disabled = true;
       try { await api("POST", "/api/profile", prof); }
       catch(err){ b.disabled = false; toast(err.message); return; }
-      Object.assign(u, prof); Store.save(); updateChip(); toast("Your profile is saved."); profilePage();
+      Object.assign(u, prof); Store.save(); updateChip(); toast("Your profile is saved.");
+      // a confirmation e-mail already sent shows the old name: send one with the new name
+      if (renamed && u.confirmSent) await sendConfirm().then(() => toast("We sent a new confirmation e-mail with your new name."), err => toast(err.message));
+      profilePage();
     };
     if (new URLSearchParams(location.hash.split("?")[1] || "").get("edit")) showForm(true);   // "Edit profile" in the settings
+    bindConfirm();
+  }
+
+  /* ---------- countries ----------
+     The country of a profile is picked from a list (ISO 3166 codes). The list shows the names in the visitor's
+     language (Intl.DisplayNames); the value saved is the English name, so the admin statistics group members
+     whatever language they used. An older free-text value is matched to a country when it can be, else kept as it is. */
+  const COUNTRY_CODES = ("AD AE AF AG AI AL AM AO AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ "
+    + "CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE "
+    + "GF GG GH GI GL GM GN GP GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IM IN IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY "
+    + "KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL "
+    + "NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS "
+    + "ST SV SX SY SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW").split(" ");
+  const regionNames = {};
+  function regionName(code, lang){
+    try { return (regionNames[lang] ||= new Intl.DisplayNames([lang], { type:"region" })).of(code) || code; }
+    catch { return code; }
+  }
+  const foldName = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[’']/g, "'").trim().toLowerCase();
+  /* The ISO code of a saved country (English name, or a name typed earlier in any of the 4 languages), or "". */
+  function countryCode(v){
+    const k = foldName(v); if (!k) return "";
+    if (k.length === 2 && COUNTRY_CODES.includes(k.toUpperCase())) return k.toUpperCase();
+    for (const lang of ["en", I18N.lang, "es", "fr", "de"]){
+      const c = COUNTRY_CODES.find(c => foldName(regionName(c, lang)) === k); if (c) return c;
+    }
+    return "";
+  }
+  /* A saved country, shown in the visitor's language. */
+  const countryLabel = v => { const c = countryCode(v); return c ? regionName(c, I18N.lang) : String(v || ""); };
+  function countrySelect(id, value){
+    const code = countryCode(value), other = !code && value ? String(value) : "";
+    const list = COUNTRY_CODES.map(c => ({ v:regionName(c, "en"), name:regionName(c, I18N.lang), c }))
+      .sort((a, b) => a.name.localeCompare(b.name, I18N.lang));
+    return `<select id="${id}" autocomplete="country-name"><option value="">Choose your country</option>`
+      + (other ? `<option value="${esc(other)}" selected translate="no">${esc(other)}</option>` : "")
+      + list.map(o => `<option value="${esc(o.v)}" ${o.c === code ? "selected" : ""} translate="no">${esc(o.name)}</option>`).join("")
+      + `</select>`;
+  }
+
+  /* ---------- account confirmation ----------
+     After signing up, a member confirms their account with a link sent by e-mail (server: /api/account/confirm-mail): it
+     confirms their address, the way they signed in and their name. The confirmed name is printed on their certificates
+     and can no longer be changed; before that, the server issues no certificate. */
+  const METHODS = { google:"Google", github:"GitHub", email:"E-mail link", dev:"Test login" };
+  const methodName = m => METHODS[m] || esc(m || "");
+  const mustConfirm = () => { const u = st().user; return !!(u && u.role && !u.confirmed && !serverCfg.offline); };
+  async function sendConfirm(){
+    const r = await api("POST", "/api/account/confirm-mail", { lang:I18N.lang });
+    st().user.confirmSent = Math.floor(Date.now() / 1000); Store.save();
+    devLinks.confirm = r.devLink || "";
+    return r;
+  }
+  const devLinks = { confirm:"" };   // test mode without an e-mail server: the link is shown on the page instead
+  const devLinkHtml = (link, text) => link ? `<p class="small dev-link"><span>Test mode (no e-mail server):</span> <a href="${esc(link)}">${text}</a></p>` : "";
+  function confirmBox(why){
+    const u = st().user;
+    return `<div class="notice confirm-box" id="cfBox"><p><b>Confirm your account</b></p><p>${why}</p>
+      <p class="small">${u.confirmSent ? `<span>We sent a confirmation link to:</span> <b translate="no">${esc(u.email)}</b>. <span>Open it to confirm your name. Not received? Check your spam folder.</span>`
+        : `<span>We send a confirmation link to:</span> <b translate="no">${esc(u.email)}</b>`}</p>
+      <div class="row"><button type="button" class="${u.confirmSent ? "ghost " : ""}small" data-cf-send>${u.confirmSent ? "Send the e-mail again" : "Send the confirmation e-mail"}</button>
+        <a class="btn ghost small" href="#/profile?edit=1">Change my name first</a></div>
+      ${devLinkHtml(devLinks.confirm, "open the confirmation link")}</div>`;
+  }
+  /* The bar under the top bar, on every page, for members who have not confirmed their e-mail address yet: without it
+     they get no certificate. Its × hides it for a week (localStorage ax_cfbar:<email>); not shown on the pages where
+     the member confirms or signs in. */
+  const CF_BAR_PAUSE = 7 * 86400000;
+  function confirmBar(){
+    const bar = document.getElementById("cfBar"), u = st().user;
+    if (!bar) return;
+    const key = u ? "ax_cfbar:" + u.email : "", path = location.hash.split("?")[0];
+    const hidden = !mustConfirm() || /^#\/(confirm|auth)$/.test(path) || Date.now() - (+localStorage.getItem(key) || 0) < CF_BAR_PAUSE;
+    bar.hidden = hidden;
+    if (hidden){ bar.innerHTML = ""; return; }
+    bar.innerHTML = `<div class="wrap cf-bar-in" role="region" aria-label="${esc(I18N.t("Confirm your e-mail address"))}">
+        <span class="cf-bar-ic" aria-hidden="true">✉️</span>
+        <p><b>Confirm your e-mail address</b> <span>Without it, you cannot get any certificate.</span>
+          ${u.confirmSent ? `<span class="small"><span>We sent a confirmation link to:</span> <b translate="no">${esc(u.email)}</b></span>` : ""}</p>
+        <button type="button" class="small${u.confirmSent ? " ghost" : ""}" data-cfb-send>${u.confirmSent ? "Send the e-mail again" : "Send the confirmation e-mail"}</button>
+        <button type="button" class="cf-bar-x" data-cfb-x aria-label="${esc(I18N.t("Hide this message"))}" title="${esc(I18N.t("Hide this message"))}">×</button>
+      </div>${devLinks.confirm ? `<div class="wrap">${devLinkHtml(devLinks.confirm, "open the confirmation link")}</div>` : ""}`;
+    bar.querySelector("[data-cfb-x]").onclick = () => { localStorage.setItem(key, String(Date.now())); confirmBar(); };
+    bar.querySelector("[data-cfb-send]").onclick = async e => {
+      const b = e.currentTarget; b.disabled = true;
+      try { await sendConfirm(); toast("E-mail sent. Open the link it contains."); confirmBar(); }
+      catch(err){ b.disabled = false; toast(err.message); }
+    };
+  }
+  function bindConfirm(){
+    app.querySelectorAll("[data-cf-send]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await sendConfirm(); toast("E-mail sent. Open the link it contains."); route(); }   // route() also redraws the bar
+      catch(err){ b.disabled = false; toast(err.message); }
+    });
+  }
+  /* #/confirm?t=…: the link of the confirmation e-mail. The member checks the name, then confirms (a click, so that mail
+     programs that open links by themselves confirm nothing). */
+  function confirmPage(){
+    setTitle("Confirm your account");
+    const t = new URLSearchParams(location.hash.split("?")[1] || "").get("t") || "", my = seq;
+    render(head("Confirm your account") + `<div class="card cf-card" id="cfCard"><p class="muted">Checking…</p></div>`);
+    const card = document.getElementById("cfCard");
+    const fail = err => { if (still(my)) card.innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div><a class="btn ghost" href="#/profile">Go to my profile</a>`; };
+    api("GET", "/api/account/confirm?t=" + encodeURIComponent(t)).then(d => {
+      if (!still(my)) return;
+      if (d.confirmed){ card.innerHTML = `<p>Your account is already confirmed.</p><a class="btn" href="#/profile">Go to my profile</a>`; return; }
+      card.innerHTML = `<p>Check your name: it is printed on your certificates and cannot be changed once confirmed.</p>
+        <dl class="cf-dl"><dt>Name</dt><dd translate="no"><b>${esc(d.name)}</b></dd><dt>E-mail</dt><dd translate="no">${esc(d.email)}</dd><dt>Signed in with</dt><dd>${methodName(d.method)}</dd></dl>
+        <div class="row"><button type="button" id="cfYes">Confirm my account</button><a class="btn ghost" href="#/profile?edit=1">The name is wrong</a></div>`;
+      document.getElementById("cfYes").onclick = async e => {
+        e.target.disabled = true;
+        try { await api("POST", "/api/account/confirm", { t }); }
+        catch(err){ return fail(err); }
+        history.replaceState(null, "", "#/confirm");   // the link is used: out of the address bar
+        try { if (st().user && st().user.email === d.email){ await useMe(await api("GET", "/api/me")); updateChip(); } } catch(err){}
+        if (!still(my)) return;
+        card.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Your account is confirmed.</b></p><p>Your name is now fixed: it is the one printed on your certificates.</p></div>
+          <a class="btn" href="#/${st().user ? "dashboard" : "profile"}">${st().user ? "Continue learning" : "Log in"}</a>`;
+      };
+    }, fail);
+  }
+  /* #/auth?t=…: the link of the e-mail sign-in. Logging in takes a click on the page (POST), never the link alone. */
+  function authLinkPage(){
+    setTitle("Log in");
+    const t = new URLSearchParams(location.hash.split("?")[1] || "").get("t") || "", my = seq;
+    history.replaceState(null, "", "#/auth");   // the link works once: keep it out of the address bar and the history
+    render(head("Log in to AUTOLAXY") + `<div class="card cf-card" id="alCard"><p class="muted">Logging you in…</p></div>`);
+    const fail = err => { if (still(my)) document.getElementById("alCard").innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div>
+      <a class="btn" href="#/profile">Ask for a new link</a>`; };
+    if (!t) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
+    api("POST", "/auth/email/verify", { t }).then(async me => {
+      await useMe(me); await loadCourses(); updateChip();
+      sessionStorage.setItem("ax_auth", "login");
+      location.hash = "#/profile";
+    }, fail);
   }
 
   /* The member's picture, or the first letter of their name on a coloured disc. */
@@ -1852,7 +2423,7 @@ ${featured.length ? `<section class="section">
     setTitle("Settings");
     if (needMember()) return;
     const s = st(), u = s.user, plan = AX.pricing.find(p => p.id === s.plan) || AX.pricing[0];
-    const via = u.provider === "linkedin" ? "LinkedIn" : u.provider === "google" ? "Google" : "test login";
+    const via = methodName(u.provider);
     const secs = [["setAccount", "Account"], ["setPlan", "Plan & access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
     const theme = AXTheme.choice();
     render(head("Settings", "Your account, preferences and data.") + `
@@ -1861,8 +2432,10 @@ ${featured.length ? `<section class="section">
         <div class="set-main">
           <section class="card set-sec" id="setAccount"><h2>Account</h2>
             <div class="set-who">${bigAvatar(u)}<div><b translate="no">${esc(u.name)}</b><br><span class="small muted" translate="no">${esc(u.email)}</span>
-              <br><span class="small muted"><span>Signed in with</span> <b>${via}</b></span></div></div>
-            <p class="small muted">Your name, role, level and country are shown on your profile.</p>
+              <br><span class="small muted"><span>Signed in with</span> <b>${via}</b></span>
+              ${u.confirmed ? `<br><span class="small"><span class="done-mark">✓</span> <span>Account confirmed on</span> ${fmtDate(new Date(u.confirmed * 1000).toISOString().slice(0, 10))}</span>` : ""}</div></div>
+            ${mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : ""}
+            <p class="small muted">${u.confirmed ? "Your role, level and country are shown on your profile. Your name is confirmed and can no longer be changed." : "Your name, role, level and country are shown on your profile."}</p>
             <div class="row"><a class="btn ghost" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a><button type="button" class="ghost" id="out">Sign out</button></div>
           </section>
           <section class="card set-sec" id="setPlan"><h2>Plan & access</h2>
@@ -1926,24 +2499,29 @@ ${featured.length ? `<section class="section">
       location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
     };
     document.getElementById("out").onclick = signOut;
-    bindCoupon(settingsPage);
+    bindCoupon(settingsPage); bindConfirm();
   }
 
   /* ---------- help center: short answers about how the platform works (keep them true when the rules change) ---------- */
   const HELP = [
     ["Getting started", [
-      ["How do I create an account?", "Choose Log in at the top right, then Create account, and sign up with Google or LinkedIn. After that, you just log in with the same account.", ["Log in or sign up", "#/profile?mode=signup"]],
+      ["How do I create an account?", "Choose Log in at the top right, then Create account. Sign up with Google, GitHub or your e-mail address: we send you a link, no password needed. Then confirm your account with the link we send you by e-mail.", ["Log in or sign up", "#/profile?mode=signup"]],
       ["Is AUTOLAXY free?", "Yes, you can start for free: the free courses, quizzes, the basic simulators, the community and the news. Premium courses, the advanced simulators and unlimited AI help come with a paid plan or a coupon code.", ["See the plans", "#/pricing"]]]],
     ["Courses", [
       ["How do courses work?", "A course is made of chapters. In each chapter you read the lessons one after the other, then take its quizzes. The next chapter opens when the one before is finished. A quiz is passed with 70% or more.", ["Go to the Academy", "#/academy"]],
       ["What happens if I fail a quiz or the exam?", "You have 3 attempts. After 3 failed attempts, you wait a moment (2 minutes for a quiz, 5 minutes for the final exam) and get 3 new ones. Leaving before you submit uses no attempt."],
       ["Where do I find my notes and bookmarks?", "On your dashboard, in one folder per course. You can also download the notes of a course as a PDF.", ["Open my dashboard", "#/dashboard"]]]],
     ["Points and certificates", [
-      ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam and 15 for each challenge you complete."],
-      ["How do I get a certificate?", "Finish the lessons and quizzes of a course, then pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
+      ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam, 15 for each challenge you complete, and in the community 5 for each post and 10 for each answer that is published at once."],
+      ["How do I get a certificate?", "Confirm your account first, with the link we send you by e-mail. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your confirmed name and its own ID."],
       ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],
+    ["Community", [
+      ["Why is my post waiting for review?", "To keep the community safe, an admin checks posts and answers that contain a link, or words on our moderation list, before everyone can see them. You get a notification when your post is approved or removed."],
+      ["How do I report a post that breaks the rules?", "Open the post and choose Report under it or under the answer, then tell us why. An admin looks at every report, and the author does not see who reported it. A post reported by several members is hidden until an admin has checked it."],
+      ["Why am I in News & Announcements?", "Every member belongs to News & Announcements, so nobody misses important news. The AUTOLAXY team posts there when a course or a simulator is added or changed, and you get a notification about every new course and simulator, and about changes to the courses you started or saved as favourites.", ["Open News & Announcements", "#/space/announcements"]],
+      ["What is my community reputation?", "It shows how much you help others: 5 for each post published, 2 for each answer, 1 for each upvote you receive and 15 when your answer is accepted. It gives you a level: Contributor at 20, Expert at 100 and Mentor at 300.", ["Open the community", "#/community"]]]],
     ["Account and data", [
-      ["How do I change my name, role or level?", "Open Profile in the account menu at the top right and choose Edit profile.", ["Edit my profile", "#/profile?edit=1"]],
+      ["How do I change my name, role or level?", "Open Profile in the account menu at the top right and choose Edit profile. You can change your name until you confirm your account; after that it stays the same, because it is printed on your certificates.", ["Edit my profile", "#/profile?edit=1"]],
       ["How do I change the language or the theme?", "Use the buttons at the top of the page, or open Settings in the account menu. The language is saved with your account."],
       ["How do I download or delete my data?", "Open Settings in the account menu. Under Your data you can download everything AUTOLAXY keeps about you, or delete your account.", ["Open my settings", "#/settings"]]]]
   ];
@@ -1985,25 +2563,33 @@ ${featured.length ? `<section class="section">
   function signInPage(){
     const qp = new URLSearchParams(location.hash.split("?")[1] || "");
     const err = qp.get("error"), signup = qp.get("mode") === "signup";
-    const msg = { cancelled:"Sign-in was cancelled.", state:"The sign-in link expired. Please try again.", provider:"Google or LinkedIn did not confirm the sign-in. Please try again.",
-      email:"Your account has no verified e-mail address.", "google-not-configured":"Google sign-in is not set up yet.", "linkedin-not-configured":"LinkedIn sign-in is not set up yet." }[err];
+    const msg = { cancelled:"Sign-in was cancelled.", state:"The sign-in link expired. Please try again.", provider:"Google or GitHub did not confirm the sign-in. Please try again.",
+      email:"Your account has no verified e-mail address.", "google-not-configured":"Google sign-in is not set up yet.", "github-not-configured":"GitHub sign-in is not set up yet." }[err];
     const verb = signup ? "Sign up with" : "Log in with";
     const btn = (id, label, logo) => serverCfg[id]
-      ? `<a class="btn ghost" href="/auth/${id}" data-auth style="justify-content:center;width:100%;padding:.75rem;font-size:1rem">${logo} <span>${verb}</span> ${label}</a>`
-      : `<button class="ghost" disabled style="justify-content:center;width:100%;padding:.75rem;font-size:1rem">${logo} <span>${verb}</span> ${label}</button>`;
+      ? `<a class="btn ghost auth-btn" href="/auth/${id}" data-auth>${logo} <span>${verb}</span> ${label}</a>`
+      : `<button class="ghost auth-btn" disabled>${logo} <span>${verb}</span> ${label}</button>`;
     const gLogo = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
-    const inLogo = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0A66C2"/><path fill="#fff" d="M7.1 9.5H4.6V19h2.5V9.5zM5.9 5.2a1.4 1.4 0 1 0 0 2.9 1.4 1.4 0 0 0 0-2.9zM19.4 13.6c0-2.5-1.3-4.3-3.8-4.3-1.3 0-2.1.7-2.5 1.3V9.5h-2.4V19h2.5v-4.7c0-1.2.3-2.4 1.8-2.4s1.5 1.4 1.5 2.5V19h2.5v-5.4z"/></svg>`;
+    const ghLogo = `<svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>`;
     render(head(signup ? "Create your AUTOLAXY account" : "Log in to AUTOLAXY",
-        signup ? "Sign up once with Google or LinkedIn. After that, you just log in." : "Welcome back. Log in with the Google or LinkedIn account you signed up with.") + `
-      <div class="card" style="max-width:26rem">
+        signup ? "Sign up with Google, GitHub or your e-mail address. Then confirm your account with the e-mail we send you." : "Welcome back. Log in the way you signed up: Google, GitHub or your e-mail address.") + `
+      <div class="card auth-card">
         <div class="seg" role="tablist" style="width:100%;margin-bottom:1rem">
           <button type="button" role="tab" aria-selected="${!signup}" class="${signup ? "" : "on"}" data-mode="login" style="flex:1">Log in</button>
           <button type="button" role="tab" aria-selected="${signup}" class="${signup ? "on" : ""}" data-mode="signup" style="flex:1">Create account</button>
         </div>
         ${msg ? `<div class="notice bad small" style="margin-top:0">${msg}</div>` : ""}
-        <div style="display:grid;gap:.7rem">${btn("google", "Google", gLogo)}${btn("linkedin", "LinkedIn", inLogo)}</div>
+        <div class="auth-btns">${btn("google", "Google", gLogo)}${btn("github", "GitHub", ghLogo)}</div>
+        <div class="auth-or"><span>or with your e-mail address</span></div>
+        <form id="emF" class="auth-mail">
+          <label for="emA" class="sr-only">E-mail address</label>
+          <input id="emA" type="email" required maxlength="200" autocomplete="email" placeholder="name@example.com" ${serverCfg.email ? "" : "disabled"}>
+          <button ${serverCfg.email ? "" : "disabled"}>Send me a link</button>
+        </form>
+        <div id="emDone" hidden></div>
         ${serverCfg.offline ? `<div class="notice small">Sign-in needs the AUTOLAXY server. Start it with <span class="mono">python server/server.py</span>.</div>`
-          : !serverCfg.google && !serverCfg.linkedin ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add Google and LinkedIn keys to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>` : ""}
+          : !serverCfg.google && !serverCfg.github && !serverCfg.email ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add Google or GitHub keys, or an e-mail server, to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>`
+          : !serverCfg.email ? `<p class="small muted">E-mail sign-in is not set up yet.</p>` : `<p class="small muted">No password: we send you a link that logs you in.</p>`}
         ${serverCfg.devLogin ? `<hr style="border-color:var(--line);margin:1rem 0">
           <form id="dev"><p class="small" style="color:var(--amber)"><b>Test sign-in</b> (dev_login is on — turn it off for real use)</p>
           <label for="dEmail">E-mail</label><input id="dEmail" type="email" required>
@@ -2013,6 +2599,22 @@ ${featured.length ? `<section class="section">
       </div>`);
     app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "signup" ? "#/profile?mode=signup" : "#/profile"; });
     app.querySelectorAll("[data-auth]").forEach(a => a.addEventListener("click", () => sessionStorage.setItem("ax_auth", signup ? "signup" : "login")));
+    // e-mail sign-in: the server sends a link (#/auth?t=…) that works once, for 30 minutes
+    const emF = document.getElementById("emF"), done = document.getElementById("emDone");
+    emF.onsubmit = async e => {
+      e.preventDefault(); const b = emF.querySelector("button"), email = emF.emA.value.trim();
+      b.disabled = true;
+      let r;
+      try { r = await api("POST", "/auth/email", { email, lang:I18N.lang }); }
+      catch(err){ b.disabled = false; toast(err.message); return; }
+      emF.hidden = true; done.hidden = false;
+      done.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Check your inbox</b></p>
+        <p><span>We sent a sign-in link to:</span> <b translate="no">${esc(email)}</b></p>
+        <p class="small">The link works once, for 30 minutes. Not received? Check your spam folder.</p>
+        ${devLinkHtml(r.devLink, "open the sign-in link")}</div>
+        <button type="button" class="ghost small" id="emAgain">Use another address</button>`;
+      document.getElementById("emAgain").onclick = () => { done.hidden = true; emF.hidden = false; b.disabled = false; emF.emA.focus(); };
+    };
     const dev = document.getElementById("dev");
     if (dev) dev.onsubmit = async e => {
       e.preventDefault(); sessionStorage.setItem("ax_auth", signup ? "signup" : "login");

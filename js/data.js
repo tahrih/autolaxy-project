@@ -117,32 +117,6 @@ AX.leaders = [
   ["torque_tom",310],["CANdace",290],["sae_level5",260],["volt_vera",230],["diag_dan",205]
 ];
 
-AX.forumCategories = ["Automotive Electronics","ADAS & Autonomous Driving","Embedded Systems","Electric Vehicles","Automotive Software","Career Advice","Technical Problems"];
-
-AX.seedThreads = [
-  { id:"t1", cat:"Career Advice", title:"Electrical engineering graduate — how do I get into ADAS?", author:"nour_ee", votes:14, date:"2026-12-09",
-    body:"I finished my EE degree this year. I know C and MATLAB and did a small CAN project. Which skills should I focus on to land an ADAS validation job?",
-    replies:[
-      { author:"Kenji.adas", body:"Validation teams love people who can automate tests. Learn Python, get comfortable with CANoe or similar tools, and understand the basics of radar and camera sensors. The ADAS and Testing courses here are a good start.", votes:9, accepted:true },
-      { author:"lin_master", body:"Also read about ISO 26262 at a high level. Interviewers often ask what an ASIL is.", votes:4 }
-    ]},
-  { id:"t2", cat:"Technical Problems", title:"CAN bus reads nothing — oscilloscope shows a flat line", author:"bitstuffer", votes:8, date:"2026-12-06",
-    body:"Bench setup with two ECUs. CAN_H and CAN_L both sit at about 2.5 V and nothing is transmitted. What should I check first?",
-    replies:[
-      { author:"CANdace", body:"Measure the resistance between CAN_H and CAN_L with power off: you should see about 60 Ω (two 120 Ω terminators in parallel). Also check that both ECUs use the same bit rate and that at least one other node is there to ACK.", votes:7, accepted:true }
-    ]},
-  { id:"t3", cat:"Electric Vehicles", title:"How does a BMS estimate state of charge?", author:"Amira.EV", votes:6, date:"2026-12-01",
-    body:"Is it just measuring voltage? Our lab cells show a very flat voltage curve in the middle.",
-    replies:[
-      { author:"volt_vera", body:"Voltage alone is not enough for flat chemistries like LFP. Most BMSs combine coulomb counting (integrating current) with a model-based estimator such as an extended Kalman filter, and recalibrate at full charge or after long rest.", votes:5 }
-    ]},
-  { id:"t4", cat:"Automotive Software", title:"Is AUTOSAR still worth learning with SDVs coming?", author:"torque_tom", votes:5, date:"2026-11-27",
-    body:"Everyone talks about central computers and Linux. Will Classic AUTOSAR disappear?",
-    replies:[
-      { author:"sae_level5", body:"Not soon. Zone controllers and safety-critical ECUs still run Classic AUTOSAR, and central computers often use Adaptive AUTOSAR. Knowing both is a strong combination.", votes:6 }
-    ]}
-];
-
 AX.pricing = [
   { id:"free", name:"Free", price:0, blurb:"Start learning with the essentials.", features:["Basic courses","Quizzes","Automotive news","Basic simulators","Community","Job portal","AI assistant: 10 questions a day"] },
   { id:"premium", name:"Premium", price:9.99, blurb:"The full learning experience.", features:["Everything in Free","All advanced courses","All certificates","Advanced simulators","Unlimited AI assistant","Full CV analyser"] },

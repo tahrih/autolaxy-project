@@ -1,4 +1,4 @@
-"""AUTOLAXY server: static files + sign-in with Google / LinkedIn + full-access e-mail list.
+"""AUTOLAXY server: static files + sign-in with Google, GitHub or an e-mailed link + full-access e-mail list.
 
 Standard library only. Run from the project folder:
     python server/server.py
@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import smtplib
 import sys
 import threading
 import time
@@ -24,6 +25,8 @@ import datastore as ds  # noqa: E402
 import pages  # noqa: E402
 import news  # noqa: E402
 import sims  # noqa: E402
+import mailer  # noqa: E402
+import community  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -48,12 +51,13 @@ PROVIDERS = {
         "scope": "openid email profile",
         "extra": {"prompt": "select_account"},
     },
-    "linkedin": {
-        "auth": "https://www.linkedin.com/oauth/v2/authorization",
-        "token": "https://www.linkedin.com/oauth/v2/accessToken",
-        "userinfo": "https://api.linkedin.com/v2/userinfo",
-        "scope": "openid profile email",
-        "extra": {},
+    "github": {
+        "auth": "https://github.com/login/oauth/authorize",
+        "token": "https://github.com/login/oauth/access_token",
+        "userinfo": "https://api.github.com/user",
+        "emails": "https://api.github.com/user/emails",   # the e-mail may be private on the profile: the verified primary one
+        "scope": "read:user user:email",
+        "extra": {"allow_signup": "true"},
     },
 }
 
@@ -66,7 +70,8 @@ hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memo
 LIMITS = {
     "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "dev": (20, 600), "state": (240, 60),
     "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
-    "account": (10, 600), "contact": (5, 3600), "apikey": (300, 600), "apibad": (20, 600),
+    "account": (10, 600), "contact": (5, 3600), "report": (20, 3600), "apikey": (300, 600), "apibad": (20, 600),
+    "mail": (20, 3600), "mailto": (3, 900),   # e-mails sent: per visitor, and per address (sign-in links, confirmations)
 }
 
 
@@ -102,6 +107,7 @@ def http_json(url, data=None, headers=None):
     if body is not None:
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
     req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "AUTOLAXY")   # GitHub refuses requests without one
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode())
 
@@ -380,8 +386,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(self.me(self.session()[1]))
         if path == "/api/config":
             c = self.cfg()
-            return self.send_json({"google": provider_ready(c, "google"), "linkedin": provider_ready(c, "linkedin"),
-                                   "devLogin": bool(c.get("dev_login")), "code": CODE_TIME})
+            return self.send_json({"google": provider_ready(c, "google"), "github": provider_ready(c, "github"),
+                                   "email": mailer.ready(c) or self.dev_ok(), "devLogin": bool(c.get("dev_login")), "code": CODE_TIME})
         if path == "/api/courses":
             return self.send_json({"courses": ds.courses(), "home": ds.home_courses()})
         if path == "/api/news":
@@ -400,12 +406,8 @@ class Handler(SimpleHTTPRequestHandler):
             return None if a is Ellipsis else self.send_json({"article": a})
         if path.startswith("/api/v1/"):
             return self.automation(path)
-        if path == "/api/forum":
-            return self.send_json({"threads": ds.forum_list(self.me_email())})
-        m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
-        if m:
-            t = self.guarded(ds.forum_thread, m.group(1), self.me_email())
-            return None if t is Ellipsis else self.send_json(t)
+        if path.startswith("/api/community"):
+            return self.community_get(path)
         if path == "/api/reviews":
             return self.send_json({"reviews": ds.reviews_for(self.query().get("course", ""), self.me_email())})
         m = re.fullmatch(r"/api/verify/([\w-]{1,20})", path)
@@ -424,16 +426,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(ds.notifications(email))
             if self.limited("account", email):
                 return
-            return self.send_json(ds.export_account(email), extra_headers=[
+            return self.send_json({**ds.export_account(email), **community.export(email)}, extra_headers=[
                 ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
+        if path == "/api/account/confirm":   # what a confirmation link confirms (anyone with the link: it is the proof)
+            if self.limited("verify"):
+                return
+            t = ds.token(self.query().get("t"), "confirm")
+            if not t:
+                return self.send_json({"error": "This confirmation link is not valid any more. Send a new one from your profile."}, 404)
+            u = ds.user_record(t["email"])
+            return self.send_json({"email": t["email"], "name": t["name"], "method": t["method"], "confirmed": bool(u.get("confirmed"))})
         if path.startswith("/api/admin/"):
             return self.admin_get(path)
-        m = re.fullmatch(r"/auth/(google|linkedin)", path)
+        m = re.fullmatch(r"/auth/(google|github)", path)
         if m:
             if self.limited("auth"):
                 return
             return self.auth_start(m.group(1))
-        m = re.fullmatch(r"/auth/(google|linkedin)/callback", path)
+        m = re.fullmatch(r"/auth/(google|github)/callback", path)
         if m:
             return self.auth_callback(m.group(1))
         if self.send_seo(path):
@@ -470,6 +480,35 @@ class Handler(SimpleHTTPRequestHandler):
             if self.limited("dev"):
                 return
             return self.dev_login()
+        if path == "/auth/email":   # e-mail sign-in, step 1: {email, lang} → a link to log in, sent to that address
+            body = self.read_json() or {}
+            email = str(body.get("email") or "").strip().lower()[:200]
+            if not EMAIL_RE.match(email):
+                return self.send_json({"error": "Enter a valid e-mail address."}, 400)
+            if self.limited("mail") or self.limited("mailto", email):
+                return
+            t = ds.new_token("login", email)
+            return self.mail(email, mailer.login_mail(body.get("lang"), f"{self.base_url()}/#/auth?t={t}"), f"/#/auth?t={t}")
+        if path == "/auth/email/verify":   # step 2: the link was opened ({t}): log in (a new address creates the account)
+            if self.limited("auth"):
+                return
+            t = ds.token((self.read_json() or {}).get("t"), "login", use=True)
+            if not t:
+                return self.send_json({"error": "This sign-in link is not valid any more. Ask for a new one."}, 400)
+            u = ds.user_record(t["email"])
+            user = {"email": t["email"], "name": u.get("name") or t["email"].split("@")[0], "picture": u.get("picture", ""), "provider": "email"}
+            return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
+        if path == "/api/account/confirm":   # the confirmation link was opened ({t}): the account and its name are confirmed
+            if self.limited("verify"):
+                return
+            raw = (self.read_json() or {}).get("t")
+            t = ds.token(raw, "confirm")
+            if not t:
+                return self.send_json({"error": "This confirmation link is not valid any more. Send a new one from your profile."}, 404)
+            if self.guarded(ds.confirm_account, t["email"], t["name"], t["method"]) is Ellipsis:
+                return
+            ds.token(raw, "confirm", use=True)   # used once it worked (a refused link can work after the name is put back)
+            return self.send_json({"ok": True, "email": t["email"]})
         if path == "/api/track":
             return self.track()
         if path == "/api/contact":
@@ -481,7 +520,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if self.guarded(ds.add_message, body) is Ellipsis else self.send_json({"ok": True})
         if path.startswith("/api/admin/"):
             return self.admin_post(path)
-        if path.startswith(("/api/state", "/api/certificate", "/api/forum", "/api/reviews", "/api/account", "/api/news/", "/api/notifications")):
+        if path.startswith(("/api/state", "/api/certificate", "/api/community/", "/api/reviews", "/api/account", "/api/news/", "/api/notifications")):
             return self.member_post(path)
         if path in ("/api/profile", "/api/redeem"):
             _, s = self.session()
@@ -489,7 +528,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "Please sign in first."}, 401)
             body = self.read_json() or {}
             if path == "/api/profile":
-                ds.set_profile(s["user"]["email"], body)
+                if self.guarded(ds.set_profile, s["user"]["email"], body) is Ellipsis:
+                    return
                 return self.send_json({"ok": True})
             if self.limited("redeem") or self.limited("redeem", s["user"]["email"]):
                 return
@@ -505,7 +545,7 @@ class Handler(SimpleHTTPRequestHandler):
         email, admin = self.member()
         if not email:
             return
-        body = self.read_json(800000 if path == "/api/state" else 20000)
+        body = self.read_json(800000 if path == "/api/state" else 60000 if path.startswith("/api/community/") else 20000)
         if body is None:
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
         g = self.guarded
@@ -520,6 +560,8 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/certificate":
             if self.limited("exam", email):
                 return
+            if not ds.name_confirmed(email):   # checked before grading: no attempt is used
+                return self.send_json({"error": "Confirm your account first: certificates show your confirmed name.", "confirm": True}, 403)
             cid, lang = str(body.get("course", "")), str(body.get("lang", "en"))
             try:
                 r = g(ds.grade_exam, email, cid, lang, body.get("answers"), admin)
@@ -532,21 +574,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"score": score, "pass": cert is not None, "tries": tries,
                                    "left": ds.attempts(tries, ds.EXAM_WAIT)[0] if cert is None else ds.TRIES,
                                    "certificate": cert and {"id": cert["id"], "date": cert["date"], "score": cert.get("score")}})
-        if path == "/api/forum":
-            if self.limited("post", email):
-                return
-            tid = g(ds.forum_post, email, body)
-            return None if tid is Ellipsis else self.send_json({"id": tid})
-        m = re.fullmatch(r"/api/forum/(\w{1,20})/(reply|vote|accept)", path)
-        if m:
-            tid, action = m.groups()
-            if self.limited("vote" if action == "vote" else "post", email):
-                return
-            fn = {"reply": lambda: ds.forum_reply(email, tid, body), "vote": lambda: ds.forum_vote(email, tid, body.get("reply")),
-                  "accept": lambda: ds.forum_accept(email, tid, body.get("reply"))}[action]
-            if g(fn) is Ellipsis:
-                return
-            return self.send_json(ds.forum_thread(tid, email))
+        if path.startswith("/api/community/"):
+            return self.community_post(path, email, admin, body)
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments(?:/(\w{1,20})/like)?", path)
         if m:  # a comment or a reply (body: {body, parent}), or a like (given or taken back)
             aid, cid = m.groups()
@@ -569,12 +598,30 @@ class Handler(SimpleHTTPRequestHandler):
             if g(ds.save_review, email, body) is Ellipsis:
                 return
             return self.send_json({"reviews": ds.reviews_for(str(body.get("course", "")), email)})
+        if path == "/api/account/confirm-mail":   # {lang}: sends (again) the link that confirms the account and its name
+            u = ds.user_record(email)
+            if not u.get("role"):
+                return self.send_json({"error": "Finish creating your account first."}, 400)
+            if u.get("confirmed"):
+                return self.send_json({"error": "Your account is already confirmed."}, 400)
+            if self.limited("mail") or self.limited("mailto", email):
+                return
+            _, s = self.session()
+            method = s["user"].get("provider", "")
+            t = ds.new_token("confirm", email, name=u["name"], method=method)
+            r = self.mail(email, mailer.confirm_mail(body.get("lang") or u.get("lang"), u["name"], email, method,
+                                                     f"{self.base_url()}/#/confirm?t={t}"), f"/#/confirm?t={t}", answer=False)
+            if r is None:
+                return
+            ds.confirm_sent(email)
+            return self.send_json({"ok": True, "sent": int(time.time()), **r})
         if path == "/api/account/delete":
             if self.limited("account", email):
                 return
             if str(body.get("confirm", "")).strip().lower() != email:
                 return self.send_json({"error": "Type your e-mail address to confirm."}, 400)
             ds.delete_account(email)
+            community.forget(email)
             self.drop_sessions(email)
             return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
         return self.send_json({"error": "Not found"}, 404)
@@ -595,14 +642,14 @@ class Handler(SimpleHTTPRequestHandler):
             if self.guarded(ds.delete_comment, email, admin, *m.groups()) is Ellipsis:
                 return
             return self.send_json(ds.comments_for(m.group(1), email, admin))
-        m = re.fullmatch(r"/api/forum/(\w{1,20})", path)
+        m = re.fullmatch(r"/api/community/thread/(\w{1,20})", path)
         if m or path == "/api/reviews":
             email, admin = self.member()
             if not email:
                 return
             q = self.query()
             if m:
-                if self.guarded(ds.forum_delete, email, admin, m.group(1), q.get("reply") or None) is Ellipsis:
+                if self.guarded(community.delete, email, admin, m.group(1), q.get("reply") or None) is Ellipsis:
                     return
                 return self.send_json({"ok": True})
             if self.guarded(ds.delete_review, email, admin, q.get("course", ""), q.get("id", "")) is Ellipsis:
@@ -612,6 +659,61 @@ class Handler(SimpleHTTPRequestHandler):
 
     def query(self):
         return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+
+    # ---- community (server/community.py)
+    def own_host(self):
+        return urllib.parse.urlsplit(self.base_url()).hostname or ""
+
+    def community_get(self, path):
+        """GET /api/community (communities, my standing, top members, rules), /api/community/feed?space=&kind=&sort=&q=
+        &joined=1&author=&page=&per=, /api/community/thread/<id>, /api/community/member/<h>. Anyone can read."""
+        me = self.me_email()
+        admins = self.cfg()["admins"]
+        admin = me in admins
+        if path == "/api/community":
+            return self.send_json(community.overview(me, admin, admins))
+        if path == "/api/community/feed":
+            return self.send_json(community.feed(me, admin, admins, self.query()))
+        m = re.fullmatch(r"/api/community/(thread|member)/(\w{1,20})", path)
+        if not m:
+            return self.send_json({"error": "Not found"}, 404)
+        if m.group(1) == "thread":
+            r = self.guarded(community.thread_out, m.group(2), me, admin, admins)
+        else:
+            r = self.guarded(community.member, m.group(2), me, admin, admins)
+        return None if r is Ellipsis else self.send_json(r)
+
+    def community_post(self, path, email, admin, body):
+        """POST /api/community/<action>: post, edit, reply, vote, accept, follow, join, propose, report."""
+        action = path[len("/api/community/"):]
+        bucket = {"post": "post", "edit": "post", "reply": "post", "propose": "post", "report": "report"}.get(action, "vote")
+        if action not in ("post", "edit", "reply", "vote", "accept", "follow", "join", "propose", "report"):
+            return self.send_json({"error": "Not found"}, 404)
+        if self.limited(bucket, email):
+            return
+        admins, g, host = self.cfg()["admins"], self.guarded, self.own_host()
+        if action == "post":
+            r = g(community.create, email, admin, body, host)
+            return None if r is Ellipsis else self.send_json(r)
+        if action == "propose":
+            r = g(community.propose, email, body)
+            return None if r is Ellipsis else self.send_json({"id": r})
+        if action == "report":
+            return None if g(community.report, email, body, admins) is Ellipsis else self.send_json({"ok": True})
+        if action == "join":
+            if g(community.join, email, body) is Ellipsis:
+                return
+            return self.send_json(community.overview(email, admin, admins))
+        fn = {"edit": lambda: community.edit(email, admin, body, host), "reply": lambda: community.reply(email, admin, body, host),
+              "vote": lambda: community.vote(email, body), "accept": lambda: community.accept(email, admin, body),
+              "follow": lambda: community.follow(email, body)}[action]
+        r = g(fn)
+        if r is Ellipsis:
+            return
+        t = g(community.thread_out, str(body.get("thread") or ""), email, admin, admins)
+        if t is Ellipsis:
+            return
+        return self.send_json({**t, "result": r if isinstance(r, dict) else None})
 
     def track(self):
         if self.limited("track"):
@@ -686,6 +788,35 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         super().end_headers()
 
+    # ---- e-mails
+    def dev_ok(self):
+        """dev_login is on and the request comes from this computer, not through a proxy (test features only)."""
+        c = self.cfg()
+        return bool(c.get("dev_login") and self.client_address[0] in ("127.0.0.1", "::1")
+                    and not self.headers.get("X-Forwarded-For") and not c.get("behind_proxy"))
+
+    def mail(self, to, message, dev_link, answer=True):
+        """Sends one e-mail (subject, text, html). Without an SMTP server, in test mode the link is given to the page
+        (devLink) instead. Answers {ok} itself when answer is true; otherwise returns the extra fields (None when an error
+        answer was sent)."""
+        c, extra = self.cfg(), {}
+        if mailer.ready(c):
+            try:
+                mailer.send(c, to, *message)
+            except (OSError, smtplib.SMTPException) as e:
+                self.log_message("e-mail not sent: %s: %s", type(e).__name__, e)
+                self.send_json({"error": "The e-mail could not be sent. Please try again later."}, 502)
+                return None
+        elif self.dev_ok():
+            print(f"  [test mode, no SMTP server] e-mail to {to}: {message[0]}\n    {self.base_url()}{dev_link}", flush=True)
+            extra = {"devLink": dev_link}
+        else:
+            self.send_json({"error": "Sending e-mails is not set up yet."}, 503)
+            return None
+        if answer:
+            self.send_json({"ok": True, **extra})
+        return extra
+
     # ---- OAuth / OpenID Connect
     def auth_start(self, name):
         c = self.cfg()
@@ -718,9 +849,14 @@ class Handler(SimpleHTTPRequestHandler):
                 info = jwt_payload(tok["id_token"])
                 if info.get("aud") != c["client_id"] or info.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
                     raise ValueError("ID token not issued for this app")
-            else:
-                info = http_json(PROVIDERS[name]["userinfo"], headers={"Authorization": "Bearer " + tok["access_token"]})
-        except (urllib.error.URLError, KeyError, ValueError) as e:
+            else:   # GitHub: the profile, then its verified primary e-mail address
+                h = {"Authorization": "Bearer " + tok["access_token"], "X-GitHub-Api-Version": "2022-11-28"}
+                gh = http_json(PROVIDERS[name]["userinfo"], headers=h)
+                mails = http_json(PROVIDERS[name]["emails"], headers=h)
+                best = next((m for m in mails if m.get("primary") and m.get("verified")), None) or next((m for m in mails if m.get("verified")), None)
+                info = {"email": best and best.get("email"), "email_verified": bool(best), "name": gh.get("name") or gh.get("login"),
+                        "picture": gh.get("avatar_url") or ""}
+        except (urllib.error.URLError, KeyError, ValueError, TypeError) as e:
             self.log_message("%s sign-in failed: %s", name, e)
             return self.redirect("/#/profile?error=provider")
         email = (info.get("email") or "").lower()
@@ -733,8 +869,7 @@ class Handler(SimpleHTTPRequestHandler):
     def dev_login(self):
         """Test-only sign-in. Works only when dev_login is true in config.json and the request comes from this computer."""
         # Behind a reverse proxy every request looks local, so a forwarded request is never accepted here.
-        if (not self.cfg().get("dev_login") or self.client_address[0] not in ("127.0.0.1", "::1")
-                or self.headers.get("X-Forwarded-For") or self.cfg().get("behind_proxy")):
+        if not self.dev_ok():
             return self.send_json({"error": "Dev login is disabled"}, 403)
         body = self.read_json() or {}
         email = (body.get("email") or "").strip().lower()
@@ -773,6 +908,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
         if path == "/api/admin/learning":
             return self.send_json(ds.learning_stats())
+        if path == "/api/admin/community":   # ?counts=1: only the numbers of the sidebar
+            return self.send_json(community.counts() if q.get("counts") else community.admin_all(self.cfg()["admins"]))
         if path == "/api/admin/sims":
             if q.get("raw"):  # the HTML file of one language as it was uploaded, to download it
                 lang = q.get("lang", "en")
@@ -817,6 +954,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/sims":
             r = self.guarded(self.admin_sims, body)
             return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/community":   # {action, ...}: see community.moderate
+            r = self.guarded(community.moderate, body, self.cfg()["admins"])
+            return None if r is Ellipsis else self.send_json(r)
         try:
             if path == "/api/admin/access":
                 email = (body.get("email") or "").strip().lower()
@@ -825,10 +965,7 @@ class Handler(SimpleHTTPRequestHandler):
                 ds.set_access(email, True)
                 return self.send_json(self.access_payload())
             if path == "/api/admin/courses":
-                if "home" in body:  # the courses of the home page, in order
-                    return self.send_json({"home": ds.save_home(body["home"])})
-                c = ds.save_course(body, body.get("originalId") or None)
-                return self.send_json({"course": c, "courses": ds.courses(include_drafts=True)})
+                return self.send_json(self.admin_courses(body))
             if path == "/api/admin/pages":
                 if "arrange" in body:
                     return self.send_json({"pages": pages.arrange(body["arrange"]), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
@@ -850,11 +987,65 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": str(e)}, 400)
         return self.send_json({"error": "Not found"}, 404)
 
+    # ---- the team's posts in News & Announcements (community.announce) when a course or simulator is published or changed
+    def course_news(self, before, body, c):
+        """(event, items, who) of saving course c: see community.course_changes. before: {id: course} read before."""
+        old = before.get(body.get("originalId") or c["id"])
+        if old and old.get("published"):
+            try:   # the old copy in today's shape (an older course may lack fields that saving adds)
+                old = ds._clean_course(json.loads(json.dumps(old)))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        event, items = community.course_changes(old, c)
+        cid, langs = c["id"], {it["l"] for it in items if it["k"] == "lang"}
+        users = ds.read("users.json", {})
+
+        def who(email):   # a changed course concerns its learners, those who keep it as a favourite, and the members whose language it now has
+            if (users.get(email) or {}).get("lang") in langs:
+                return True
+            s = ds._fold_langs(ds.learner_state(email) or ds._blank_state())
+            return cid in s["progress"] or bool((s["bookmarks"].get(cid) or {}).get("on"))
+        return event, items, who
+
+    def admin_courses(self, body):
+        """POST /api/admin/courses: {home: [ids]}, or a course ({…, originalId}). {…, preview: true} saves nothing and
+        answers what announcing the save would say ({preview: null | {event, items, told}}); {…, announce: true} saves
+        and posts it in News & Announcements (the admin agreed to it in the admin site)."""
+        if "home" in body:  # the courses of the home page, in order
+            return {"home": ds.save_home(body["home"])}
+        before = {x["id"]: x for x in ds.courses(include_drafts=True)}
+        me = self.me_email() or ""
+        if body.get("preview"):
+            c = ds._clean_course(body)
+            event, items, who = self.course_news(before, body, c)
+            return {"preview": event and {"event": event, "items": items, "told": community.told(event, me, who)}}
+        c = ds.save_course(body, body.get("originalId") or None)
+        out = {"course": c, "courses": ds.courses(include_drafts=True)}
+        if body.get("announce"):
+            event, items, who = self.course_news(before, body, c)
+            if event:
+                out["announced"] = community.announce("course", c["id"], event, {l: v["title"] for l, v in c["versions"].items()},
+                                                      {l: v.get("bio", "") for l, v in c["versions"].items()}, me, who, items)
+        return out
+
     def admin_sims(self, body):
         """POST /api/admin/sims: a simulator ({sim, originalId}), the HTML file of one language ({file: {id, lang, html}},
-        html null = remove it), {order: [ids]}, {publish: {id, published}}, {restore: id} (an original simulator)."""
+        html null = remove it), {order: [ids]}, {publish: {id, published}}, {restore: id} (an original simulator),
+        {announce: {id, event new|update}} (the admin agreed to announce it in News & Announcements)."""
         if not isinstance(body, dict):
             raise ValueError("Send a JSON object.")
+        if "announce" in body:
+            a = body["announce"] if isinstance(body["announce"], dict) else {}
+            s = sims.get(str(a.get("id", "")))
+            if not (s and s.get("published") and any(sims._file(s, l) for l in sims.LANGS)):
+                raise ValueError("Publish the simulator before announcing it.")
+            names = {"en": s["title"], **{l: t["title"] for l, t in (s.get("texts") or {}).items() if t.get("title")}}
+            descs = {"en": s.get("desc", ""), **{l: t["desc"] for l, t in (s.get("texts") or {}).items() if t.get("desc")}}
+            return {"announced": community.announce("sim", s["id"], "update" if a.get("event") == "update" else "new", names, descs,
+                                                    self.me_email() or "")}
+        return self.admin_sims_change(body)
+
+    def admin_sims_change(self, body):
         if "order" in body:
             return sims.arrange(body["order"])
         if "publish" in body:
@@ -958,12 +1149,14 @@ def main():
     threading.Thread(target=read_feeds, daemon=True, name="news-feeds").start()
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
     print("  Google sign-in:   " + ("ready" if provider_ready(cfg, "google") else "not configured"))
-    print("  LinkedIn sign-in: " + ("ready" if provider_ready(cfg, "linkedin") else "not configured"))
+    print("  GitHub sign-in:   " + ("ready" if provider_ready(cfg, "github") else "not configured"))
+    print("  E-mail sign-in:   " + ("ready (SMTP)" if mailer.ready(cfg) else "no SMTP server set: e-mails cannot be sent"
+                                    + (" (test mode: links are shown on the page)" if cfg.get("dev_login") else "")))
     print("  Admins:           " + (", ".join(cfg["admins"]) or "none — add your e-mail to server/config.json"))
     print("  HTTPS:            " + ("yes (secure cookies)" if cfg.get("base_url", "").startswith("https://") else
                                     "no — fine on this computer; use an https:// base_url when the site goes online"))
     if cfg.get("dev_login"):
-        print("  WARNING: dev_login is ON (test sign-in without Google/LinkedIn). Turn it off for real use.")
+        print("  WARNING: dev_login is ON (test sign-in without Google/GitHub). Turn it off for real use.")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

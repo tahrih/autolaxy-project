@@ -80,10 +80,13 @@ window.AdminSims = (function(){
         [ids[i], ids[j]] = [ids[j], ids[i]];
         act("POST", "/api/admin/sims", { order:ids });
       });
-      el.querySelectorAll("[data-pub]").forEach(b => b.onclick = () => {
+      el.querySelectorAll("[data-pub]").forEach(b => b.onclick = async () => {
         const s = sims.find(x => x.id === b.dataset.pub);
-        if (s.published && !confirm(`Hide “${s.title}”? Visitors can no longer open it.`)) return;
-        act("POST", "/api/admin/sims", { publish:{ id:s.id, published:!s.published } }, s.published ? "Simulator hidden" : "Simulator published");
+        if (s.published){ if (confirm(`Hide “${s.title}”? Visitors can no longer open it.`)) act("POST", "/api/admin/sims", { publish:{ id:s.id, published:false } }, "Simulator hidden"); return; }
+        const ans = s.langs.length ? await AdminCommunity.askAnnounce({ kind:"sim", event:"new", name:s.title, desc:s.desc, told:null, publishing:true }) : "no";
+        if (!ans) return;
+        await act("POST", "/api/admin/sims", { publish:{ id:s.id, published:true } }, "Simulator published");
+        if (ans === "yes") try { await A().api("POST", "/api/admin/sims", { announce:{ id:s.id, event:"new" } }); toast("Announced in News & Announcements"); } catch(e){ toast(e.message); }
       });
       el.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
         const s = sims.find(x => x.id === b.dataset.del);
@@ -307,6 +310,14 @@ window.AdminSims = (function(){
 
     async function save(publish){
       if (publish && !["en", "es", "fr", "de"].some(hasFile)) return say("Upload an HTML file (at least the English one) before publishing.", "bad-text");
+      // published, or changed while published: announce it in News & Announcements? (server: community.announce)
+      const wasLive = !!(s.published && origId && Object.keys(s.files || {}).length);
+      let announce = null;
+      if (publish && (!wasLive || dirty || Object.keys(pending).length || drop.size)){
+        const ans = await AdminCommunity.askAnnounce({ kind:"sim", event:wasLive ? "update" : "new", name:s.title, desc:s.desc, told:null, publishing:!s.published });
+        if (!ans) return say("Not saved.");
+        if (ans === "yes") announce = wasLive ? "update" : "new";
+      }
       const btns = document.querySelectorAll(".ce-actions button"); btns.forEach(b => b.disabled = true); say("Saving…");
       try {
         const post = body => A().api("POST", "/api/admin/sims", body);
@@ -322,7 +333,9 @@ window.AdminSims = (function(){
         }
         take(r);
         s = copyOf(r.sims.find(x => x.id === sid)); dirty = false;
-        draw(); say(s.published ? "Saved. Visitors see it on the Simulators page." : "Saved. The simulator is hidden: only admins can open it.", "ok-text");
+        if (announce) await post({ announce:{ id:sid, event:announce } });
+        draw(); say((s.published ? "Saved. Visitors see it on the Simulators page." : "Saved. The simulator is hidden: only admins can open it.")
+          + (announce ? " Announced in News & Announcements." : ""), "ok-text");
       } catch(e){ say(e.message, "bad-text"); }
       btns.forEach(b => b.disabled = false);
     }

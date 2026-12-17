@@ -1,5 +1,8 @@
 /* The bell in the top bar (index.html, and the pages made by server/pages.py): replies to and likes of the member's
-   comments on news articles (GET/POST /api/notifications, datastore.notifications). Shown to signed-in members only;
+   comments on news articles, and the community (server/community.py: kinds f…): answers in discussions they follow,
+   upvotes, accepted answers, posts an admin approved or removed, a proposed community that opened, the team's posts
+   about new and changed courses and simulators (fann, cid = "course-new" …, community.announce)
+   (GET/POST /api/notifications, datastore.notifications). Shown to signed-in members only;
    checked again every minute while the page is open and in view. window.AXNotify.refresh() after a sign-in or out. */
 (function(){
   const $ = id => document.getElementById(id);
@@ -24,7 +27,25 @@
   const ICON = {
     reply: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8V4.5L3.5 11 10 17.5V14c4.6 0 7.8 1.4 10.5 5-1-5.2-4-10.2-10.5-11z"/></svg>`,
     like: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3 4.6 13a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5z"/></svg>`,
+    fvote: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 4 14h5v6h6v-6h5z"/></svg>`,
+    faccept: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12.5 5 5 10-11"/></svg>`,
+    fok: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6zM8.5 12l2.5 2.5 4.5-5"/></svg>`,
+    fno: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6zM9.5 9.5l5 5m0-5-5 5"/></svg>`,
+    fann: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10v4h3l6 4.5v-13l-6 4.5zM16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/></svg>`,
+    fspace: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="9" r="3"/><circle cx="16.5" cy="9" r="2.5"/><path d="M2.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5m.5-4.6c.8-.3 1.6-.4 2.5-.4 2.3 0 4 1.4 4.5 5"/></svg>`,
   };
+  ICON.freply = ICON.reply;
+  const WHAT = { reply:"replied to your comment", like:"liked your comment", freply:"answered in a discussion you follow",
+    fvote:"upvoted your post", faccept:"accepted your answer", fok:"approved your post", fno:"removed your post",
+    fspace:"opened the community you proposed" };
+  const ANN = { "course-new":"added a new course", "course-update":"updated a course you are taking",
+    "sim-new":"added a new simulator", "sim-update":"updated a simulator" };
+  const what = n => n.kind === "fann" ? ANN[n.cid] || "posted an announcement" : WHAT[n.kind] || WHAT.reply;
+  // where a notification leads: the comment under a news article, or the post in the community
+  const href = n => n.kind === "fspace" ? `/#/space/${encodeURIComponent(n.cid)}`
+    : n.kind === "fann" ? `/#/thread/${encodeURIComponent(n.aid)}`
+    : n.kind[0] === "f" ? `/#/thread/${encodeURIComponent(n.aid)}?r=${encodeURIComponent(n.cid)}`
+    : `/news/${encodeURIComponent(n.aid)}#c-${encodeURIComponent(n.cid)}`;
 
   function drawBadge(){
     const n = data.unread;
@@ -33,18 +54,18 @@
     btn.setAttribute("aria-label", label); btn.title = label;
   }
   function drawPanel(){
-    const item = n => `<li><a class="nt-item kind-${n.kind}${n.read ? "" : " new"}" href="/news/${encodeURIComponent(n.aid)}#c-${encodeURIComponent(n.cid)}" data-id="${esc(n.id)}">
+    const item = n => `<li><a class="nt-item kind-${n.kind}${n.read ? "" : " new"}" href="${href(n)}" data-id="${esc(n.id)}">
         <span class="nt-ic" aria-hidden="true">${ICON[n.kind] || ""}</span>
         <span class="nt-txt">
           <span class="nt-what"><b translate="no">${esc(n.by)}</b>${n.others ? ` <span>${esc(T(n.others === 1 ? "and 1 other" : "and {0} others", n.others))}</span>` : ""}
-            <span>${esc(T(n.kind === "like" ? "liked your comment" : "replied to your comment"))}</span></span>
-          ${n.excerpt ? `<span class="nt-ex" translate="no">“${esc(n.excerpt)}”</span>` : ""}
+            <span>${esc(T(what(n)))}</span></span>
+          ${n.excerpt ? `<span class="nt-ex" translate="no">${n.kind === "fno" ? `${esc(T("Reason:"))} ` : ""}“${esc(n.excerpt)}”</span>` : ""}
           <span class="nt-meta"><span translate="no">${esc(n.title)}</span> · <time>${esc(ago(n.t))}</time></span>
         </span>${n.read ? "" : `<span class="nt-dot"><span class="sr-only">${esc(T("New"))}</span></span>`}</a></li>`;
     panel.innerHTML = `<div class="nt-head"><b>${esc(T("Notifications"))}</b>
         ${data.unread ? `<button type="button" class="nt-all">${esc(T("Mark all as read"))}</button>` : ""}</div>
       ${data.items.length ? `<ul class="nt-list">${data.items.map(item).join("")}</ul>`
-        : `<p class="nt-empty">${esc(T("No notifications yet. When someone replies to or likes your comments on news articles, you'll see it here."))}</p>`}`;
+        : `<p class="nt-empty">${esc(T("No notifications yet. Answers in the discussions you follow, upvotes, and replies to your comments on news articles will show up here."))}</p>`}`;
   }
   const show = d => { if (d){ data = d; drawBadge(); if (!panel.hidden) drawPanel(); } };
 

@@ -1,6 +1,6 @@
 # AUTOLAXY server — sign-in setup
 
-The server (`server/server.py`) serves the site, handles **Sign in with Google** and **Sign in with LinkedIn**, and keeps the list of e-mails that get **full access** (everything unlocked, no limits).
+The server (`server/server.py`) serves the site, handles the three ways to sign in — **Google**, **GitHub** and **a link sent by e-mail** (no password) — the **account confirmation** e-mail, and keeps the list of e-mails that get **full access** (everything unlocked, no limits).
 
 Start it from the project folder:
 
@@ -16,7 +16,7 @@ Then open http://localhost:8000. (`npm run dev` starts this server together with
 
 ## 1. Make yourself an admin
 
-Open `server/config.json` and put your own Google or LinkedIn e-mail in `admins`:
+Open `server/config.json` and put the e-mail address you sign in with in `admins`:
 
 ```json
 "admins": ["your.name@gmail.com"],
@@ -51,7 +51,7 @@ Admins always have full access. The admin site is separate from the platform: ht
 - **Preview ↗** saves the course and opens it on the platform. **Publish** puts it live; **Move to drafts** hides it again.
 - Career roadmaps link each step to a published course whose title matches the step (e.g. a course titled "Automotive Fundamentals"). Until then the step says "Course coming soon".
 
-Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.json`, `coupons.json`, `grants.json` (who redeemed which coupon, and until when), `sessions.json` (who is logged in), `learners/` (one file per member: course progress, points, badges, notes, bookmarks and favorite courses), `certificates.json`, `reviews.json`, `messages.json` (contact form), `pages.json` (the information pages, once you change one), `forum.json` (the community; it starts with the sample discussions in `server/forum_seed.json`) and `events.jsonl` (the visit log behind the dashboard). Images and PDFs you put in lessons are saved in the `uploads` folder. Back up both folders; delete `events.jsonl` to reset the statistics.
+Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.json`, `coupons.json`, `grants.json` (who redeemed which coupon, and until when), `sessions.json` (who is logged in), `learners/` (one file per member: course progress, points, badges, notes, bookmarks and favorite courses), `certificates.json`, `reviews.json`, `messages.json` (contact form), `pages.json` (the information pages, once you change one), `community.json` (the community: its communities, posts, reports, restricted members and moderation settings; made on first use from an older `forum.json`, or from the sample discussions in `server/forum_seed.json`) and `events.jsonl` (the visit log behind the dashboard). Images and PDFs you put in lessons are saved in the `uploads` folder. Back up both folders; delete `events.jsonl` to reset the statistics.
 
 ### What members get from the server
 
@@ -64,7 +64,8 @@ Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.
 - **Certificates anyone can check**: the server grades the final exam and issues the certificate with an ID like `AX-7KQ2-M9XD`. The certificate shows a check link (`/#/verify/AX-…`) that an employer can open; the footer of every page also links to the check page.
 - **A shared community**: every member sees the same discussions. Authors and admins can delete posts (the admin sees a Delete button on every post).
 - **Ratings and reviews**: members who finished a course can give it 1–5 stars and a review; the average shows on the course card. Admins can delete any review.
-- **Their own data**: on the profile page, members can download everything kept about them (a JSON file) or delete their account. Deleting removes the account, progress, certificates and reviews; forum posts stay, shown as written by a deleted member; the e-mail is removed from the visit log and coupon records.
+- **Community moderation** (admin site, Community): posts and answers with a link, or with a banned word, wait in the review queue until you approve or reject them; members report posts (a post reported by 3 members is hidden until you decide); you can pin, close, move or remove posts, restrict a member for a time or for good, trust a member (their links are not held), manage the communities and accept the ones members propose. The Settings tab holds the banned words, the always-allowed sites and the community rules.
+- **Their own data**: on the profile page, members can download everything kept about them (a JSON file) or delete their account. Deleting removes the account, progress, certificates and reviews; community posts stay, shown as written by a deleted member (their votes, follows, memberships and reports are removed); the e-mail is removed from the visit log and coupon records.
 - **Search** (🔍 in the top bar, or the / key) across courses, lesson text, simulators, news, discussions, jobs and challenges.
 
 The 14 courses that were built into earlier versions are kept in `archive/` (not loaded by the site), in case you want to copy their text into your own courses. Delete the folder if you don't need it.
@@ -87,16 +88,40 @@ The 14 courses that were built into earlier versions are kept in `archive/` (not
 "google": { "client_id": "1234…apps.googleusercontent.com", "client_secret": "GOCSPX-…" },
 ```
 
-## 3. LinkedIn keys
+## 3. GitHub keys
 
-1. Go to https://www.linkedin.com/developers/apps and **Create app**. LinkedIn asks for a LinkedIn company page to link the app to.
-2. In the app's **Products** tab, add **Sign In with LinkedIn using OpenID Connect**.
-3. In the **Auth** tab, under *Authorized redirect URLs*, add `http://localhost:8000/auth/linkedin/callback`.
-4. Copy the **Client ID** and **Primary Client Secret** into `server/config.json`:
+1. Go to https://github.com/settings/developers → **OAuth Apps** → **New OAuth App** (for an organization: its Settings → Developer settings).
+2. Homepage URL: `http://localhost:8000`. **Authorization callback URL**: `http://localhost:8000/auth/github/callback`.
+3. After **Register application**, copy the **Client ID**, then **Generate a new client secret** and copy it into `server/config.json`:
 
 ```json
-"linkedin": { "client_id": "77ab…", "client_secret": "WPL_AP1.…" },
+"github": { "client_id": "Ov23li…", "client_secret": "4f1c…" },
 ```
+
+AUTOLAXY asks GitHub for the profile and the e-mail addresses, and uses the member's verified primary address, also when it is private on their GitHub profile.
+
+## 4. E-mail server (sign-in links and account confirmation)
+
+AUTOLAXY sends two e-mails, in the member's language: the **sign-in link** of the e-mail sign-in (it works once, for 30 minutes) and the **confirmation link** sent after sign-up (it works for 3 days). Any SMTP service works: your mail provider, or a sending service such as Brevo, Mailgun, Amazon SES or SendGrid. Put its settings in `server/config.json`:
+
+```json
+"smtp": { "host": "smtp.example.com", "port": 587, "security": "starttls", "user": "…", "password": "…", "from": "AUTOLAXY <no-reply@your-domain.com>" },
+```
+
+`security` is `starttls` (port 587), `ssl` (port 465) or `none`. With Gmail, use `smtp.gmail.com`, port 587, your address as `user` and an **app password** (Google Account → Security → App passwords), not your own password. When the site goes online, send from your own domain and set up its SPF and DKIM records (your sending service explains how), otherwise the e-mails often land in spam. The server window says at start whether e-mail sign-in is ready.
+
+Without an SMTP server, nobody can sign in by e-mail or confirm their account. Only while `dev_login` is on (on this computer), the page shows the link instead of sending it, and the server window prints it, so you can test everything.
+
+### Account confirmation and names
+
+After creating their account (with any of the three ways), a member gets an e-mail that shows their name, their e-mail address and how they signed in, with a link to confirm. On the confirmation page they check the name and click **Confirm my account**.
+
+- **Until the account is confirmed, the member gets no certificate**: the course page and the exam ask them to confirm first (no exam attempt is used), and the server refuses the certificate.
+- **Once confirmed, the name can no longer be changed** (by the member: the profile form locks it, and the server refuses a new name). It is the name printed on their certificates. Certificates issued before this rule keep the name they were issued with.
+- A member who changes their name before confirming gets a new e-mail with the new name; the older link no longer works. They can also send the e-mail again from their profile or settings (3 e-mails per address every 15 minutes).
+- In **Users & access** the admin sees who is confirmed. Members who signed up before this version confirm the same way, from their profile.
+
+One account is one e-mail address: signing in with Google, GitHub or an e-mail link with the same address opens the same account, and the confirmation covers them all.
 
 ---
 
@@ -108,7 +133,7 @@ Before you apply for AdSense: put the site online under your own domain, and rep
 
 ## When you put the site online
 
-- Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. Add the same address's `/auth/google/callback` and `/auth/linkedin/callback` to the Google and LinkedIn settings. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
+- Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. Add the same address's `/auth/google/callback` and `/auth/github/callback` to the Google and GitHub settings. The links in the e-mails use `base_url` too. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
 - Serve it over **HTTPS** behind a reverse proxy such as Caddy (it gets the certificate for you): keep `"host": "127.0.0.1"`, point the proxy at `localhost:8000`, and set `"behind_proxy": true` so rate limits see each visitor's real address. Example Caddyfile:
 
 ```
@@ -118,7 +143,7 @@ autolaxy.com {
 ```
 
 - Keep `"dev_login": false`. That switch adds a test sign-in that needs no password. It only works from this computer, and never for requests coming through a proxy.
-- Rate limits stop guessing and spam: for example 8 coupon tries per 10 minutes, 12 forum posts per 10 minutes. They are in `LIMITS` at the top of `server/server.py`.
+- Rate limits stop guessing and spam: for example 8 coupon tries per 10 minutes, 12 community posts or answers per 10 minutes, 20 reports per hour. They are in `LIMITS` at the top of `server/server.py`.
 
 ## Limits of this prototype
 

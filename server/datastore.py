@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from collections import Counter, defaultdict
@@ -59,7 +60,10 @@ def touch_user(user, force=False):
             u = users[user["email"]] = {"first_seen": now, "visits": 0}
         if not u.get("role") or not u.get("name"):  # once signed up, the member's own display name is kept
             u["name"] = user["name"]
-        u.update({"provider": user["provider"], "picture": user.get("picture", ""), "last_seen": now})
+        u.update({"provider": user["provider"], "last_seen": now})
+        if user.get("picture") or not u.get("picture"):   # an e-mail sign-in has no picture: keep the Google/GitHub one
+            u["picture"] = user.get("picture", "")
+        u.setdefault("methods", {}).setdefault(user["provider"], now)   # every way this member signed in, and since when
         u["visits"] = u.get("visits", 0) + 1
         write("users.json", users)
 
@@ -72,8 +76,11 @@ def set_profile(email, body):
     with lock:
         users = read("users.json", {})
         u = users.setdefault(email, {"first_seen": int(time.time()), "visits": 1, "last_seen": int(time.time())})
-        if "name" in body and clean_str(body.get("name"), 60):
-            u["name"] = clean_str(body.get("name"), 60)
+        name = clean_str(body.get("name"), 60) if "name" in body else ""
+        if name and u.get("confirmed") and name != u.get("name"):   # the confirmed name is the one of the certificates
+            raise PermissionError("Your name is confirmed and can no longer be changed.")
+        if name:
+            u["name"] = name
         if "role" in body:
             u["role"] = clean_str(body.get("role"), 40)
         if "level" in body:
@@ -91,7 +98,81 @@ def profile(email):
     if not u or not u.get("role"):
         return None
     return {"name": u.get("name", ""), "role": u["role"], "level": u.get("level", ""), "country": u.get("country", ""),
-            "lang": u.get("lang", ""), "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time()))}
+            "lang": u.get("lang", ""), "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time())),
+            "confirmed": u.get("confirmed", 0), "confirmedVia": u.get("confirmed_via", ""), "confirmSent": u.get("confirm_sent", 0),
+            "methods": sorted(u.get("methods", {}), key=lambda m: u["methods"][m])}
+
+
+# ---------------------------------------------------------------- account confirmation and e-mail sign-in links
+# After signing up, a member confirms their account with a link sent by e-mail: it confirms the address, the way they
+# signed in and their name. The confirmed name is printed on their certificates and can no longer be changed; members
+# who have not confirmed get no certificate (server.py /api/certificate).
+# Links carry a random token; data/tokens.json keeps only its sha256, and every token works once.
+TOKEN_TTL = {"login": 30 * 60, "confirm": 3 * 24 * 3600}   # e-mail sign-in link: 30 minutes; confirmation: 3 days
+
+
+def _tokens():
+    now = time.time()
+    return {k: v for k, v in read("tokens.json", {}).items() if v.get("exp", 0) > now}
+
+
+def new_token(kind, email, **data):
+    """A new link token. A new confirmation link replaces the ones sent before."""
+    t = secrets.token_urlsafe(32)
+    with lock:
+        toks = _tokens()
+        if kind == "confirm":
+            toks = {k: v for k, v in toks.items() if not (v["kind"] == "confirm" and v["email"] == email)}
+        toks[_sid_hash(t)] = {"kind": kind, "email": email, "exp": int(time.time()) + TOKEN_TTL[kind], **data}
+        write("tokens.json", toks)
+    return t
+
+
+def token(t, kind, use=False):
+    """What a link token stands for ({email, …}), or None when it is unknown, used or expired. use: it works once."""
+    if not isinstance(t, str) or not 20 <= len(t) <= 100:
+        return None
+    with lock:
+        toks = _tokens()
+        v = toks.get(_sid_hash(t))
+        if not v or v["kind"] != kind:
+            return None
+        if use:
+            del toks[_sid_hash(t)]
+            write("tokens.json", toks)
+        return v
+
+
+def confirm_sent(email):
+    with lock:
+        users = read("users.json", {})
+        if email in users:
+            users[email]["confirm_sent"] = int(time.time())
+            write("users.json", users)
+
+
+def confirm_account(email, name, method):
+    """Confirms the account with the name and sign-in method the e-mail showed. From now on the name is fixed."""
+    with lock:
+        users = read("users.json", {})
+        u = users.get(email)
+        if not u or not u.get("role"):
+            raise LookupError("This account no longer exists.")
+        if u.get("confirmed"):
+            return u["name"]
+        if u.get("name") != name:
+            raise ValueError("Your name was changed after this e-mail was sent. Send a new confirmation e-mail from your profile.")
+        u.update(confirmed=int(time.time()), confirmed_via=method)
+        write("users.json", users)
+        return name
+
+
+def name_confirmed(email):
+    return bool((read("users.json", {}).get(email) or {}).get("confirmed"))
+
+
+def user_record(email):
+    return read("users.json", {}).get(email) or {}
 
 
 # ---------------------------------------------------------------- sessions (kept on disk so a restart does not sign people out)
@@ -930,135 +1011,15 @@ def grade_exam(email, cid, lang, answers, include_drafts=False):
     return score, issue_certificate(email, cid, lang, score, include_drafts) if score >= 0.7 else None
 
 
-# ---------------------------------------------------------------- community forum (shared by all members)
-FORUM_CATS = ("Automotive Electronics", "ADAS & Autonomous Driving", "Embedded Systems", "Electric Vehicles",
-              "Automotive Software", "Career Advice", "Technical Problems")
-SEED_PATH = os.path.join(ROOT, "server", "forum_seed.json")
-
-
-def _forum():
-    data = read("forum.json", None)
-    if data is None:  # first start: the sample discussions
-        try:
-            with open(SEED_PATH, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            data = {"threads": []}
-        write("forum.json", data)
-    return data
-
-
+# ---------------------------------------------------------------- shared by the community (server/community.py) and the comments
 def _new_id(prefix):
     return prefix + os.urandom(5).hex()
-
-
-def _post_out(p, me):
-    h = _hash(me, 16) if me else None
-    return {"author": p["author"], "date": p["date"], "votes": p.get("base", 0) + len(p.get("voters", [])),
-            "voted": bool(h and h in p.get("voters", [])), "mine": bool(me and p.get("email") == me)}
-
-
-def forum_list(me):
-    out = []
-    for t in _forum()["threads"]:
-        out.append({"id": t["id"], "cat": t["cat"], "title": t["title"], "replies": len(t["replies"]),
-                    "answered": any(r.get("accepted") for r in t["replies"]), **_post_out(t, me)})
-    return out
-
-
-def _thread(data, tid):
-    t = next((x for x in data["threads"] if x["id"] == tid), None)
-    if not t:
-        raise LookupError("This discussion does not exist (any more).")
-    return t
-
-
-def forum_thread(tid, me):
-    t = _thread(_forum(), tid)
-    return {"id": t["id"], "cat": t["cat"], "title": t["title"], "body": t["body"], **_post_out(t, me),
-            "replies": [{"id": r["id"], "body": r["body"], "accepted": bool(r.get("accepted")), **_post_out(r, me)}
-                        for r in t["replies"]]}
 
 
 def _author(email):
     if not profile(email):
         raise ValueError("Finish creating your account before posting.")
     return _display_name(email)
-
-
-def forum_post(email, body):
-    cat, title, text = body.get("cat"), clean_str(body.get("title"), 140), str(body.get("body") or "").strip()[:4000]
-    if cat not in FORUM_CATS:
-        raise ValueError("Choose a category.")
-    if len(title) < 5 or len(text) < 5:
-        raise ValueError("Write a title and some details (at least 5 characters each).")
-    with lock:
-        data = _forum()
-        t = {"id": _new_id("t"), "cat": cat, "title": title, "body": text, "author": _author(email), "email": email,
-             "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "base": 0, "voters": [], "replies": []}
-        data["threads"].insert(0, t)
-        write("forum.json", data)
-        return t["id"]
-
-
-def forum_reply(email, tid, body):
-    text = str(body.get("body") or "").strip()[:4000]
-    if len(text) < 2:
-        raise ValueError("Write your answer first.")
-    with lock:
-        data = _forum()
-        t = _thread(data, tid)
-        if len(t["replies"]) >= 500:
-            raise ValueError("This discussion is full.")
-        t["replies"].append({"id": _new_id("r"), "body": text, "author": _author(email), "email": email,
-                             "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "base": 0, "voters": []})
-        write("forum.json", data)
-
-
-def _target(t, rid):
-    if not rid:
-        return t
-    r = next((x for x in t["replies"] if x["id"] == rid), None)
-    if not r:
-        raise LookupError("This answer does not exist (any more).")
-    return r
-
-
-def forum_vote(email, tid, rid):
-    """Upvote, or take the vote back. One vote per member and post."""
-    with lock:
-        data = _forum()
-        p = _target(_thread(data, tid), rid)
-        h = _hash(email, 16)
-        voters = p.setdefault("voters", [])
-        voters.remove(h) if h in voters else voters.append(h)
-        write("forum.json", data)
-
-
-def forum_accept(email, tid, rid):
-    with lock:
-        data = _forum()
-        t = _thread(data, tid)
-        if t.get("email") != email:
-            raise PermissionError("Only the author of the question can accept an answer.")
-        r = _target(t, rid)
-        for x in t["replies"]:
-            x["accepted"] = x is r and not r.get("accepted")
-        write("forum.json", data)
-
-
-def forum_delete(email, is_admin, tid, rid=None):
-    with lock:
-        data = _forum()
-        t = _thread(data, tid)
-        p = _target(t, rid)
-        if not is_admin and p.get("email") != email:
-            raise PermissionError("You can only delete your own posts.")
-        if rid:
-            t["replies"].remove(p)
-        else:
-            data["threads"].remove(t)
-        write("forum.json", data)
 
 
 # ---------------------------------------------------------------- comments on the news articles
@@ -1403,18 +1364,13 @@ def learning_stats():
 # ---------------------------------------------------------------- the member's own data: export and deletion
 def export_account(email):
     users = read("users.json", {})
-    forum = _forum()
-    mine = lambda p: p.get("email") == email
-    strip = lambda p: {k: v for k, v in p.items() if k not in ("email", "voters", "base")}
-    return {
+    return {   # server.py adds the community posts (community.export)
         "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "email": email,
         "account": {k: v for k, v in (users.get(email) or {}).items()},
         "fullAccessGrant": read("grants.json", {}).get(email),
         "learning": learner_state(email),
         "certificates": [c for c in certificates().values() if c["email"] == email],
-        "forumThreads": [strip({**t, "replies": [r for r in t["replies"] if mine(r)]}) for t in forum["threads"] if mine(t)],
-        "forumReplies": [{"thread": t["title"], **strip(r)} for t in forum["threads"] for r in t["replies"] if mine(r)],
         "reviews": [{"course": cid, **{k: v for k, v in r.items() if k != "email"}} for cid, rs in _reviews().items() for r in rs if r["email"] == email],
         "newsComments": [{"article": aid, **{k: v for k, v in c.items() if k not in ("email", "toe", "voters")}}
                          for aid, cs in _comments().items() for c in cs if c.get("email") == email],
@@ -1423,8 +1379,8 @@ def export_account(email):
 
 
 def delete_account(email):
-    """Removes the member's account and personal data. Forum posts and news comments stay (others replied to them)
-    but lose the name.
+    """Removes the member's account and personal data. News comments stay (others replied to them) but lose the name;
+    server.py also calls community.forget (community posts).
     The admin's full-access list is not changed: it is the admin's own list."""
     tag, h = _deleted_tag(email), _hash(email, 16)
     with lock:
@@ -1435,20 +1391,14 @@ def delete_account(email):
             os.remove(_path(_learner_file(email)))
         except OSError:
             pass
+        tokens = _tokens()
+        write("tokens.json", {k: v for k, v in tokens.items() if v.get("email") != email})
         grants = read("grants.json", {})
         if grants.pop(email, None) is not None:
             write("grants.json", grants)
         write("certificates.json", {k: c for k, c in certificates().items() if c["email"] != email})
         reviews = _reviews()
         write("reviews.json", {cid: [r for r in rs if r["email"] != email] for cid, rs in reviews.items()})
-        forum = _forum()
-        for t in forum["threads"]:
-            for p in [t] + t["replies"]:
-                if p.get("email") == email:
-                    p.update(email=None, author="Deleted member")
-                if h in p.get("voters", []):
-                    p["voters"].remove(h)
-        write("forum.json", forum)
         comments = _comments()
         for cs in comments.values():
             for c in cs:

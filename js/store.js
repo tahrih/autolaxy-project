@@ -134,7 +134,9 @@
         const u = account.user, p = account.profile;   // p: the profile saved on the server at sign-up (null until then)
         state.user = Object.assign({ joined:new Date().toISOString().slice(0,10), skills:[] }, state.user || {},
           { email:u.email, name:(state.user && state.user.name) || u.name, picture:u.picture, provider:u.provider });
-        if (p) Object.assign(state.user, { name:p.name || state.user.name, role:p.role, level:p.level || state.user.level, country:p.country, joined:p.joined || state.user.joined });
+        // confirmed: when the member confirmed their account by e-mail (0 = not yet; their name is fixed from then on)
+        if (p) Object.assign(state.user, { name:p.name || state.user.name, role:p.role, level:p.level || state.user.level, country:p.country, joined:p.joined || state.user.joined,
+          confirmed:p.confirmed || 0, confirmedVia:p.confirmedVia || "", confirmSent:p.confirmSent || 0, methods:p.methods || [] });
         else state.user.role = null;   // not signed up yet on this platform: show the sign-up form
       } else state.user = null;
       writeLocal();

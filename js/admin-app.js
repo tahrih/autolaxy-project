@@ -48,6 +48,7 @@
     [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
     [/^\/news$/, () => AdminNews.list()],
     [/^\/sims$/, () => AdminSims.list()],
+    [/^\/community$/, () => AdminCommunity.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
     [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];
@@ -87,6 +88,8 @@
     out.onclick = async () => { try { await api("POST", "/auth/logout"); } catch(e){} location.href = "/"; };
     await Promise.all([loadCourses(), loadSims()]);
     api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
+    // the community: posts waiting for review, open reports and proposed communities (the number next to "Community")
+    api("GET", "/api/admin/community?counts=1").then(c => dispatchEvent(new CustomEvent("ax-cm-counts", { detail:c.queue + c.reports + c.proposals }))).catch(() => {});
     addEventListener("hashchange", route);
     route();
   }

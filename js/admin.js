@@ -207,8 +207,8 @@ window.Admin = (function(){
         <tr><th>Person</th><th>Signed in with</th><th>Profile</th><th>Last visit</th><th class="num">Visits</th><th>Access</th><th></th></tr>
         ${list.map(u => `<tr>
           <td><div class="row" style="gap:.5rem;flex-wrap:nowrap">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="28" height="28" referrerpolicy="no-referrer" style="border-radius:50%">` : `<span class="avatar-ph">${esc((u.name || u.email)[0].toUpperCase())}</span>`}
-            <span><b>${esc(u.name || "—")}</b><br><span class="small muted">${esc(u.email)}</span></span></div></td>
-          <td>${u.provider === "google" ? "Google" : u.provider === "linkedin" ? "LinkedIn" : u.provider === "dev" ? "Test login" : `<span class="muted small">not signed in yet</span>`}</td>
+            <span><b>${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="Account and name confirmed by e-mail">✓ confirmed</span>` : u.role ? ` <span class="small muted" title="Has not opened the confirmation e-mail yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted">${esc(u.email)}</span></span></div></td>
+          <td>${u.provider ? esc(({ google:"Google", github:"GitHub", email:"E-mail link", linkedin:"LinkedIn", dev:"Test login" })[u.provider] || u.provider) : `<span class="muted small">not signed in yet</span>`}</td>
           <td class="small">${[u.role, u.level, u.country].filter(Boolean).map(esc).join(" · ") || `<span class="muted">—</span>`}</td>
           <td class="small">${ago(u.last_seen)}${u.first_seen ? `<div class="muted">joined ${day(u.first_seen)}</div>` : ""}</td>
           <td class="num">${u.visits ? num(u.visits) : "—"}</td>
@@ -228,7 +228,7 @@ window.Admin = (function(){
     el.innerHTML = `
       <div class="grid two" style="align-items:start">
         <form class="card" id="addF"><h3>Give full access by e-mail</h3>
-          <p class="small muted">Works before the person has signed up: they are unlocked as soon as they sign in with this Google or LinkedIn e-mail.</p>
+          <p class="small muted">Works before the person has signed up: they are unlocked as soon as they sign in with this e-mail address (Google, GitHub or e-mail link).</p>
           <div class="row"><input id="addE" type="email" required placeholder="name@gmail.com" style="flex:1;min-width:12rem" aria-label="E-mail to give full access"><button>Give full access</button></div>
           <p class="small" id="addMsg"></p></form>
         <div class="card"><h3>Admins</h3><p class="small muted">Admins always have full access and see this area. They are set in <span class="mono">server/config.json</span>.</p>
@@ -792,9 +792,24 @@ window.Admin = (function(){
       Object.entries(c.versions).forEach(([l, v]) => versions[l] = toServer(v));
       const body = { ...c, versions, published: publish, originalId: origId };
       const btns = document.querySelectorAll(".ce-actions button"); btns.forEach(b => b.disabled = true);
+      // a published course is about to change: announce it in News & Announcements? (server: community.course_changes)
+      let announce = false;
+      if (publish){
+        m.textContent = "Checking what changed…"; m.className = "small";
+        try {
+          const pv = (await A().api("POST", "/api/admin/courses", { ...body, preview:true })).preview;
+          if (pv){
+            const v0 = versions.en || Object.values(versions)[0];
+            const ans = await AdminCommunity.askAnnounce({ kind:"course", event:pv.event, name:v0.title, desc:v0.bio, items:pv.items,
+              told:pv.told, id:origId || "c-" + c.id, publishing:!c.published });
+            if (!ans){ m.textContent = "Not saved."; btns.forEach(b => b.disabled = false); return false; }
+            announce = ans === "yes";
+          }
+        } catch(err){ m.textContent = err.message; m.className = "small bad-text"; btns.forEach(b => b.disabled = false); return false; }
+      }
       m.textContent = "Saving…"; m.className = "small";
       try {
-        const r = await A().api("POST", "/api/admin/courses", body);
+        const r = await A().api("POST", "/api/admin/courses", { ...body, announce });
         origId = r.course.id; c.id = r.course.id.replace(/^c-/, ""); c.published = r.course.published; isNew = false; idTouched = true;
         // keep the editor's working copy in step with what the server stored (default titles, removed empty slots and versions)
         const shape = v => v ? JSON.stringify(v.chapters.map(ch => [ch.lessons.length, ch.quizzes.map(qz => qz.questions.length)])) : "";
@@ -809,7 +824,8 @@ window.Admin = (function(){
         history.replaceState(null, "", "#/course/" + origId);
         await A().loadCourses();
         const langsNow = Object.keys(c.versions).map(langName).join(", ");
-        m.textContent = r.course.published ? `Saved. The course is live in the Academy (${langsNow}) with all its chapters.` : `Saved as a draft (${langsNow}). Only admins can see it.`;
+        m.textContent = (r.course.published ? `Saved. The course is live in the Academy (${langsNow}) with all its chapters.` : `Saved as a draft (${langsNow}). Only admins can see it.`)
+          + (r.announced ? " Announced in News & Announcements." : "");
         m.className = "small ok-text";
         render();
         return true;

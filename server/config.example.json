@@ -4,7 +4,15 @@
   "port": 8000,
   "admins": [],
   "google": { "client_id": "", "client_secret": "" },
-  "linkedin": { "client_id": "", "client_secret": "" },
+  "github": { "client_id": "", "client_secret": "" },
+  "smtp": {
+    "host": "",
+    "port": 587,
+    "security": "starttls",
+    "user": "",
+    "password": "",
+    "from": ""
+  },
   "dev_login": false,
   "behind_proxy": false
 }
