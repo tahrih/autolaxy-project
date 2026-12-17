@@ -19,6 +19,7 @@ import time
 from html.parser import HTMLParser
 
 import datastore as ds
+import social
 
 INDEX = os.path.join(ds.ROOT, "index.html")
 SEED = os.path.join(ds.ROOT, "server", "pages_seed.json")
@@ -223,6 +224,7 @@ def _write(pages, removed=None, cols=None, menu=None):
 NAV = [("academy", "Academy"), ("simulators", "Simulators"), ("news", "News"), ("community", "Community"),
        ("ai", "AI Assistant"), ("jobs", "Jobs"), ("challenges", "Challenges"), ("pricing", "Pricing")]
 NAV_LABEL = {"#" + k: t for k, t in NAV}
+MEMBERS_ONLY = {"#academy", "#simulators", "#community", "#ai", "#jobs", "#challenges"}   # marked data-members: shown to everyone, members-only pages (js/app.js GUEST_PAGES)
 
 
 def menu_order(pages=None):
@@ -422,7 +424,8 @@ def _fill(text, pages, current=None):
     (<!--PAGES:footer-->), and the year. Column names, like page titles, are in every language (data-l)."""
     shown = [p for p in pages if p["published"]]
     by_id = {p["id"]: p for p in shown}
-    top = "\n      ".join(f'<a href="#/{k[1:]}">{esc(NAV_LABEL[k])}</a>' if k in NAV_LABEL else _link(by_id[k], current)
+    top = "\n      ".join(f'<a href="#/{k[1:]}"{" data-members" if k in MEMBERS_ONLY else ""}>{esc(NAV_LABEL[k])}</a>'
+                          if k in NAV_LABEL else _link(by_id[k], current)
                           for k in menu_order(pages) if k in NAV_LABEL or k in by_id)
     cols = ""
     for c in columns():
@@ -430,7 +433,7 @@ def _fill(text, pages, current=None):
         if items:
             cols += (f'<div><h2 translate="no" data-l="{esc(json.dumps(c["names"], ensure_ascii=False))}">{esc(c["names"]["en"])}</h2>'
                      f'<ul>{items}</ul></div>')
-    text = text.replace("<!--PAGES:top-->", top).replace("<!--PAGES:footer-->", cols)
+    text = text.replace("<!--PAGES:top-->", top).replace("<!--PAGES:footer-->", cols).replace("<!--SOCIAL-->", social.footer_html())
     return text.replace("<!--YEAR-->", str(time.localtime().tm_year))
 
 
@@ -465,7 +468,7 @@ def shell(head, main, lang="en", main_class="wrap", nav=None):
     if nav:
         top = top.replace(f'<a href="/#/{nav[1:]}">', f'<a href="/#/{nav[1:]}" class="active" aria-current="page">', 1)
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("i18n-strings", "i18n", "notify", "usermenu", "richtext", "pages"))
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{esc(lang)}">
 <head>
@@ -520,7 +523,7 @@ def render(pid, drafts=False):
     v = p["versions"][first]
     plain = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", v["html"]))).strip()
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("i18n-strings", "i18n", "notify", "usermenu", "richtext", "pages"))
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{first}">
 <head>

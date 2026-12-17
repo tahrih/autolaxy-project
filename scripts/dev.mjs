@@ -77,8 +77,7 @@ if (await platformIsUp()) {
   }
 }
 
-// -H localhost: only this computer can open the site. Without it Next.js answers the whole network, and since its
-// requests reach server.py as local ones, anyone there could use the password-free test sign-in (dev_login).
+// -H localhost: only this computer can open the site (the development server is not meant for the network).
 next = spawn(process.execPath,
   [join(root, "node_modules", "next", "dist", "bin", "next"), "dev", "-H", "localhost", ...process.argv.slice(2)],
   { cwd: root, env, stdio: "inherit" });

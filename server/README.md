@@ -1,6 +1,6 @@
 # AUTOLAXY server — sign-in setup
 
-The server (`server/server.py`) serves the site, handles the three ways to sign in — **Google**, **GitHub** and **a link sent by e-mail** (no password) — the **account confirmation** e-mail, and keeps the list of e-mails that get **full access** (everything unlocked, no limits).
+The server (`server/server.py`) serves the site, opens the members' sessions after they sign in with **Supabase Auth** (**Google**, **GitHub**, or **e-mail address or username + password**), and keeps the list of e-mails that get **full access** (everything unlocked, no limits).
 
 Start it from the project folder:
 
@@ -74,54 +74,73 @@ The 14 courses that were built into earlier versions are kept in `archive/` (not
 
 ---
 
-## 2. Google keys
+## 2. Sign-in with Supabase
 
-1. Go to https://console.cloud.google.com/ and create a project (for example "AUTOLAXY").
-2. **APIs & Services → OAuth consent screen**: choose *External*, fill in the app name, support e-mail and developer e-mail. Add the scopes `openid`, `email`, `profile`. While the app is in *Testing* mode, add the Google accounts that may sign in under *Test users*. To let anyone sign in, use *Publish app*.
-3. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
-   - Application type: **Web application**
-   - Authorized JavaScript origins: `http://localhost:8000`
-   - Authorized redirect URIs: `http://localhost:8000/auth/google/callback`
-4. Copy the **Client ID** and **Client secret** into `server/config.json`:
+Supabase checks who signs in (Google, GitHub, or e-mail address + password; the password goes to Supabase directly).
+Members can also log in with their **username** + password: Supabase only knows e-mail addresses, so that log-in goes
+through the server (`POST /auth/login`), which finds the address (never shown to the browser) and passes the password
+on to Supabase without keeping it. Supabase limits sign-ins per IP address, and these all come from the server's
+address: if many members log in by username at once, raise *Rate limits → Sign-ups and sign-ins* in Supabase.
+Right after, the browser hands the Supabase token to
+the server once (`POST /auth/supabase`); the server asks Supabase whose it is and opens its own session (cookie `ax_sid`,
+30 days). Accounts are matched by e-mail address, so members keep their data whatever way they sign in.
 
-```json
-"google": { "client_id": "1234…apps.googleusercontent.com", "client_secret": "GOCSPX-…" },
-```
-
-## 3. GitHub keys
-
-1. Go to https://github.com/settings/developers → **OAuth Apps** → **New OAuth App** (for an organization: its Settings → Developer settings).
-2. Homepage URL: `http://localhost:8000`. **Authorization callback URL**: `http://localhost:8000/auth/github/callback`.
-3. After **Register application**, copy the **Client ID**, then **Generate a new client secret** and copy it into `server/config.json`:
+1. **Create the project**: https://supabase.com → New project (name, database password, nearest region).
+2. **Keys** (Project Settings → API / API Keys) into `server/config.json`:
 
 ```json
-"github": { "client_id": "Ov23li…", "client_secret": "4f1c…" },
+"supabase": { "url": "https://xxxx.supabase.co", "anon_key": "eyJ… or sb_publishable_…", "service_role_key": "eyJ… or sb_secret_…" },
 ```
 
-AUTOLAXY asks GitHub for the profile and the e-mail addresses, and uses the member's verified primary address, also when it is private on their GitHub profile.
+   `service_role_key` is optional and secret (it never reaches the browser): with it, deleting an AUTOLAXY account also
+   deletes the Supabase user.
+3. **Authentication → URL Configuration**: *Site URL* `http://localhost:8000` (later your `base_url`); *Redirect URLs*
+   `http://localhost:8000/**` and `http://localhost:3000/**` (later also `https://your-domain/**`).
+4. **Authentication → Sign In / Providers → Email**: on, *Confirm email* on (the server refuses unconfirmed
+   addresses), *Minimum password length* 8, *Password requirements* "Lowercase, uppercase letters, digits and symbols"
+   (the same rule as the Get started form, which ticks it while the member types; Supabase checks it again).
+5. **Authentication → Email Templates**: the links must open these pages (they act with a script when the member
+   clicks, so mail scanners that open links cannot use them up, and they work in any browser):
+   - *Confirm signup* (the e-mail sent when an account is created):
 
-## 4. E-mail server (sign-in links and account confirmation)
-
-AUTOLAXY sends two e-mails, in the member's language: the **sign-in link** of the e-mail sign-in (it works once, for 30 minutes) and the **confirmation link** sent after sign-up (it works for 3 days). Any SMTP service works: your mail provider, or a sending service such as Brevo, Mailgun, Amazon SES or SendGrid. Put its settings in `server/config.json`:
-
-```json
-"smtp": { "host": "smtp.example.com", "port": 587, "security": "starttls", "user": "…", "password": "…", "from": "AUTOLAXY <no-reply@your-domain.com>" },
+```html
+<a href="{{ .SiteURL }}/#/auth?th={{ .TokenHash }}&type=email">Confirm my AUTOLAXY account</a>
 ```
 
-`security` is `starttls` (port 587), `ssl` (port 465) or `none`. With Gmail, use `smtp.gmail.com`, port 587, your address as `user` and an **app password** (Google Account → Security → App passwords), not your own password. When the site goes online, send from your own domain and set up its SPF and DKIM records (your sending service explains how), otherwise the e-mails often land in spam. The server window says at start whether e-mail sign-in is ready.
+   - *Reset Password* ("Forgot your password?" on the log-in page; also how members who signed up with an e-mail link,
+     before passwords, get one):
 
-Without an SMTP server, nobody can sign in by e-mail or confirm their account. Only while `dev_login` is on (on this computer), the page shows the link instead of sending it, and the server window prints it, so you can test everything.
+```html
+<a href="{{ .SiteURL }}/#/reset?th={{ .TokenHash }}&type=recovery">Choose a new password</a>
+```
 
-### Account confirmation and names
+6. **Google / GitHub** (optional): Authentication → Providers → Google or GitHub: paste the Client ID and secret. In
+   Google Cloud (OAuth client, *Authorized redirect URIs*) and in GitHub (OAuth App, *Authorization callback URL*) put
+   the callback URL Supabase shows: `https://xxxx.supabase.co/auth/v1/callback`.
+7. **SMTP** (Project Settings → Authentication → SMTP Settings): Supabase's own e-mail service sends only a few e-mails
+   an hour. Set your own mail server before real use.
 
-After creating their account (with any of the three ways), a member gets an e-mail that shows their name, their e-mail address and how they signed in, with a link to confirm. On the confirmation page they check the name and click **Confirm my account**.
+The sign-in page offers the ways switched on in Supabase (the server asks Supabase every 5 minutes). The server window
+says at start whether Supabase is set up.
 
-- **Until the account is confirmed, the member gets no certificate**: the course page and the exam ask them to confirm first (no exam attempt is used), and the server refuses the certificate.
-- **Once confirmed, the name can no longer be changed** (by the member: the profile form locks it, and the server refuses a new name). It is the name printed on their certificates. Certificates issued before this rule keep the name they were issued with.
-- A member who changes their name before confirming gets a new e-mail with the new name; the older link no longer works. They can also send the e-mail again from their profile or settings (3 e-mails per address every 15 minutes).
-- In **Users & access** the admin sees who is confirmed. Members who signed up before this version confirm the same way, from their profile.
+## 3. Names on certificates
 
-One account is one e-mail address: signing in with Google, GitHub or an e-mail link with the same address opens the same account, and the confirmation covers them all.
+AUTOLAXY sends no e-mails of its own: Supabase sends the account activation and new-password e-mails (section 2).
+
+Before their first certificate, a member confirms their name on the site (**Check and confirm my name**, in the bar at
+the top of every page, on the profile, the course page and the exam). The page shows the name on a certificate
+preview; the member ticks three checks (spelling, capitals and accents; real name as on their ID; it cannot be changed
+afterwards) and types the full name again, exactly (pasting is refused, capitals and accents must match).
+
+- **Until the name is confirmed, the member gets no certificate**: the course page and the exam ask them to confirm
+  first (no exam attempt is used), and the server refuses the certificate.
+- **Once confirmed, the name can no longer be changed** (by the member: the profile form locks it, and the server
+  refuses a new name). It is the name printed on their certificates. Certificates issued before this rule keep the name
+  they were issued with.
+- In **Users & access** the admin sees who has confirmed their name.
+
+One account is one e-mail address: signing in with Google, GitHub or e-mail + password with the same address opens the
+same account.
 
 ---
 
@@ -133,7 +152,7 @@ Before you apply for AdSense: put the site online under your own domain, and rep
 
 ## When you put the site online
 
-- Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. Add the same address's `/auth/google/callback` and `/auth/github/callback` to the Google and GitHub settings. The links in the e-mails use `base_url` too. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
+- Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. In Supabase, set it as *Site URL* and add `https://your-domain/**` to the *Redirect URLs*. The links in the e-mails use `base_url` too. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
 - Serve it over **HTTPS** behind a reverse proxy such as Caddy (it gets the certificate for you): keep `"host": "127.0.0.1"`, point the proxy at `localhost:8000`, and set `"behind_proxy": true` so rate limits see each visitor's real address. Example Caddyfile:
 
 ```
@@ -142,7 +161,6 @@ autolaxy.com {
 }
 ```
 
-- Keep `"dev_login": false`. That switch adds a test sign-in that needs no password. It only works from this computer, and never for requests coming through a proxy.
 - Rate limits stop guessing and spam: for example 8 coupon tries per 10 minutes, 12 community posts or answers per 10 minutes, 20 reports per hour. They are in `LIMITS` at the top of `server/server.py`.
 
 ## Limits of this prototype

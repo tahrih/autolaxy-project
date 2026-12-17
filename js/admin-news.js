@@ -57,6 +57,9 @@ window.AdminNews = (function(){
           <select id="nwS" aria-label="Status"><option value="">Every status</option>${[["pub", "Published"], ["sched", "Scheduled"], ["draft", "Drafts"]].map(([v, t]) => `<option value="${v}" ${filt.status === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <select id="nwO" aria-label="Where it comes from"><option value="">Every source</option>${[["admin", "Written here"], ["api", "Automation (API)"], ["feed", "News feeds"], ["sample", "Samples"]].map(([v, t]) => `<option value="${v}" ${filt.origin === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="small muted">${arts.length} articles${drafts ? ` · <b>${drafts}</b> draft${drafts > 1 ? "s" : ""} waiting` : ""}</span></div>
+        <div class="card nw-home"><label class="hp-count">🏠 The home page shows the <select id="nwHome" aria-label="Number of articles on the home page">${Array.from({ length:8 }, (_, k) =>
+            `<option value="${k + 1}" ${k + 1 === data.homeCount ? "selected" : ""}>${k + 1}</option>`).join("")}</select> newest published article${data.homeCount > 1 ? "s" : ""}</label>
+          <span class="small muted">${data.homeCount > 3 ? `set out ${window.AXhomeRows(data.homeCount).join(" + ")}, ` : ""}with a link to the News page (English articles for every visitor, the others for visitors using their language)</span></div>
         ${samples ? `<div class="notice small">${samples} sample article${samples > 1 ? "s are" : " is"} shown on the News page (marked “Sample”), so that it is not empty. <button type="button" class="ghost small danger-text" id="nwSamples">Delete the samples</button></div>` : ""}
         <div class="card" style="padding:.4rem"><div class="table-wrap"><table class="nw-table">
           <tr><th></th><th>Article</th><th>Category</th><th>Status</th><th>Date</th><th>From</th><th></th></tr>
@@ -77,6 +80,10 @@ window.AdminNews = (function(){
       const refilter = () => { shown = 50; drawArticles(); };
       $("nwQ").oninput = e => { filt.q = e.target.value; const pos = e.target.selectionStart; refilter(); $("nwQ").focus(); $("nwQ").setSelectionRange(pos, pos); };
       $("nwS").onchange = e => { filt.status = e.target.value; refilter(); };
+      $("nwHome").onchange = async e => {
+        try { take(await A().api("POST", "/api/admin/news", { homeCount:+e.target.value })); toast("Home page updated"); } catch(err){ toast(err.message); }
+        drawArticles();
+      };
       $("nwO").onchange = e => { filt.origin = e.target.value; refilter(); };
       if ($("nwMore")) $("nwMore").onclick = () => { shown += 50; drawArticles(); };
       if ($("nwSamples")) $("nwSamples").onclick = async () => {

@@ -207,8 +207,8 @@ window.Admin = (function(){
         <tr><th>Person</th><th>Signed in with</th><th>Profile</th><th>Last visit</th><th class="num">Visits</th><th>Access</th><th></th></tr>
         ${list.map(u => `<tr>
           <td><div class="row" style="gap:.5rem;flex-wrap:nowrap">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="28" height="28" referrerpolicy="no-referrer" style="border-radius:50%">` : `<span class="avatar-ph">${esc((u.name || u.email)[0].toUpperCase())}</span>`}
-            <span><b>${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="Account and name confirmed by e-mail">✓ confirmed</span>` : u.role ? ` <span class="small muted" title="Has not opened the confirmation e-mail yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted">${esc(u.email)}</span></span></div></td>
-          <td>${u.provider ? esc(({ google:"Google", github:"GitHub", email:"E-mail link", linkedin:"LinkedIn", dev:"Test login" })[u.provider] || u.provider) : `<span class="muted small">not signed in yet</span>`}</td>
+            <span><b>${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="The member checked and confirmed their name">✓ name confirmed</span>` : u.role ? ` <span class="small muted" title="Has not confirmed their name yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted">${esc(u.email)}</span></span></div></td>
+          <td>${u.provider ? esc(({ google:"Google", github:"GitHub", email:"E-mail", linkedin:"LinkedIn" })[u.provider] || u.provider) : `<span class="muted small">not signed in yet</span>`}</td>
           <td class="small">${[u.role, u.level, u.country].filter(Boolean).map(esc).join(" · ") || `<span class="muted">—</span>`}</td>
           <td class="small">${ago(u.last_seen)}${u.first_seen ? `<div class="muted">joined ${day(u.first_seen)}</div>` : ""}</td>
           <td class="num">${u.visits ? num(u.visits) : "—"}</td>
@@ -249,14 +249,16 @@ window.Admin = (function(){
   }
 
   /* ================================================================ courses */
-  const MAX_HOME = 6;   // courses on the home page; also datastore.MAX_HOME
+  const MAX_HOME = 8;   // the most courses (and news) on the home page; also datastore.MAX_HOME
+  /* How the home page sets out n cards (js/app.js homeRows, same rule): up to 6 in rows of 3 (4 alone: one row of 4),
+     7 and 8 in rows of 4: 6 = 3 + 3, 7 = 4 + 3, 8 = 4 + 4. Also used by js/admin-news.js. */
+  const homeRows = n => { const per = n === 4 || n >= 7 ? 4 : 3, out = []; for (let i = n; i > 0; i -= per) out.push(Math.min(per, i)); return out; };
+  window.AXhomeRows = homeRows;
   async function courses(){
     const el = shell("courses");
-    let list, home;
-    try { const r = await A().api("GET", "/api/admin/courses"); list = r.courses; home = r.home; } catch(e){ return fail(el, e); }
-    // never chosen: the home page shows the newest published courses, so start from those
-    let chosen = Array.isArray(home);
-    if (!chosen) home = list.filter(c => c.published).sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, MAX_HOME).map(c => c.id);
+    let list, home, count;
+    try { const r = await A().api("GET", "/api/admin/courses"); list = r.courses; home = r.home; count = r.homeCount || 6; } catch(e){ return fail(el, e); }
+    if (!Array.isArray(home)) home = [];   // never picked: the home page shows the newest published courses
     // counts are those of the course's main version (the first language it has); every version is listed
     list = list.map(c => { const vs = c.versions || { en:c }, l = LANGS.map(x => x[0]).find(x => vs[x]) || Object.keys(vs)[0];
       return { ...c, title:vs[l].title, chapters:vs[l].chapters || [], langs:LANGS.map(x => x[0]).filter(x => vs[x]) }; });
@@ -283,40 +285,66 @@ window.Admin = (function(){
         : `<p class="muted" style="padding:1rem">You have not created a course yet. <a href="#/course/new">Create the first one</a>.</p>`}</div>`;
     /* The courses of the home page: ticked in the table, ordered here (top = first on the home page). Saved at once. */
     const byId = id => list.find(c => c.id === id);
+    /* What the home page shows: the picked courses that are published, then the newest published ones, up to the number. */
+    const shown = () => {
+      const picked = home.map(byId).filter(c => c && c.published);
+      const newest = list.filter(c => c.published && !home.includes(c.id)).sort((a, b) => (b.created || 0) - (a.created || 0));
+      return [...picked.map(c => ({ c, picked:true })), ...newest.map(c => ({ c }))].slice(0, count);
+    };
+    const preview = () => {
+      const s = shown(); let i = 0;
+      if (!s.length) return `<p class="small muted" style="margin:0">No published course yet: the home page shows no course section.</p>`;
+      return `<div class="hp-prev" aria-label="How the home page sets them out">${homeRows(s.length).map(n => `<div class="hp-row">${s.slice(i, i += n).map(x =>
+        `<span class="hp-card${x.picked ? " on" : ""}" title="${esc(x.c.title)}"><b>${esc(x.c.icon)}</b><span>${esc(x.c.title)}</span><small>${x.picked ? "picked" : "newest"}</small></span>`).join("")}</div>`).join("")}</div>
+        ${s.length < count ? `<p class="small muted" style="margin:.4rem 0 0">Only ${s.length} published course${s.length > 1 ? "s" : ""}: the home page shows ${s.length > 1 ? "them all" : "it"}.</p>` : ""}`;
+    };
     const drawHome = () => {
       const box = document.getElementById("homePick"); if (!box) return;
+      const rows = homeRows(count).join(" + ");
       box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline">
-          <h3 style="margin:0">🏠 Courses on the home page</h3><span class="small muted">${home.length} / ${MAX_HOME}</span></div>
-        <p class="small muted" style="margin:.3rem 0 .7rem">Add up to ${MAX_HOME} courses with the menu below (or tick them in the table); arrange them here (the first is shown first). The home page shows them with a “See all courses” link to the Academy.${chosen ? "" : " Until you change this list, the home page shows the newest published courses."}</p>
+          <h3 style="margin:0">🏠 Courses on the home page</h3>
+          <label class="hp-count">Show <select id="homeCount" aria-label="Number of courses on the home page">${Array.from({ length:MAX_HOME }, (_, k) =>
+            `<option value="${k + 1}" ${k + 1 === count ? "selected" : ""}>${k + 1}</option>`).join("")}</select> course${count > 1 ? "s" : ""}
+            <span class="small muted">${count > 3 ? `(${rows} a row)` : "(one row)"}</span></label></div>
+        <p class="small muted" style="margin:.3rem 0 .7rem">Pick up to ${count} course${count > 1 ? "s" : ""} to show first, with the menu below or by ticking them in the table, and arrange them here (the first is shown first). The other places get the newest published courses. Below the cards, the home page has a “See all courses” link to the Academy.</p>
         ${home.length ? `<ol class="home-list">${home.map((id, i) => { const c = byId(id); return `<li>
             <span><b>${esc(c.icon)} ${esc(c.title)}</b>${c.published ? "" : ` <span class="tag" title="Drafts are not shown on the home page">Draft: not shown</span>`}</span>
             <span class="row" style="gap:.3rem"><button type="button" class="ghost small" data-hmv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
               <button type="button" class="ghost small" data-hmv="${i}" data-d="1" ${i < home.length - 1 ? "" : "disabled"} aria-label="Move down">↓</button>
               <button type="button" class="ghost small" data-hrm="${esc(id)}" aria-label="Remove from the home page">✕</button></span></li>`; }).join("")}</ol>`
-          : `<p class="small muted" style="margin:0">No course is shown on the home page.</p>`}
-        ${(() => { const rest = list.filter(c => !home.includes(c.id)), full = home.length >= MAX_HOME;
+          : `<p class="small muted" style="margin:0">No course picked: the home page shows the newest published courses.</p>`}
+        ${(() => { const rest = list.filter(c => !home.includes(c.id)), full = home.length >= count;
           return rest.length ? `<div class="home-add">
-            <select id="homeAddSel" aria-label="Course to add to the home page" ${full ? "disabled" : ""}><option value="">${full ? `The home page is full (${MAX_HOME} courses)` : "Choose a course to add…"}</option>
+            <select id="homeAddSel" aria-label="Course to add to the home page" ${full ? "disabled" : ""}><option value="">${full ? `All ${count} places are picked: show more courses, or remove one` : "Choose a course to add…"}</option>
               ${rest.map(c => `<option value="${esc(c.id)}">${esc(c.icon)} ${esc(c.title)}${c.published ? "" : " (draft)"}</option>`).join("")}</select>
-            <button type="button" id="homeAdd" disabled>＋ Add to the home page</button></div>` : ""; })()}`;
+            <button type="button" id="homeAdd" disabled>＋ Add to the home page</button></div>` : ""; })()}
+        <h4 class="hp-h">Preview</h4>${preview()}`;
+      box.querySelector("#homeCount").onchange = e => saveCount(+e.target.value);
       const sel = box.querySelector("#homeAddSel"), add = box.querySelector("#homeAdd");
       if (sel){
         sel.onchange = () => { add.disabled = !sel.value; };
-        add.onclick = () => { if (!sel.value || home.length >= MAX_HOME) return; home = [...home, sel.value]; saveHome(); };
+        add.onclick = () => { if (!sel.value || home.length >= count) return; home = [...home, sel.value]; saveHome(); };
       }
-      el.querySelectorAll("[data-home]").forEach(x => { x.checked = home.includes(x.dataset.home); x.disabled = !x.checked && home.length >= MAX_HOME;
-        x.title = x.disabled ? `The home page shows at most ${MAX_HOME} courses` : ""; });
+      el.querySelectorAll("[data-home]").forEach(x => { x.checked = home.includes(x.dataset.home); x.disabled = !x.checked && home.length >= count;
+        x.title = x.disabled ? `The home page shows ${count} course${count > 1 ? "s" : ""}: all are picked` : ""; });
       box.querySelectorAll("[data-hmv]").forEach(b => b.onclick = () => { const i = +b.dataset.hmv, j = i + +b.dataset.d; [home[i], home[j]] = [home[j], home[i]]; saveHome(); });
       box.querySelectorAll("[data-hrm]").forEach(b => b.onclick = () => { home = home.filter(x => x !== b.dataset.hrm); saveHome(); });
     };
     const saveHome = async () => {
       const before = home.slice(); drawHome();
-      try { home = (await A().api("POST", "/api/admin/courses", { home })).home; chosen = true; toast("Home page updated"); }
+      try { home = (await A().api("POST", "/api/admin/courses", { home })).home; toast("Home page updated"); }
       catch(e){ home = before; toast(e.message); }   // not saved: show the list as it still is
       drawHome();
     };
+    const saveCount = async n => {
+      const cut = home.slice(n);
+      if (cut.length && !confirm(`The home page will show ${n} course${n > 1 ? "s" : ""}: ${cut.map(id => "“" + byId(id).title + "”").join(", ")} will be taken off the picked list. Continue?`)){ drawHome(); return; }
+      try { const r = await A().api("POST", "/api/admin/courses", { homeCount:n }); count = r.homeCount; if (Array.isArray(r.home)) home = r.home; toast("Home page updated"); }
+      catch(e){ toast(e.message); }
+      drawHome();
+    };
     el.querySelectorAll("[data-home]").forEach(x => x.onchange = () => {
-      home = x.checked ? [...home, x.dataset.home].slice(0, MAX_HOME) : home.filter(id => id !== x.dataset.home); saveHome();
+      home = x.checked ? [...home, x.dataset.home].slice(0, count) : home.filter(id => id !== x.dataset.home); saveHome();
     });
     drawHome();
     el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {

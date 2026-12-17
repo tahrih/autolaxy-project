@@ -4,20 +4,16 @@ Standard library only. Run from the project folder:
     python server/server.py
 Settings live in server/config.json (created from config.example.json on first run).
 """
-import base64
 import http.cookies
 import json
 import os
 import re
 import secrets
 import shutil
-import smtplib
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,8 +21,9 @@ import datastore as ds  # noqa: E402
 import pages  # noqa: E402
 import news  # noqa: E402
 import sims  # noqa: E402
-import mailer  # noqa: E402
 import community  # noqa: E402
+import supa  # noqa: E402
+import social  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -42,36 +39,15 @@ PUBLIC_DIRS = ("/css/", "/js/", "/assets/", "/uploads/")
 PUBLIC_PAGE_RE = re.compile(r"/([a-z0-9-]+\.html)?")  # home, admin.html and the information pages
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SESSION_TTL = 30 * 24 * 3600  # members stay logged in for 30 days
-STATE_TTL = 600
-
-PROVIDERS = {
-    "google": {
-        "auth": "https://accounts.google.com/o/oauth2/v2/auth",
-        "token": "https://oauth2.googleapis.com/token",
-        "scope": "openid email profile",
-        "extra": {"prompt": "select_account"},
-    },
-    "github": {
-        "auth": "https://github.com/login/oauth/authorize",
-        "token": "https://github.com/login/oauth/access_token",
-        "userinfo": "https://api.github.com/user",
-        "emails": "https://api.github.com/user/emails",   # the e-mail may be private on the profile: the verified primary one
-        "scope": "read:user user:email",
-        "extra": {"allow_signup": "true"},
-    },
-}
-
 lock = threading.Lock()
 sessions = {}   # sha256(sid) -> {"user": {...}, "exp": ts}; also saved in data/sessions.json
-states = {}     # state -> {"provider": str, "exp": ts}
 hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memory only, never written to disk)
 
 # Rate limits: (requests, seconds). Stops guessing coupon codes, sign-in floods and spam.
 LIMITS = {
-    "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "dev": (20, 600), "state": (240, 60),
+    "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "login": (10, 600), "state": (240, 60),
     "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
     "account": (10, 600), "contact": (5, 3600), "report": (20, 3600), "apikey": (300, 600), "apibad": (20, 600),
-    "mail": (20, 3600), "mailto": (3, 900),   # e-mails sent: per visitor, and per address (sign-in links, confirmations)
 }
 
 
@@ -80,6 +56,9 @@ LIMITS = {
 # of js/app.js simPage.
 SIM_SANDBOX = ("sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox "
                "allow-downloads allow-pointer-lock")
+SIM_SIGN_IN = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Members only</title>'
+               '<body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;color:#555">'
+               '<p>Simulators are for members. Log in or create a free account to open them.</p></body></html>')
 SIM_LOCKED = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Premium simulator</title>'
               '<body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;color:#555">'
               '<p>This simulator is part of Premium. Log in with a Premium account to open it.</p></body></html>')
@@ -94,30 +73,6 @@ def load_config():
         cfg = json.load(f)
     cfg["admins"] = [e.strip().lower() for e in cfg.get("admins", []) if e.strip()]
     return cfg
-
-
-def provider_ready(cfg, name):
-    p = cfg.get(name) or {}
-    return bool(p.get("client_id")) and bool(p.get("client_secret"))
-
-
-def http_json(url, data=None, headers=None):
-    body = urllib.parse.urlencode(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers or {})
-    if body is not None:
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    req.add_header("Accept", "application/json")
-    req.add_header("User-Agent", "AUTOLAXY")   # GitHub refuses requests without one
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read().decode())
-
-
-def jwt_payload(token):
-    """Reads an ID token's claims. Safe here because the token comes straight from the
-    provider's token endpoint over TLS, authenticated with our client secret (OIDC Core 3.1.3.7)."""
-    part = token.split(".")[1]
-    part += "=" * (-len(part) % 4)
-    return json.loads(base64.urlsafe_b64decode(part))
 
 
 # ---------------------------------------------------------------- request handler
@@ -276,10 +231,12 @@ class Handler(SimpleHTTPRequestHandler):
         preview), for the frame of the simulator page (server/sims.py). Hidden ones only for admins; Premium ones only
         for members with full access or a Premium/Pro plan."""
         s = sims.get(sid)
-        email = self.me_email()
+        email = self.registered()
         admin = email in self.cfg()["admins"]
         if not s or not (s.get("published") or admin):
             return self.send_error(404)
+        if not email:   # members only
+            return self.send_html(SIM_SIGN_IN, 401)
         if not s.get("free") and not admin and not self.premium(email):
             return self.send_html(SIM_LOCKED, 403)
         q = self.query()
@@ -358,6 +315,12 @@ class Handler(SimpleHTTPRequestHandler):
         _, s = self.session()
         return s["user"]["email"] if s else None
 
+    def registered(self):
+        """The e-mail of a signed-in visitor who finished creating their account (or an admin), else None. Visitors who
+        are not members see the home page, the news and the pricing only (js/app.js GUEST_PAGES)."""
+        email = self.me_email()
+        return email if email and (email in self.cfg()["admins"] or ds.profile(email)) else None
+
     def member(self):
         """(email, is_admin) of the signed-in member, or sends 401 and returns (None, False)."""
         _, s = self.session()
@@ -384,14 +347,27 @@ class Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/me":
             return self.send_json(self.me(self.session()[1]))
+        if path == "/api/username":   # ?u= : is this username valid and free? &first= &last= &hint= : free ones to suggest
+            if self.limited("verify"):
+                return
+            q, email = self.query(), self.me_email()
+            names = [str(q.get(k) or "")[:60] for k in ("first", "last", "hint")]
+            if not q.get("u"):
+                return self.send_json({"ok": False, "suggestions": ds.suggest_usernames(*names, email=email)})
+            try:
+                return self.send_json({"ok": True, "username": ds.check_username(q.get("u"), email)})
+            except ValueError as e:
+                return self.send_json({"ok": False, "error": str(e), "suggestions": ds.suggest_usernames(*names, email=email)})
         if path == "/api/config":
             c = self.cfg()
-            return self.send_json({"google": provider_ready(c, "google"), "github": provider_ready(c, "github"),
-                                   "email": mailer.ready(c) or self.dev_ok(), "devLogin": bool(c.get("dev_login")), "code": CODE_TIME})
+            sb = supa.conf(c)
+            return self.send_json({**supa.settings(c), "supabase": sb and {"url": sb["url"], "anonKey": sb["anon_key"]}, "code": CODE_TIME})
         if path == "/api/courses":
-            return self.send_json({"courses": ds.courses(), "home": ds.home_courses()})
+            cs = ds.courses()   # visitors who are not members get the cards only: no lesson text, no questions
+            return self.send_json({"courses": cs if self.registered() else ds.course_outlines(cs), "home": ds.home_courses(),
+                                   "homeCount": ds.home_count()})
         if path == "/api/news":
-            return self.send_json({"articles": news.public_list()})
+            return self.send_json({"articles": news.public_list(), "homeCount": news.home_count()})
         if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
             return self.send_json({"sims": sims.public_list(self.me_email() in self.cfg()["admins"])})
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
@@ -407,6 +383,8 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/v1/"):
             return self.automation(path)
         if path.startswith("/api/community"):
+            if not self.registered():
+                return self.send_json({"error": "Log in to see the community."}, 401)
             return self.community_get(path)
         if path == "/api/reviews":
             return self.send_json({"reviews": ds.reviews_for(self.query().get("course", ""), self.me_email())})
@@ -428,24 +406,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             return self.send_json({**ds.export_account(email), **community.export(email)}, extra_headers=[
                 ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
-        if path == "/api/account/confirm":   # what a confirmation link confirms (anyone with the link: it is the proof)
-            if self.limited("verify"):
-                return
-            t = ds.token(self.query().get("t"), "confirm")
-            if not t:
-                return self.send_json({"error": "This confirmation link is not valid any more. Send a new one from your profile."}, 404)
-            u = ds.user_record(t["email"])
-            return self.send_json({"email": t["email"], "name": t["name"], "method": t["method"], "confirmed": bool(u.get("confirmed"))})
         if path.startswith("/api/admin/"):
             return self.admin_get(path)
-        m = re.fullmatch(r"/auth/(google|github)", path)
-        if m:
-            if self.limited("auth"):
-                return
-            return self.auth_start(m.group(1))
-        m = re.fullmatch(r"/auth/(google|github)/callback", path)
-        if m:
-            return self.auth_callback(m.group(1))
         if self.send_seo(path):
             return None
         m = re.fullmatch(r"/sims/([a-z0-9-]{2,40})\.html", path)
@@ -476,39 +438,33 @@ class Handler(SimpleHTTPRequestHandler):
                     sessions.pop(ds._sid_hash(sid), None)
                     ds.save_sessions(sessions)
             return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
-        if path == "/auth/dev":
-            if self.limited("dev"):
-                return
-            return self.dev_login()
-        if path == "/auth/email":   # e-mail sign-in, step 1: {email, lang} → a link to log in, sent to that address
-            body = self.read_json() or {}
-            email = str(body.get("email") or "").strip().lower()[:200]
-            if not EMAIL_RE.match(email):
-                return self.send_json({"error": "Enter a valid e-mail address."}, 400)
-            if self.limited("mail") or self.limited("mailto", email):
-                return
-            t = ds.new_token("login", email)
-            return self.mail(email, mailer.login_mail(body.get("lang"), f"{self.base_url()}/#/auth?t={t}"), f"/#/auth?t={t}")
-        if path == "/auth/email/verify":   # step 2: the link was opened ({t}): log in (a new address creates the account)
+        if path == "/auth/supabase":   # {token, method}: signed in with Supabase (js/sb.js) → the platform's own session
             if self.limited("auth"):
                 return
-            t = ds.token((self.read_json() or {}).get("t"), "login", use=True)
-            if not t:
-                return self.send_json({"error": "This sign-in link is not valid any more. Ask for a new one."}, 400)
-            u = ds.user_record(t["email"])
-            user = {"email": t["email"], "name": u.get("name") or t["email"].split("@")[0], "picture": u.get("picture", ""), "provider": "email"}
+            body = self.read_json() or {}
+            user = supa.user_from_token(self.cfg(), body.get("token"), str(body.get("method") or ""))
+            if not user:
+                return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
             return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
-        if path == "/api/account/confirm":   # the confirmation link was opened ({t}): the account and its name are confirmed
-            if self.limited("verify"):
+        if path == "/auth/login":   # {username, password}: log in by username (js/sb.js signInName); Supabase needs the
+            body = self.read_json() or {}   # e-mail address, which stays here (never sent to the browser)
+            name = str(body.get("username") or "").strip().lstrip("@").lower()[:40]
+            if self.limited("login") or self.limited("login", "u:" + name):   # per visitor and per username
                 return
-            raw = (self.read_json() or {}).get("t")
-            t = ds.token(raw, "confirm")
-            if not t:
-                return self.send_json({"error": "This confirmation link is not valid any more. Send a new one from your profile."}, 404)
-            if self.guarded(ds.confirm_account, t["email"], t["name"], t["method"]) is Ellipsis:
-                return
-            ds.token(raw, "confirm", use=True)   # used once it worked (a refused link can work after the name is put back)
-            return self.send_json({"ok": True, "email": t["email"]})
+            pw = body.get("password")
+            email = ds.email_for_username(name) if isinstance(pw, str) and 0 < len(pw) <= 200 else None
+            token, err = supa.password_login(self.cfg(), email, pw) if email else (None, "invalid_credentials")
+            user = supa.user_from_token(self.cfg(), token, "email") if token else None
+            if token:
+                supa.end_session(self.cfg(), token)
+            if user:
+                return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
+            msg, status = {
+                "invalid_credentials": ("Wrong username or password.", 401),
+                "email_not_confirmed": ("Confirm your e-mail address first: open the link we sent you.", 403),
+                "over_request_rate_limit": ("Too many tries. Please wait a few minutes and try again.", 429),
+            }.get(err, ("Sign-in is not available at the moment. Please try again.", 503))
+            return self.send_json({"error": msg, "code": err or "unavailable"}, status)
         if path == "/api/track":
             return self.track()
         if path == "/api/contact":
@@ -561,7 +517,7 @@ class Handler(SimpleHTTPRequestHandler):
             if self.limited("exam", email):
                 return
             if not ds.name_confirmed(email):   # checked before grading: no attempt is used
-                return self.send_json({"error": "Confirm your account first: certificates show your confirmed name.", "confirm": True}, 403)
+                return self.send_json({"error": "Confirm your name first: it is printed on your certificates.", "confirm": True}, 403)
             cid, lang = str(body.get("course", "")), str(body.get("lang", "en"))
             try:
                 r = g(ds.grade_exam, email, cid, lang, body.get("answers"), admin)
@@ -598,28 +554,18 @@ class Handler(SimpleHTTPRequestHandler):
             if g(ds.save_review, email, body) is Ellipsis:
                 return
             return self.send_json({"reviews": ds.reviews_for(str(body.get("course", "")), email)})
-        if path == "/api/account/confirm-mail":   # {lang}: sends (again) the link that confirms the account and its name
-            u = ds.user_record(email)
-            if not u.get("role"):
-                return self.send_json({"error": "Finish creating your account first."}, 400)
-            if u.get("confirmed"):
-                return self.send_json({"error": "Your account is already confirmed."}, 400)
-            if self.limited("mail") or self.limited("mailto", email):
+        if path == "/api/account/confirm-name":   # {name}: the member checked their name on the site and confirms it
+            if self.limited("account", email):
                 return
-            _, s = self.session()
-            method = s["user"].get("provider", "")
-            t = ds.new_token("confirm", email, name=u["name"], method=method)
-            r = self.mail(email, mailer.confirm_mail(body.get("lang") or u.get("lang"), u["name"], email, method,
-                                                     f"{self.base_url()}/#/confirm?t={t}"), f"/#/confirm?t={t}", answer=False)
-            if r is None:
+            if g(ds.confirm_name, email, body.get("name")) is Ellipsis:
                 return
-            ds.confirm_sent(email)
-            return self.send_json({"ok": True, "sent": int(time.time()), **r})
+            return self.send_json({"ok": True, "confirmed": int(time.time())})
         if path == "/api/account/delete":
             if self.limited("account", email):
                 return
             if str(body.get("confirm", "")).strip().lower() != email:
                 return self.send_json({"error": "Type your e-mail address to confirm."}, 400)
+            supa.delete_user(self.cfg(), ds.user_record(email).get("sbid"))
             ds.delete_account(email)
             community.forget(email)
             self.drop_sessions(email)
@@ -666,7 +612,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def community_get(self, path):
         """GET /api/community (communities, my standing, top members, rules), /api/community/feed?space=&kind=&sort=&q=
-        &joined=1&author=&page=&per=, /api/community/thread/<id>, /api/community/member/<h>. Anyone can read."""
+        &joined=1&author=&page=&per=, /api/community/thread/<id>, /api/community/member/<h>. Members only."""
         me = self.me_email()
         admins = self.cfg()["admins"]
         admin = me in admins
@@ -788,96 +734,6 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         super().end_headers()
 
-    # ---- e-mails
-    def dev_ok(self):
-        """dev_login is on and the request comes from this computer, not through a proxy (test features only)."""
-        c = self.cfg()
-        return bool(c.get("dev_login") and self.client_address[0] in ("127.0.0.1", "::1")
-                    and not self.headers.get("X-Forwarded-For") and not c.get("behind_proxy"))
-
-    def mail(self, to, message, dev_link, answer=True):
-        """Sends one e-mail (subject, text, html). Without an SMTP server, in test mode the link is given to the page
-        (devLink) instead. Answers {ok} itself when answer is true; otherwise returns the extra fields (None when an error
-        answer was sent)."""
-        c, extra = self.cfg(), {}
-        if mailer.ready(c):
-            try:
-                mailer.send(c, to, *message)
-            except (OSError, smtplib.SMTPException) as e:
-                self.log_message("e-mail not sent: %s: %s", type(e).__name__, e)
-                self.send_json({"error": "The e-mail could not be sent. Please try again later."}, 502)
-                return None
-        elif self.dev_ok():
-            print(f"  [test mode, no SMTP server] e-mail to {to}: {message[0]}\n    {self.base_url()}{dev_link}", flush=True)
-            extra = {"devLink": dev_link}
-        else:
-            self.send_json({"error": "Sending e-mails is not set up yet."}, 503)
-            return None
-        if answer:
-            self.send_json({"ok": True, **extra})
-        return extra
-
-    # ---- OAuth / OpenID Connect
-    def auth_start(self, name):
-        c = self.cfg()
-        if not provider_ready(c, name):
-            return self.redirect(f"/#/profile?error={name}-not-configured")
-        p = PROVIDERS[name]
-        state = secrets.token_urlsafe(24)
-        with lock:
-            states[state] = {"provider": name, "exp": time.time() + STATE_TTL}
-        q = {"response_type": "code", "client_id": c[name]["client_id"], "scope": p["scope"], "state": state,
-             "redirect_uri": f"{self.base_url()}/auth/{name}/callback", **p["extra"]}
-        self.redirect(p["auth"] + "?" + urllib.parse.urlencode(q), [self.cookie("ax_state", state, STATE_TTL, "/auth")])
-
-    def auth_callback(self, name):
-        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
-        state, code = q.get("state", ""), q.get("code", "")
-        cookie = self.cookies().get("ax_state")
-        with lock:
-            st = states.pop(state, None)
-        if q.get("error"):
-            return self.redirect(f"/#/profile?error=cancelled")
-        if not st or st["provider"] != name or st["exp"] < time.time() or not cookie or cookie.value != state or not code:
-            return self.redirect("/#/profile?error=state")
-        c = self.cfg()[name]
-        try:
-            tok = http_json(PROVIDERS[name]["token"], {
-                "grant_type": "authorization_code", "code": code, "client_id": c["client_id"],
-                "client_secret": c["client_secret"], "redirect_uri": f"{self.base_url()}/auth/{name}/callback"})
-            if name == "google":
-                info = jwt_payload(tok["id_token"])
-                if info.get("aud") != c["client_id"] or info.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
-                    raise ValueError("ID token not issued for this app")
-            else:   # GitHub: the profile, then its verified primary e-mail address
-                h = {"Authorization": "Bearer " + tok["access_token"], "X-GitHub-Api-Version": "2022-11-28"}
-                gh = http_json(PROVIDERS[name]["userinfo"], headers=h)
-                mails = http_json(PROVIDERS[name]["emails"], headers=h)
-                best = next((m for m in mails if m.get("primary") and m.get("verified")), None) or next((m for m in mails if m.get("verified")), None)
-                info = {"email": best and best.get("email"), "email_verified": bool(best), "name": gh.get("name") or gh.get("login"),
-                        "picture": gh.get("avatar_url") or ""}
-        except (urllib.error.URLError, KeyError, ValueError, TypeError) as e:
-            self.log_message("%s sign-in failed: %s", name, e)
-            return self.redirect("/#/profile?error=provider")
-        email = (info.get("email") or "").lower()
-        if not email or info.get("email_verified") in (False, "false"):
-            return self.redirect("/#/profile?error=email")
-        user = {"email": email, "name": info.get("name") or email.split("@")[0],
-                "picture": info.get("picture") or "", "provider": name}
-        self.redirect("/#/profile", [self.start_session(user), self.cookie("ax_state", "", 0, "/auth")])
-
-    def dev_login(self):
-        """Test-only sign-in. Works only when dev_login is true in config.json and the request comes from this computer."""
-        # Behind a reverse proxy every request looks local, so a forwarded request is never accepted here.
-        if not self.dev_ok():
-            return self.send_json({"error": "Dev login is disabled"}, 403)
-        body = self.read_json() or {}
-        email = (body.get("email") or "").strip().lower()
-        if not EMAIL_RE.match(email):
-            return self.send_json({"error": "Invalid e-mail"}, 400)
-        user = {"email": email, "name": body.get("name") or email.split("@")[0], "picture": "", "provider": "dev"}
-        return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
-
     # ---- admin API
     def require_admin(self):
         _, s = self.session()
@@ -899,11 +755,13 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/stats":
             return self.send_json(ds.stats(q.get("days", 30)))
         if path == "/api/admin/courses":
-            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses()})
+            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count()})
         if path == "/api/admin/coupons":
             return self.send_json({"coupons": ds.coupons()})
         if path == "/api/admin/messages":
             return self.send_json({"messages": ds.messages()})
+        if path == "/api/admin/social":   # the footer's social media links (server/social.py)
+            return self.send_json({"links": social.links(), "networks": social.networks()})
         if path == "/api/admin/pages":
             return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
         if path == "/api/admin/learning":
@@ -944,7 +802,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"url": ds.save_upload(self.rfile.read(n))})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 10000
+        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 40000 if path == "/api/admin/social" else 10000
         body = self.read_json(3 * sims.MAX_HTML if path == "/api/admin/sims" else big)  # one HTML file of a simulator
         if body is None:
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
@@ -954,6 +812,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/sims":
             r = self.guarded(self.admin_sims, body)
             return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/social":   # {links: [{net, url, name}]}, in the footer's order
+            if self.guarded(social.save, body.get("links")) is Ellipsis:
+                return
+            return self.send_json({"links": social.links()})
         if path == "/api/admin/community":   # {action, ...}: see community.moderate
             r = self.guarded(community.moderate, body, self.cfg()["admins"])
             return None if r is Ellipsis else self.send_json(r)
@@ -1008,11 +870,14 @@ class Handler(SimpleHTTPRequestHandler):
         return event, items, who
 
     def admin_courses(self, body):
-        """POST /api/admin/courses: {home: [ids]}, or a course ({…, originalId}). {…, preview: true} saves nothing and
+        """POST /api/admin/courses: {homeCount: n}, {home: [ids]}, or a course ({…, originalId}). {…, preview: true} saves nothing and
         answers what announcing the save would say ({preview: null | {event, items, told}}); {…, announce: true} saves
         and posts it in News & Announcements (the admin agreed to it in the admin site)."""
+        if "homeCount" in body:  # how many courses the home page shows (the list is cut to it)
+            ds.save_home_count(body["homeCount"])
+            return {"home": ds.home_courses(), "homeCount": ds.home_count()}
         if "home" in body:  # the courses of the home page, in order
-            return {"home": ds.save_home(body["home"])}
+            return {"home": ds.save_home(body["home"]), "homeCount": ds.home_count()}
         before = {x["id"]: x for x in ds.courses(include_drafts=True)}
         me = self.me_email() or ""
         if body.get("preview"):
@@ -1067,6 +932,9 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError("Send a JSON object.")
         if "article" in body:
             return {"article": news.save_article(body["article"], body.get("originalId") or None)}
+        if "homeCount" in body:  # how many articles the home page shows
+            news.save_home_count(body["homeCount"])
+            return news.admin_all()
         if "key" in body:
             k = body["key"] if isinstance(body["key"], dict) else {}
             secret, key = news.new_key(k.get("name"), k.get("publish"))
@@ -1096,7 +964,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(self.access_payload())
         if path == "/api/admin/courses":
             ds.delete_course(q.get("id", ""))
-            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses()})
+            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count()})
         if path == "/api/admin/pages":
             if self.guarded(pages.delete, q.get("id", "")) is Ellipsis:
                 return
@@ -1148,15 +1016,11 @@ def main():
     sessions.update(ds.load_sessions())  # members stay logged in across restarts
     threading.Thread(target=read_feeds, daemon=True, name="news-feeds").start()
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
-    print("  Google sign-in:   " + ("ready" if provider_ready(cfg, "google") else "not configured"))
-    print("  GitHub sign-in:   " + ("ready" if provider_ready(cfg, "github") else "not configured"))
-    print("  E-mail sign-in:   " + ("ready (SMTP)" if mailer.ready(cfg) else "no SMTP server set: e-mails cannot be sent"
-                                    + (" (test mode: links are shown on the page)" if cfg.get("dev_login") else "")))
+    print("  Sign-in:          " + ("Supabase " + supa.conf(cfg)["url"] if supa.conf(cfg) else
+                                    "not configured: add the supabase block to server/config.json (server/README.md)"))
     print("  Admins:           " + (", ".join(cfg["admins"]) or "none — add your e-mail to server/config.json"))
     print("  HTTPS:            " + ("yes (secure cookies)" if cfg.get("base_url", "").startswith("https://") else
                                     "no — fine on this computer; use an https:// base_url when the site goes online"))
-    if cfg.get("dev_login"):
-        print("  WARNING: dev_login is ON (test sign-in without Google/GitHub). Turn it off for real use.")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

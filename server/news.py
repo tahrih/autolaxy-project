@@ -80,6 +80,26 @@ def _save(d):
             ds.drop_comments(aid)
 
 
+# The home page shows the newest home_count() articles (1 to ds.MAX_HOME, chosen by the admin; "homeCount" in news.json).
+HOME_DEFAULT = 3
+
+
+def home_count():
+    d = ds.read(NAME, None)
+    return (ds._count(d.get("homeCount")) if isinstance(d, dict) else None) or HOME_DEFAULT
+
+
+def save_home_count(raw):
+    n = ds._count(raw)
+    if not n:
+        raise ValueError(f"Choose a number from 1 to {ds.MAX_HOME}.")
+    with ds.lock:
+        d = _data()
+        d["homeCount"] = n
+        _save(d)
+    return n
+
+
 def today():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -407,7 +427,7 @@ def admin_all():
             for a in _order(d["articles"])]
     cats = sorted({a.get("cat") for a in d["articles"] if a.get("cat")} | {f.get("cat") for f in d["feeds"] if f.get("cat")})
     return {"articles": arts, "keys": [_key_out(k) for k in d["keys"]], "feeds": [_feed_out(f) for f in d["feeds"]],
-            "cats": cats, "today": today()}
+            "cats": cats, "today": today(), "homeCount": home_count()}
 
 
 def admin_get(aid):

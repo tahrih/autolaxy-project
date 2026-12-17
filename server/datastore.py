@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -61,6 +62,8 @@ def touch_user(user, force=False):
         if not u.get("role") or not u.get("name"):  # once signed up, the member's own display name is kept
             u["name"] = user["name"]
         u.update({"provider": user["provider"], "last_seen": now})
+        if user.get("sbid"):   # the Supabase user id (server/supa.py): needed to delete it with the account
+            u["sbid"] = user["sbid"]
         if user.get("picture") or not u.get("picture"):   # an e-mail sign-in has no picture: keep the Google/GitHub one
             u["picture"] = user.get("picture", "")
         u.setdefault("methods", {}).setdefault(user["provider"], now)   # every way this member signed in, and since when
@@ -71,22 +74,122 @@ def touch_user(user, force=False):
 LANGS = ("en", "es", "fr", "de")
 
 
+USERNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9_.]{1,18})[a-z0-9]")   # 3–20: letters, numbers, . and _ (not at the ends)
+
+
+def check_username(name, email=None, users=None):
+    """The username in lower case (an @ in front is dropped). ValueError when it is not valid, or when another member
+    (not email) has it."""
+    n = str(name or "").strip().lstrip("@").lower()
+    if not USERNAME_RE.fullmatch(n) or ".." in n:
+        raise ValueError("Usernames have 3 to 20 characters: letters, numbers, dots and underscores.")
+    users = read("users.json", {}) if users is None else users
+    if any(e != email and u.get("username") == n for e, u in users.items()):
+        raise ValueError("This username is already taken.")
+    return n
+
+
+def email_for_username(name):
+    """The e-mail address of the member with this username (an @ in front is dropped), or None. For the log-in by
+    username only (server.py /auth/login): never sent to the browser."""
+    n = str(name or "").strip().lstrip("@").lower()
+    if not USERNAME_RE.fullmatch(n):
+        return None
+    return next((e for e, u in read("users.json", {}).items() if u.get("username") == n), None)
+
+
+def _name_part(s):
+    """A name as username letters: accents removed (é → e), lower case, only a-z and 0-9."""
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", s)[:20]
+
+
+def suggest_usernames(first="", last="", hint="", email=None, n=4):
+    """Up to n free usernames made from the first and last name (else from hint, e.g. the start of the e-mail
+    address), like big social networks do: anna.smith, annasmith, anna_smith, a.smith, smith.anna, then the same with
+    a number. Names written in other scripts (no a-z letters left) fall back to hint, then to "member"."""
+    fw = [w for w in map(_name_part, str(first or "").split()) if w]   # "José María" → jose, maria; "Jean-Pierre" → jeanpierre
+    lw = [w for w in map(_name_part, str(last or "").split()) if w]
+    if not lw and len(fw) > 1:   # both names typed in the first field
+        lw = fw[1:]
+    f, l = (fw[0] if fw else ""), (lw[0] if lw else "")
+    h = _name_part(hint)
+    bases = []
+    if f and l:
+        bases = [f"{f}.{l}", f"{f}{l}", f"{f}_{l}", f"{f[0]}.{l}", f"{f}.{l[0]}", f"{l}.{f}", f"{f[0]}{l}"]
+    elif f or h:
+        bases = [f or h]
+    if h and h not in bases:
+        bases.append(h)
+    if not bases:
+        bases.append("member")
+    users = read("users.json", {})
+    taken = {u.get("username") for e, u in users.items() if e != email}
+    out = []
+
+    def add(c):
+        c = c.strip("._")[:20].strip("._")
+        if len(out) < n and c not in out and c not in taken and USERNAME_RE.fullmatch(c) and ".." not in c:
+            out.append(c)
+    for b in bases:
+        if len(out) < n - 1:   # keep one place for the favourite with a number (anna.smith24)
+            add(b)
+    tries = 0
+    while len(out) < n and tries < 60:   # then with numbers: a year-like one, then random ones
+        b = bases[tries % len(bases)]
+        num = str(secrets.randbelow(90) + 10) if tries < len(bases) else str(secrets.randbelow(9000) + 100)
+        add(b[:20 - len(num)] + num)
+        tries += 1
+    return out
+
+
+ROLES = ("Student", "Graduate", "Professional", "Automotive enthusiast")   # "I am a…" (js/app.js sign-up step)
+PROFILE_FIELDS = ("first", "last", "username", "role", "level", "country")   # all required
+
+
 def set_profile(email, body):
-    """Save the sign-up details (and later changes). Only the fields sent are changed."""
+    """Save the sign-up details (and later changes). The account is created (role set) only by the sign-up form, and
+    only with every field of PROFILE_FIELDS filled in; later, only the fields sent are changed and none can be emptied.
+    ValueError names the first field missing; nothing is saved then."""
     with lock:
         users = read("users.json", {})
-        u = users.setdefault(email, {"first_seen": int(time.time()), "visits": 1, "last_seen": int(time.time())})
+        old = users.get(email) or {}
+        creating = not old.get("role") and "role" in body   # the sign-up form: every field is needed
+        sent = lambda k: creating or k in body
+        v = {}
+        for k, n, msg in (("first", 40, "Enter your first name."), ("last", 40, "Enter your last name.")):
+            if sent(k):
+                v[k] = clean_str(body.get(k), 40)
+                if not v[k]:
+                    raise ValueError(msg)
+        if sent("username"):   # checked before anything is saved
+            if not str(body.get("username") or "").strip().lstrip("@"):
+                raise ValueError("Choose a username.")
+            v["username"] = check_username(body.get("username"), email, users)
+        if sent("role"):
+            v["role"] = clean_str(body.get("role"), 40)
+            if v["role"] not in ROLES and v["role"] != old.get("role"):   # an older account keeps its own
+                raise ValueError("Choose what describes you (I am a…).")
+        if sent("level"):
+            if body.get("level") not in LEVELS:
+                raise ValueError("Choose your level.")
+            v["level"] = body["level"]
+        if sent("country"):
+            v["country"] = clean_str(body.get("country"), 60)
+            if not v["country"]:
+                raise ValueError("Choose your country.")
         name = clean_str(body.get("name"), 60) if "name" in body else ""
-        if name and u.get("confirmed") and name != u.get("name"):   # the confirmed name is the one of the certificates
+        if creating and not name:
+            name = f"{v['first']} {v['last']}"
+        if name and old.get("confirmed") and name != old.get("name"):   # the confirmed name is the one of the certificates
             raise PermissionError("Your name is confirmed and can no longer be changed.")
+        u = users.setdefault(email, {"first_seen": int(time.time()), "visits": 1, "last_seen": int(time.time())})
         if name:
             u["name"] = name
-        if "role" in body:
-            u["role"] = clean_str(body.get("role"), 40)
-        if "level" in body:
-            u["level"] = body.get("level") if body.get("level") in LEVELS else ""
-        if "country" in body:
-            u["country"] = clean_str(body.get("country"), 60)
+        if "first" in v and "last" in v and (not u.get("confirmed") or f"{v['first']} {v['last']}" == u.get("name")):
+            u["first"], u["last"] = v.pop("first"), v.pop("last")   # the two parts of the name, as the member typed them
+        v.pop("first", None), v.pop("last", None)
+        u.update(v)
         if body.get("lang") in LANGS:
             u["lang"] = body["lang"]
         write("users.json", users)
@@ -97,74 +200,31 @@ def profile(email):
     u = read("users.json", {}).get(email)
     if not u or not u.get("role"):
         return None
-    return {"name": u.get("name", ""), "role": u["role"], "level": u.get("level", ""), "country": u.get("country", ""),
+    return {"name": u.get("name", ""), "first": u.get("first", ""), "last": u.get("last", ""), "username": u.get("username", ""), "role": u["role"], "level": u.get("level", ""), "country": u.get("country", ""),
             "lang": u.get("lang", ""), "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time())),
-            "confirmed": u.get("confirmed", 0), "confirmedVia": u.get("confirmed_via", ""), "confirmSent": u.get("confirm_sent", 0),
+            "confirmed": u.get("confirmed", 0), "confirmedVia": u.get("confirmed_via", ""),
             "methods": sorted(u.get("methods", {}), key=lambda m: u["methods"][m])}
 
 
-# ---------------------------------------------------------------- account confirmation and e-mail sign-in links
-# After signing up, a member confirms their account with a link sent by e-mail: it confirms the address, the way they
-# signed in and their name. The confirmed name is printed on their certificates and can no longer be changed; members
-# who have not confirmed get no certificate (server.py /api/certificate).
-# Links carry a random token; data/tokens.json keeps only its sha256, and every token works once.
-TOKEN_TTL = {"login": 30 * 60, "confirm": 3 * 24 * 3600}   # e-mail sign-in link: 30 minutes; confirmation: 3 days
-
-
-def _tokens():
-    now = time.time()
-    return {k: v for k, v in read("tokens.json", {}).items() if v.get("exp", 0) > now}
-
-
-def new_token(kind, email, **data):
-    """A new link token. A new confirmation link replaces the ones sent before."""
-    t = secrets.token_urlsafe(32)
-    with lock:
-        toks = _tokens()
-        if kind == "confirm":
-            toks = {k: v for k, v in toks.items() if not (v["kind"] == "confirm" and v["email"] == email)}
-        toks[_sid_hash(t)] = {"kind": kind, "email": email, "exp": int(time.time()) + TOKEN_TTL[kind], **data}
-        write("tokens.json", toks)
-    return t
-
-
-def token(t, kind, use=False):
-    """What a link token stands for ({email, …}), or None when it is unknown, used or expired. use: it works once."""
-    if not isinstance(t, str) or not 20 <= len(t) <= 100:
-        return None
-    with lock:
-        toks = _tokens()
-        v = toks.get(_sid_hash(t))
-        if not v or v["kind"] != kind:
-            return None
-        if use:
-            del toks[_sid_hash(t)]
-            write("tokens.json", toks)
-        return v
-
-
-def confirm_sent(email):
-    with lock:
-        users = read("users.json", {})
-        if email in users:
-            users[email]["confirm_sent"] = int(time.time())
-            write("users.json", users)
-
-
-def confirm_account(email, name, method):
-    """Confirms the account with the name and sign-in method the e-mail showed. From now on the name is fixed."""
+# ---------------------------------------------------------------- name confirmation
+# Supabase confirms the e-mail address at sign-up. Before their first certificate, a member confirms their name on the
+# site (js/app.js confirmPage: certificate preview, three checks, the name typed again). The confirmed name is printed
+# on their certificates and can no longer be changed; members who have not confirmed get no certificate
+# (server.py /api/certificate).
+def confirm_name(email, name):
+    """Confirms the member's name. name: what they typed again, which must be the saved name (same spelling, capitals and
+    accents), so that the name they checked is the one fixed."""
     with lock:
         users = read("users.json", {})
         u = users.get(email)
         if not u or not u.get("role"):
-            raise LookupError("This account no longer exists.")
+            raise LookupError("Finish creating your account first.")
         if u.get("confirmed"):
-            return u["name"]
-        if u.get("name") != name:
-            raise ValueError("Your name was changed after this e-mail was sent. Send a new confirmation e-mail from your profile.")
-        u.update(confirmed=int(time.time()), confirmed_via=method)
+            raise ValueError("Your name is already confirmed.")
+        if " ".join(str(name or "").split()) != " ".join(str(u.get("name") or "").split()):
+            raise ValueError("The name you typed is not exactly the one in your profile.")
+        u.update(confirmed=int(time.time()), confirmed_via="site")
         write("users.json", users)
-        return name
 
 
 def name_confirmed(email):
@@ -373,6 +433,22 @@ def courses(include_drafts=False):
     return cs if include_drafts else [c for c in cs if c.get("published")]
 
 
+def course_outlines(cs):
+    """The courses as visitors who are not members get them (the cards of the home page): the same structure, without
+    the lessons' text and with every quiz and exam question left empty (their number stays)."""
+    out = []
+    for orig in cs:
+        c = {**orig, "versions": {}}
+        for lang, v in orig["versions"].items():
+            c["versions"][lang] = {**v, "exam": [{} for _ in v.get("exam") or []],
+                                   "chapters": [{**ch, "lessons": [{"title": l.get("title", ""), "html": ""} for l in ch.get("lessons", [])],
+                                                 "quizzes": [{"title": q.get("title", ""), "questions": [{} for _ in q.get("questions", [])]}
+                                                             for q in ch.get("quizzes", [])]}
+                                                for ch in v.get("chapters", [])]}
+        out.append(c)
+    return out
+
+
 def _version_error(where, s):
     """"Spanish version: chapter 2 …", or "Chapter 2 …" when the course has one language."""
     return ValueError(where + s if where else s[0].upper() + s[1:])
@@ -523,9 +599,38 @@ def delete_course(cid):
         write("courses.json", data)
 
 
-# The courses shown on the home page, in order, chosen by the admin (at most MAX_HOME).
-# None = never chosen: the home page then shows the newest published courses.
-MAX_HOME = 6
+# The home page shows home_count() courses (1 to MAX_HOME, chosen by the admin): first the ones the admin picked
+# (home_courses(), in order, at most that many; None = never picked), then the newest published ones.
+MAX_HOME = 8
+HOME_DEFAULT = 6
+
+
+def _count(v):
+    """A number of cards for the home page (1 to MAX_HOME), or None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_HOME else None
+
+
+def home_count():
+    data = read("courses.json", {"courses": []})
+    n = _count(data.get("homeCount"))
+    if n:
+        return n
+    home = data.get("home")   # chosen before the number existed: as many as were picked (the page stays as it was)
+    return min(MAX_HOME, len(home)) if isinstance(home, list) and home else HOME_DEFAULT
+
+
+def save_home_count(raw):
+    """The number of courses on the home page. Fewer than the courses picked: the last ones are taken off the list."""
+    n = _count(raw)
+    if not n:
+        raise ValueError(f"Choose a number from 1 to {MAX_HOME}.")
+    with lock:
+        data = read("courses.json", {"courses": []})
+        data["homeCount"] = n
+        if isinstance(data.get("home"), list):
+            data["home"] = data["home"][:n]
+        write("courses.json", data)
+    return n
 
 
 def home_courses():
@@ -550,8 +655,9 @@ def save_home(raw):
                 raise ValueError("Unknown course: " + x[:60])
             if x not in out:
                 out.append(x)
-        if len(out) > MAX_HOME:
-            raise ValueError(f"The home page shows at most {MAX_HOME} courses. Remove {len(out) - MAX_HOME}.")
+        most = home_count()
+        if len(out) > most:
+            raise ValueError(f"The home page shows {most} courses. Remove {len(out) - most}, or show more courses.")
         data["home"] = out
         write("courses.json", data)
         return out
@@ -1391,8 +1497,6 @@ def delete_account(email):
             os.remove(_path(_learner_file(email)))
         except OSError:
             pass
-        tokens = _tokens()
-        write("tokens.json", {k: v for k, v in tokens.items() if v.get("email") != email})
         grants = read("grants.json", {})
         if grants.pop(email, None) is not None:
             write("grants.json", grants)

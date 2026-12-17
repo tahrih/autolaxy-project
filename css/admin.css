@@ -152,6 +152,18 @@ input.faq-ed-q{font-weight:700}
 .ce-count{margin:-.5rem 0 .8rem;text-align:right}
 .home-add{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line)}
 .home-add select{flex:1 1 18rem;width:auto;max-width:32rem;margin:0}
+/* the number of cards on the home page (courses here, news in admin-news.js) and the preview of their rows */
+.hp-count{display:inline-flex;align-items:center;gap:.45rem;margin:0;font-weight:600;flex-wrap:wrap}
+.hp-count select{width:auto;margin:0;padding:.3rem 1.9rem .3rem .6rem;font-weight:700}
+.hp-h{margin:1rem 0 .5rem;padding-top:.9rem;border-top:1px solid var(--line);font-size:.85rem;color:var(--muted)}
+.hp-prev{display:flex;flex-direction:column;gap:.4rem;max-width:40rem}
+.hp-row{display:flex;justify-content:flex-start;gap:.4rem}
+.hp-card{flex:0 0 calc((100% - 1.2rem) / 4);min-width:0;display:flex;flex-direction:column;gap:.1rem;padding:.45rem .55rem;border:1px dashed var(--line);border-radius:var(--radius-sm);font-size:.78rem;color:var(--muted)}
+.hp-prev:not(:has(.hp-row:first-child > :nth-child(4))) .hp-card{flex-basis:calc((100% - .8rem) / 3)}   /* rows of 3 */
+.hp-card.on{border-style:solid;border-color:var(--teal);color:var(--ink);background:var(--teal-soft)}
+.hp-card span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.hp-card small{font-size:.7rem;color:var(--muted)}
+.nw-home{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;padding:.7rem 1rem;margin-bottom:1rem}
 
 /* news (admin-news.js): list, API keys, feeds and the article editor */
 .nw-tabs{display:flex;flex-wrap:wrap;gap:.3rem;border-bottom:1px solid var(--line);margin:-.4rem 0 1rem}
@@ -269,3 +281,31 @@ input.faq-ed-q{font-weight:700}
 .cma-tr input{margin:0;width:100%}
 .cma-tr-lang{font-weight:600;font-size:.88rem}
 @media (max-width:700px){.cma-tr{grid-template-columns:minmax(0,1fr)}}
+
+/* Social media (admin.html#/social, js/admin-social.js): the links in the footer's order, the networks to add, a preview */
+.soc-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,22rem);gap:1rem;align-items:start}
+.soc-layout aside{display:grid;gap:1rem}
+.soc-layout h2{font-size:1.05rem;margin:0 0 .8rem}
+.soc-list{list-style:none;margin:0;padding:0;display:grid;gap:.5rem}
+.soc-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:.7rem;padding:.6rem .7rem;
+  border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--bg2)}
+.soc-row.dragging{opacity:.45}
+.soc-row.drop{border-color:var(--teal);box-shadow:0 -3px 0 var(--teal)}
+.soc-grip{cursor:grab;color:var(--muted);font-size:1.15rem;line-height:1;padding:.2rem;user-select:none}
+.soc-grip:active{cursor:grabbing}
+.soc-ic{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;color:var(--teal)}
+.soc-ic .ax-ic{width:1.35rem;height:1.35rem}
+.soc-fields{display:grid;gap:.3rem;min-width:0}
+.soc-fields label{margin:0;color:var(--ink)}
+.soc-act{display:flex;gap:.3rem}
+.soc-del{color:var(--red)!important}
+.soc-del:hover{border-color:var(--red)!important}
+.soc-empty{padding:1rem;border:1px dashed var(--line);border-radius:var(--radius-sm);text-align:center}
+.soc-bar{display:flex;align-items:center;gap:.8rem;margin-top:1rem}
+.soc-add{display:flex;flex-wrap:wrap;gap:.4rem}
+.soc-add button{display:inline-flex;align-items:center;gap:.4rem}
+.soc-add .ax-ic{width:1rem;height:1rem}
+.soc-preview{padding:1rem;border-radius:var(--radius-sm);background:var(--screen)}
+.soc-preview .foot-social{margin:0 0 0 -.25rem}
+@media (max-width:900px){.soc-layout{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){.soc-row{grid-template-columns:auto minmax(0,1fr)}.soc-ic{display:none}.soc-act{grid-column:1/-1;justify-content:flex-end}}

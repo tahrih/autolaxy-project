@@ -49,6 +49,7 @@
     [/^\/news$/, () => AdminNews.list()],
     [/^\/sims$/, () => AdminSims.list()],
     [/^\/community$/, () => AdminCommunity.page()],
+    [/^\/social$/, () => AdminSocial.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
     [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];

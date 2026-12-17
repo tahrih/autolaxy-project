@@ -130,9 +130,10 @@
     const prop = el => el.tagName === "TABLE" ? "height" : "minHeight";
     root.querySelectorAll("[data-ax-minh]").forEach(el => { el.style[prop(el)] = el.dataset.axMinh === "-" ? "" : el.dataset.axMinh; el.removeAttribute("data-ax-minh"); });
     const items = [], blocks = new Map();
-    // (the certificate is translated but keeps its own fixed A4 shape: no reserved heights inside it)
+    // (the certificate is translated but keeps its own fixed A4 shape: no reserved heights inside it; .no-reserve:
+    // parts that line themselves up, e.g. the plans of the Pricing page)
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: n => n.nodeType === 1 ? (n.matches(SKIP + ",.cert-wrap") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
+      acceptNode: n => n.nodeType === 1 ? (n.matches(SKIP + ",.cert-wrap,.no-reserve") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
     for (let n = w.nextNode(); n; n = w.nextNode()){
       if (!/[A-Za-z]/.test(n.data)) continue;
       const orig = lastText.get(n) === n.data && origText.has(n) ? origText.get(n) : n.data;
@@ -149,7 +150,7 @@
     blocks.forEach((h, el) => { const p = prop(el); el.dataset.axMinh = el.style[p] || "-"; el.style[p] = Math.ceil(h) + "px"; });
   }
   function reserve(){
-    if (!window.AX_TR) return;
+    if (!window.AX_TR || document.readyState === "loading") return;   // loaded in <head>: DOMContentLoaded asks again
     obs.disconnect();
     try { document.querySelectorAll(BLOCK_ROOTS).forEach(reserveIn); }
     finally { obs.takeRecords(); obs.observe(document.body, OBSERVE); }
@@ -213,6 +214,8 @@
       if (!quiet) window.dispatchEvent(new CustomEvent("ax-lang", { detail:l }));
     },
     translatePage: () => walk(document.body),
+    // the top bar, translated as soon as it is read (the script at the end of <header>, index.html), before it is shown
+    early(root){ if (!root) return; fillPicker(); walk(root); },
     // keep every language at the same layout (called again shortly after a page opens, for parts drawn later)
     reserve: () => queueReserve()
   };

@@ -1,12 +1,17 @@
 /* The account button at the right of the top bar (#profileChip, in index.html and the pages made by server/pages.py).
-   Signed out: a "Log in" link. Signed in: the member's picture (or initial), first name and points; it opens a menu
+   Signed out: a "Sign in" link and the "Get started" button (the account form, #/get-started). Signed in: the member's picture (or initial), first name and points; it opens a menu
    with Profile, Dashboard, Settings, Help (Admin area for admins) and Sign out.
-   The page tells it who is signed in: AXUserMenu.set({name, email, picture, points, full, admin}) or set(null)
+   The page tells it who is signed in: AXUserMenu.set({name, email, picture, points, full, admin, member}) or set(null)
    (js/app.js updateChip, js/pages.js). AXUserMenu.onSignOut(fn) replaces the default sign-out (log out, then home). */
 (function(){
   const chip = document.getElementById("profileChip"), panel = document.getElementById("umPanel");
   if (!chip || !panel) return;
   const wrap = chip.parentElement;
+  // signed out: Sign in, before the Get started button (in the page's HTML; made here for an older copy of it)
+  let guest = wrap.previousElementSibling;
+  if (!guest || !guest.classList.contains("um-guest")){
+    guest = document.createElement("span"); guest.className = "um-guest"; wrap.parentElement.insertBefore(guest, wrap);
+  }
   const ESC = { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" };
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ESC[c]);
   const T = (s, ...a) => (window.I18N ? I18N.t(s) : s).replace(/\{(\d)\}/g, (m, i) => a[i]);
@@ -36,10 +41,17 @@
       chip.removeAttribute("aria-controls"); chip.removeAttribute("title");
       chip.classList.remove("signed");
       chip.removeAttribute("translate");
-      chip.innerHTML = esc(T("Log in"));
+      const here = location.hash.split("?")[0];
+      const cur = h => /^#/.test(base) && here === h.slice(1) ? ' aria-current="page"' : "";
+      guest.hidden = false;
+      guest.innerHTML = `<a href="${base}profile"${cur("#/profile")}>${esc(T("Sign in"))}</a>`;
+      chip.href = base + "get-started"; chip.classList.add("go");
+      chip.innerHTML = esc(T("Get started"));
       close();
       return;
     }
+    guest.hidden = true; guest.innerHTML = "";
+    chip.href = base + "profile"; chip.classList.remove("go");
     chip.classList.add("signed");
     chip.setAttribute("role", "button"); chip.setAttribute("aria-haspopup", "menu"); chip.setAttribute("aria-controls", "umPanel");
     chip.setAttribute("aria-expanded", String(!panel.hidden));
@@ -108,11 +120,44 @@
   });
   document.addEventListener("click", e => { if (!wrap.contains(e.target)) close(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden){ close(true); } });
-  window.addEventListener("hashchange", () => close());
+  window.addEventListener("hashchange", () => { close(); if (!me) drawChip(); });
   window.addEventListener("ax-lang", () => { drawChip(); if (!panel.hidden) drawPanel(); });
 
+  /* The top bar as it is when the page is left (reload, link, closed tab): the script at the end of <header> in
+     index.html puts it back before the next page is drawn, so nothing in the bar moves while the scripts start. */
+  let known = false;   // saved only once the page knows who is signed in (set)
+  function saveTop(){
+    if (!known) return;
+    try {
+      const d = document.documentElement, top = document.querySelector(".topbar"), nt = document.getElementById("ntWrap");
+      const lang = document.getElementById("langSel"), theme = top && top.querySelector("[data-theme-toggle]");
+      let langHtml = "";
+      if (lang){   // the picker closed
+        const c = lang.cloneNode(true);
+        c.querySelectorAll("[aria-expanded]").forEach(x => x.setAttribute("aria-expanded", "false"));
+        c.querySelectorAll("[role=listbox]").forEach(x => { x.hidden = true; });
+        langHtml = c.innerHTML;
+      }
+      localStorage.setItem("ax_top", JSON.stringify({
+        guest: d.classList.contains("ax-guest"),
+        chip: { cls: chip.className, html: chip.innerHTML }, sign: guest.hidden ? "" : guest.innerHTML,
+        nt: !!(nt && !nt.hidden), lang: langHtml,
+        theme: theme ? theme.innerHTML : "", themeFor: d.getAttribute("data-theme"),
+        compact: top ? { w: window.innerWidth, on: top.classList.contains("compact") } : null }));
+    } catch(e){}
+  }
+  window.addEventListener("pagehide", saveTop);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveTop(); });
+
   window.AXUserMenu = {
-    set(m){ me = m && (m.email || m.name) ? m : null; drawChip(); if (me && !panel.hidden) drawPanel(); },
+    set(m){
+      known = true;
+      me = m && (m.email || m.name) ? m : null;
+      // visitors who are not members (signed out, or the account not created yet): the top menu hides the links
+      // marked data-members (server/pages.py MEMBERS_ONLY); those pages ask them to log in (js/app.js GUEST_PAGES)
+      document.documentElement.classList.toggle("ax-guest", !me || me.member === false);
+      drawChip(); if (me && !panel.hidden) drawPanel();
+    },
     onSignOut(fn){ signOut = fn; },
     close
   };

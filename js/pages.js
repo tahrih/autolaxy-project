@@ -252,10 +252,10 @@
   }
 
   meP.then(me => {
-    if (!me.user) return;
+    if (!me.user){ if (window.AXUserMenu){ AXUserMenu.set(null); fit(); } return; }   // signed out: Sign in, Get started
     const name = (me.profile && me.profile.name) || me.user.name || "";
     // the account button and its menu (js/usermenu.js); the points are only known on the platform's own pages
-    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, admin:!!me.admin });
+    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, admin:!!me.admin, member:!!(me.profile || me.admin) });
     fit();
     if (form){ form.ctName.value = form.ctName.value || name; form.ctMail.value = form.ctMail.value || me.user.email; }
   }).catch(() => {});

@@ -23,14 +23,15 @@
     [/^\/community$/, communityPage], [/^\/community\/new$/, composePage], [/^\/space\/([\w-]+)$/, spacePage],
     [/^\/thread\/([\w-]+)$/, threadPage], [/^\/member\/(\w+)$/, memberPage],
     [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
-    [/^\/auth$/, authLinkPage], [/^\/confirm$/, confirmPage],
+    [/^\/auth$/, authLinkPage], [/^\/confirm$/, confirmPage], [/^\/get-started$/, profilePage], [/^\/forgot$/, forgotPage], [/^\/reset$/, resetPage],
     [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
     [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
     [/^\/admin(\/.*)?$/, () => { location.replace("/admin.html"); }]
   ];
 
   /* ---------- server API ---------- */
-  let serverCfg = { google:false, github:false, email:false, devLogin:false, offline:false };
+  let serverCfg = { google:false, github:false, email:false, offline:false };
+  let oauthBack = null;   // the return from Google/GitHub through Supabase (?code= or ?error=), finished by authLinkPage
   async function api(method, url, body){
     const r = await fetch(url, { method, credentials:"same-origin",
       headers:{ "X-Requested-With":"autolaxy", ...(body ? { "Content-Type":"application/json" } : {}) },
@@ -43,16 +44,19 @@
     try {
       const [me, cfg] = await Promise.all([api("GET", "/api/me"), api("GET", "/api/config")]);
       serverCfg = cfg; await useMe(me);
+      if (window.AXSupa && AXSupa.init(cfg.supabase) && (oauthBack = AXSupa.takeReturn())) history.replaceState(null, "", location.pathname + "#/auth");
     } catch(e){
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
-      serverCfg = { google:false, github:false, email:false, devLogin:false, offline:true }; Store.useAccount(null);
+      serverCfg = { google:false, github:false, email:false, offline:true }; Store.useAccount(null);
     }
     await Promise.all([loadCourses(), loadNews(), loadSims()]);
   }
 
   /* Switch to the signed-in account (null: guest), with its progress saved on the server and the language saved with it:
      the language a member chose follows them to any browser and comes back when they log in again. */
+  let lastMe = null;   // the last /api/me answer: its user carries what the Get started form sent (first, last, username)
   async function useMe(me){
+    lastMe = me;
     await Store.useAccount(me);
     const l = me && me.profile && me.profile.lang;
     if (l && !urlLang && l !== I18N.lang) I18N.set(l, true);   // quiet: the caller loads the courses and draws the page
@@ -61,7 +65,7 @@
   /* News articles (written in the admin site, sent by automation tools or imported from feeds): the published
      ones, newest first, without their text. Each article has its own page, /news/<id> (server/news.py). */
   async function loadNews(){
-    try { AX.news = (await api("GET", "/api/news")).articles || []; } catch(e){ AX.news = []; }
+    try { const r = await api("GET", "/api/news"); AX.news = r.articles || []; AX.newsHome = r.homeCount || 3; } catch(e){ AX.news = []; }
   }
   /* Simulators, in the order the admin chose (server/sims.py): HTML files, one per language, uploaded in the admin site
      and shown in a sandboxed frame inside the page (simPage). Admins also get the hidden ones. */
@@ -83,13 +87,14 @@
      Every course is listed: in the visitor's language when it has that version, otherwise in English (a course without
      English: the version the learner used, else its first one). The progress is shared by the versions (Store.pkey). */
   async function loadCourses(){
-    let list = [], home = null;
+    let list = [], home = null, count = 6;
     try {
       const r = await api("GET", Store.isAdmin() ? "/api/admin/courses" : "/api/courses");
-      list = r.courses; home = Array.isArray(r.home) ? r.home : null;
+      list = r.courses; home = Array.isArray(r.home) ? r.home : null; count = r.homeCount || 6;
     } catch(e){ /* offline: no courses */ }
     AX.allCourses = list;
-    AX.homeCourses = home;   // the admin's choice for the home page, in order; null = never chosen
+    AX.homeCourses = home;    // the courses the admin picked for the home page, in order; null = never picked
+    AX.homeCount = count;     // how many courses the home page shows (1 to 8, chosen by the admin)
     localizeCourses();
     list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
   }
@@ -154,7 +159,11 @@
     const hit = routes.find(([re]) => re.test(path));
     const args = hit ? path.match(hit[0]).slice(1) : [];
     app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path));   // course content uses more of the screen
-    (hit ? hit[1] : notFound)(...args);
+    if (hit && !isMember() && !GUEST_PAGES.test(path)) membersOnly();
+    else {
+      if (!AUTH_PAGES.test(path)) sessionStorage.removeItem(NEXT);   // went elsewhere: no page waits for the log-in
+      (hit ? hit[1] : notFound)(...args);
+    }
     document.querySelectorAll(".mainnav a").forEach(a => {
       const seg = a.getAttribute("href").slice(2);
       a.classList.toggle("active", path.startsWith("/" + seg) || (seg === "academy" && /^\/(course|lesson|quiz|exam|certificate)/.test(path))
@@ -169,6 +178,32 @@
     app.focus({ preventScroll:true });
   }
   window.addEventListener("hashchange", route);
+  /* Visitors who are not members (signed out, or the account not created yet) see the home page, the news, the pricing,
+     the certificate check and the pages to log in; the server refuses them the rest too (server.py registered()).
+     Any other page shows the log-in box, and the page they wanted opens once they are members (NEXT, takeNext). */
+  const GUEST_PAGES = /^\/(?:|news|pricing|verify(?:\/[\w-]+)?|article\/[\w-]+|auth|confirm|get-started|forgot|reset|profile|dashboard|settings|help|admin(?:\/.*)?)$/;
+  const AUTH_PAGES = /^\/(?:profile|get-started|forgot|reset|auth|confirm)$/;
+  const NEXT = "ax_next";
+  const isMember = () => { const u = st().user; return !!(u && (u.role || Store.isAdmin())); };
+  function membersOnly(){
+    sessionStorage.setItem(NEXT, location.hash);
+    if (st().user) return profilePage();   // signed in, account not created yet: that step first
+    setTitle("Log in"); signInPage(true);
+  }
+  function takeNext(){
+    const n = sessionStorage.getItem(NEXT) || ""; sessionStorage.removeItem(NEXT);
+    return /^#\/[\w\-/?=&%.]*$/.test(n) ? n : "";
+  }
+  /* The AUTOLAXY logo (top bar and footer) on the home page: the address does not change, so it reloads the home page
+     itself: back to the top at once, then the account, courses, news and simulators fetched again and the page drawn anew. */
+  let homeReload = null;
+  document.addEventListener("click", e => {
+    const a = e.target.closest && e.target.closest("a.brand");
+    if (!a || curPath() !== "/" || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    window.scrollTo({ top:0, behavior:"smooth" });
+    if (!homeReload) homeReload = refreshAccount().then(() => { if (curPath() === "/") route(); }).finally(() => { homeReload = null; });
+  });
   /* Top menu: one line when every label fits, otherwise behind the ☰ button. Checked on resize and whenever
      the labels change (language switch, profile chip), so long translations never wrap the bar onto two lines. */
   const topbar = document.querySelector(".topbar");
@@ -193,13 +228,14 @@
   /* The account button of the top bar and its menu (Profile, Dashboard, Settings, Help, Sign out: js/usermenu.js). */
   function updateChip(){
     const u = st().user, plan = AX.pricing.find(p => p.id === st().plan);
-    AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(),
+    AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(), member:isMember(),
       plan: plan ? plan.name : "Free" } : null);
     if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
     confirmBar();
   }
   async function signOut(){
     try { await api("POST", "/auth/logout"); } catch(e){}
+    if (window.AXSupa) await AXSupa.signOut();
     chatHistory = []; Store.useAccount(null); await loadCourses(); updateChip();
     if (location.hash === "#/" || location.hash === "") route(); else location.hash = "#/";
     toast("You are signed out.");
@@ -260,11 +296,15 @@
     ];
     const stats = [[liveSims().length, "Simulators"], [AX.roles.length, "Career roadmaps"], [Object.keys(AX.levels).length, "Learning levels"], [4, "Languages"]];
     const inProgress = AX.courses.filter(c => Store.percent(c) > 0 && !(Store.prog(c.id)||{}).certifiedAt);
-    // the courses the admin chose for the home page (at most 6, in their order), those that exist in the visitor's
-    // language and are published; never chosen: the newest published courses
-    const featured = (AX.homeCourses ? AX.homeCourses.map(id => course(id)) : AX.courses.slice().sort((a, b) => (b.created || 0) - (a.created || 0)))
-      .filter(c => c && c.published).slice(0, 6);
-    const news = newsFor().slice(0, 3);
+    // as many courses as the admin chose (AX.homeCount): first the ones they picked, in their order, then the newest
+    // published ones
+    const picked = (AX.homeCourses || []).map(id => course(id)).filter(c => c && c.published), ids = new Set(picked.map(c => c.id));
+    const featured = [...picked, ...AX.courses.filter(c => c.published && !ids.has(c.id)).sort((a, b) => (b.created || 0) - (a.created || 0))]
+      .slice(0, AX.homeCount || 6);
+    const news = newsFor().slice(0, AX.newsHome || 3);
+    // the cards of a home section in rows (css .h-row): up to 6 in rows of 3, 4 and 7-8 in rows of 4 (6 = 3+3, 7 = 4+3,
+    // 8 = 4+4; same rule as the admin's preview, homeRows in js/admin.js)
+    const four = n => n === 4 || n >= 7 ? " c4" : "";
     const day = d => new Date(d + "T12:00:00").toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" });
     render(`
 <section class="h-hero">
@@ -274,7 +314,7 @@
     <p class="slogan">Learn. Simulate. Innovate. Drive Your Career.</p>
     <p class="lede">AUTOLAXY helps enthusiasts, students, graduates and professionals discover the automotive industry, build real skills and find their next role — anywhere in the world.</p>
     <div class="row h-cta">
-      ${u ? `<a class="btn big" href="#/academy">Continue learning</a>` : `<a class="btn big" href="#/profile?mode=signup">Sign up — it's free</a>`}
+      ${u ? `<a class="btn big" href="#/academy">Continue learning</a>` : `<a class="btn big" href="#/get-started">Sign up — it's free</a>`}
       ${liveSims().some(s => s.id === "can") ? `<a class="btn ghost big" href="#/sim/can">Try the CAN simulator</a>` : `<a class="btn ghost big" href="#/simulators">Simulators</a>`}
     </div>
     <ul class="h-trust">
@@ -296,11 +336,17 @@
   ${stats.map(([n, l]) => `<div><b>${n}</b><span>${l}</span></div>`).join("")}
 </section>
 
-${u && inProgress.length ? `<section class="section"><h2>Continue where you left off</h2><div class="grid h-courses">${inProgress.map(c => courseCard(c)).join("")}</div></section>` : ""}
+${u && inProgress.length ? `<section class="section">
+  <div class="h-head row"><h2>Continue where you left off</h2>
+    <div class="sl-nav" hidden><span class="sl-pos small muted" aria-live="polite"></span>
+      <button type="button" class="ghost sl-btn" data-sl="-1" aria-label="Previous courses" title="Previous courses"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+      <button type="button" class="ghost sl-btn" data-sl="1" aria-label="Next courses" title="Next courses"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div></div>
+  <div class="h-slider h-courses${four(featured.length)}" id="contSl" tabindex="0" role="region" aria-label="Continue where you left off">${inProgress.map(c => courseCard(c)).join("")}</div>
+</section>` : ""}
 
 ${featured.length ? `<section class="section">
   <div class="h-head row"><div><p class="h-kicker">Academy</p><h2>Featured courses</h2></div><a class="h-more" href="#/academy">See all courses →</a></div>
-  <div class="grid h-courses">${featured.map(c => courseCard(c)).join("")}</div>
+  <div class="h-row h-courses${four(featured.length)}">${featured.map(c => courseCard(c)).join("")}</div>
 </section>` : ""}
 
 <section class="section">
@@ -331,13 +377,40 @@ ${featured.length ? `<section class="section">
 
 <section class="section">
   <div class="h-head row"><div><p class="h-kicker">Industry news</p><h2>Latest from the automotive world</h2></div><a class="h-more" href="#/news">All news →</a></div>
-  <div class="h-news">${news.map(a => `<a class="h-tile${a.image ? " has-img" : ""}" href="/news/${esc(a.id)}">${a.image ? `<img class="h-nimg" src="${esc(a.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}<span class="h-cat">${esc(a.cat)}</span><h3 translate="no" lang="${esc(a.lang || "en")}">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
+  <div class="h-row h-news${four(news.length)}">${news.map(a => `<a class="h-tile${a.image ? " has-img" : ""}" href="/news/${esc(a.id)}">${a.image ? `<img class="h-nimg" src="${esc(a.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}<span class="h-cat">${esc(a.cat)}</span><h3 translate="no" lang="${esc(a.lang || "en")}">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
 </section>
 
 <section class="h-final">
   ${u ? `<h2>Keep your career moving</h2><p>Pick up a course, try a new simulator or ask the AI assistant about your next step.</p><div class="row"><a class="btn big" href="#/academy">Go to the Academy</a><a class="btn ghost big" href="#/ai">Ask the AI assistant</a></div>`
-      : `<h2>Ready to start your automotive career?</h2><p>Create your free account in a minute: your progress, points and certificates follow you on every device.</p><div class="row"><a class="btn big" href="#/profile?mode=signup">Sign up — it's free</a><a class="btn ghost big" href="#/academy">Browse the Academy</a></div>`}
+      : `<h2>Ready to start your automotive career?</h2><p>Create your free account in a minute: your progress, points and certificates follow you on every device.</p><div class="row"><a class="btn big" href="#/get-started">Sign up — it's free</a><a class="btn ghost big" href="#/academy">Browse the Academy</a></div>`}
 </section>`);
+    slider(document.getElementById("contSl"));
+  }
+  /* "Continue where you left off": the courses in one row as wide as the featured courses' (3 or 4 cards), the others
+     reached by sliding it (touch, trackpad, arrow keys once focused) or with its ‹ › buttons; "1–3 of 5" says where it is.
+     The buttons only show when there are more courses than fit. */
+  function slider(sl){
+    if (!sl) return;
+    const nav = sl.parentElement.querySelector(".sl-nav"), pos = nav.querySelector(".sl-pos"), cards = [...sl.children];
+    const [prev, next] = nav.querySelectorAll("[data-sl]");
+    let queued = false;
+    const update = () => {
+      queued = false;
+      const over = sl.scrollWidth > sl.clientWidth + 2;
+      nav.hidden = !over;
+      if (!over) return;
+      const left = sl.scrollLeft, right = left + sl.clientWidth;
+      const seen = cards.map((c, i) => c.offsetLeft + c.offsetWidth / 2 >= left && c.offsetLeft + c.offsetWidth / 2 <= right ? i : -1).filter(i => i >= 0);
+      prev.disabled = left <= 2; next.disabled = right >= sl.scrollWidth - 2;
+      if (seen.length) pos.textContent = I18N.t("{0}–{1} of {2}", seen[0] + 1, seen[seen.length - 1] + 1, cards.length);
+    };
+    const queue = () => { if (!queued){ queued = true; requestAnimationFrame(update); } };
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    nav.querySelectorAll("[data-sl]").forEach(b => b.onclick = () => sl.scrollBy({ left: +b.dataset.sl * sl.clientWidth, behavior: still ? "auto" : "smooth" }));
+    sl.addEventListener("scroll", queue, { passive:true });
+    const ro = new ResizeObserver(queue); ro.observe(sl);
+    cleanup = () => ro.disconnect();
+    update();
   }
 
   /* ---------- academy ---------- */
@@ -439,7 +512,7 @@ ${featured.length ? `<section class="section">
     const go = (href, text) => `<a class="btn big" href="${href}">${text} <span aria-hidden="true">›</span></a>`;
     if (p.certifiedAt) return box("Well done!", "You finished this course.", go(`#/certificate/${c.id}`, "View certificate"));
     if (!steps.length) return "";
-    if (allDone && mustConfirm() && !(c.premium && !Store.isPremium())) return box("One step before your certificate", "Confirm your account", go("#/profile", "Confirm my account"));
+    if (allDone && mustConfirm() && !(c.premium && !Store.isPremium())) return box("One step before your certificate", "Confirm your name", go(confirmHref(), "Confirm my name"));
     if (allDone) return hasExam ? box("Last step", "Final exam", go(`#/exam/${c.id}`, "Start the exam"))
       : c.premium && !Store.isPremium() ? "" : box("You completed every lesson.", "Your certificate is ready.", `<button type="button" class="big" id="getCertTop">Get my certificate</button>`);
     const n = steps.filter(s => s.done).length, href = nextStep(c), s = steps.find(x => x.href === href); if (!s) return "";
@@ -484,14 +557,14 @@ ${featured.length ? `<section class="section">
       }).join("") + (hasExam ? `
         <div class="card"><h3>🎓 Final examination</h3>
           ${p.certifiedAt ? `<p>${p.exam != null ? `Passed with ${Math.round(p.exam*100)}%.` : "Course completed."}</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
-            : allDone && mustConfirm() ? `<p>You finished every chapter. Confirm your account to take the exam: your certificate shows your confirmed name.</p><a class="btn" href="#/profile">Confirm my account</a>`
+            : allDone && mustConfirm() ? `<p>You finished every chapter. Confirm your name to take the exam: it is printed on your certificate.</p><a class="btn" href="${confirmHref()}">Confirm my name</a>`
             : allDone ? `<p>You finished every chapter. Score 70% or more to earn your certificate.</p><a class="btn" href="#/exam/${id}">Start the exam</a>`
             : `<p class="muted">Finish every chapter to open the exam.</p>`}
         </div>` : `
         <div class="card"><h3>🎓 Certificate</h3>
           ${p.certifiedAt ? `<p>Course completed.</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
             : allDone ? `<p>You completed every lesson.</p>${c.premium && !Store.isPremium() ? `<a class="btn" href="#/pricing">Upgrade to get the certificate</a>`
-              : mustConfirm() ? `<p class="small">Confirm your account to get it: your certificate shows your confirmed name.</p><a class="btn" href="#/profile">Confirm my account</a>` : `<button id="getCert">Get my certificate</button>`}`
+              : mustConfirm() ? `<p class="small">Confirm your name to get it: it is printed on your certificate.</p><a class="btn" href="${confirmHref()}">Confirm my name</a>` : `<button id="getCert">Get my certificate</button>`}`
             : `<p class="muted">Complete every lesson to earn your certificate.</p>`}
         </div>`);
     }
@@ -868,7 +941,7 @@ ${featured.length ? `<section class="section">
     const top = head(`Final exam — ${esc(c.title)}`, `${qs.length} questions. 70% to pass.`, `<a href="#/course/${id}">${esc(c.title)}</a>`);
     if (mustConfirm()){   // the server issues no certificate before the account is confirmed (no attempt is used meanwhile)
       render(top + confirmBox("The final exam gives your certificate, which shows your confirmed name.") + `<div class="row"><a class="btn ghost" href="#/course/${id}">Back to course</a></div>`);
-      return bindConfirm();
+      return;
     }
     const again = () => { examPage(id); scrollTo(0, 0); };   // a new attempt: questions and answers in a new order
     const locked = until => {
@@ -919,13 +992,13 @@ ${featured.length ? `<section class="section">
     // a certificate shows the member's confirmed name: none for visitors, none before the account is confirmed
     // (one the server issued earlier stays valid)
     if (!st().user){
-      render(head("Certificate", "", `<a href="#/course/${id}">${esc(c.title)}</a>`) + `<div class="notice"><span>Log in and confirm your account to receive your certificate: it shows your name and an ID anyone can check.</span>
+      render(head("Certificate", "", `<a href="#/course/${id}">${esc(c.title)}</a>`) + `<div class="notice"><span>Log in and confirm your name to receive your certificate: it shows your name and an ID anyone can check.</span>
         <a href="#/profile">Log in</a></div>`);
       return;
     }
     if (!p.cert && mustConfirm()){
       render(head("Certificate", "", `<a href="#/course/${id}">${esc(c.title)}</a>`) + confirmBox("Your certificate shows your confirmed name."));
-      return bindConfirm();
+      return;
     }
     const name = st().user.name;
     const certId = p.cert || "AX-" + id.toUpperCase().slice(0,4) + "-" + p.certifiedAt.replace(/-/g,"");
@@ -1036,7 +1109,7 @@ ${featured.length ? `<section class="section">
     // Page 1: the lead story with the next three headlines beside it, then the grid. Other pages: the grid only.
     const grid = list => list.length ? `<div class="nw-grid">${list.map(n => newsCard(n)).join("")}</div>` : "";
     const side = page === 1 ? shown.slice(1, 4) : [];
-    const cards = page === 1 ? `<div class="nw-front${side.length ? "" : " solo"}">${newsCard(shown[0], "lead")}
+    const cards = !shown.length ? "" : page === 1 ? `<div class="nw-front${side.length ? "" : " solo"}">${newsCard(shown[0], "lead")}
         ${side.length ? `<div class="nw-side">${side.map(n => newsCard(n, "side")).join("")}</div>` : ""}</div>` + grid(shown.slice(4))
       : grid(shown);
     render(`<div class="nw-list">` + head("Automotive News & Trends", "Electric vehicles, autonomous driving, ADAS, software and regulations.") + `
@@ -1916,28 +1989,70 @@ ${featured.length ? `<section class="section">
     };
   }
 
-  /* ---------- pricing ---------- */
+  /* ---------- pricing ----------
+     The three plans (AX.pricing), the coupon code, the plans compared by topic (AX.comparison) and the offers for
+     companies. Visitors get "Get started"; members switch plans here (a demo: payments are not connected). */
   function pricingPage(){
+    if (cleanup){ cleanup(); cleanup = null; }   // drawn again after a plan switch or a coupon
     setTitle("Pricing");
-    const plan = st().plan;
-    render(head("Plans & Pricing", "Start free. Upgrade when you want advanced courses, simulators and unlimited AI.") + `
-      ${Store.hasFullAccess() ? `<div class="notice ok"><b>⭐ You have full access.</b> ${accessText()}</div>`
-        : `<div class="notice small">Prototype: payments are not connected yet. Switching plans here is free and only unlocks features in this browser.</div>${couponBox()}`}
-      <div class="grid">${AX.pricing.map(p => `<div class="card plan ${p.id===plan?'current':''}">
-        <h3>${p.name}</h3><div class="price">$${p.price.toFixed(2)}<small> / month</small></div>
-        <p>${p.blurb}</p><ul class="small" style="padding-left:1.1rem">${p.features.map(f => `<li>${f}</li>`).join("")}</ul>
-        ${Store.hasFullAccess() ? "" : p.id === plan ? `<button disabled>Current plan</button>` : `<button data-plan="${p.id}">${p.price ? "Switch (demo)" : "Switch to Free"}</button>`}
-      </div>`).join("")}</div>
-      <p class="small muted">Annual subscriptions will get a discount. Prices are initial hypotheses, not yet market-validated.</p>
-      <h2 style="margin-top:2rem">Free vs Premium</h2>
-      <div class="card"><table class="compare"><tr><th>Feature</th><th>Free</th><th>Premium</th></tr>
-        ${AX.comparison.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("")}</table></div>
-      <h2 style="margin-top:2rem">For companies</h2>
-      <div class="grid"><div class="card"><h3>Corporate training</h3><p>Training packages for engineering teams.</p></div>
-        <div class="card"><h3>Featured job ads</h3><p>Reach automotive talent worldwide.</p></div>
-        <div class="card"><h3>Sponsored content</h3><p>Educational content for automotive technology companies.</p></div></div>`);
+    const plan = st().plan || "free", full = Store.hasFullAccess(), member = isMember();
+    const icon = d => `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+    const CHECK = icon('<path d="m5 12.5 4.5 4.5L19 7.5"/>'), DASH = icon('<path d="M7.5 12h9"/>');
+    // $9.99 / month: the dollars large, the sign small, the cents over "/ month" (the condensed figures of the news headlines)
+    const money = n => { const [i, d] = n.toFixed(2).split(".");
+      return `<span class="pr-cur">$</span><span class="pr-int">${i}</span><span class="pr-tail">${n ? `<span class="pr-dec">.${d}</span>` : ""}<span class="pr-per">/ month</span></span>`; };
+    const action = p => {
+      const lead = p.id === "premium" ? "" : " ghost";
+      if (full) return `<p class="pr-btn pr-incl">${CHECK}<span>Included</span></p>`;
+      if (!member) return `<a class="btn pr-btn${lead}" href="${st().user ? "#/profile" : "#/get-started"}">Get started</a>`;
+      if (p.id === plan) return `<button type="button" class="pr-btn ghost" disabled>Current plan</button>`;
+      return `<button type="button" class="pr-btn${lead}" data-plan="${p.id}">Choose ${p.name}</button>`;
+    };
+    const cell = v => v === true ? `<td class="yes">${CHECK}<span class="sr-only">Included</span></td>`
+      : v === false ? `<td class="no">${DASH}<span class="sr-only">Not included</span></td>` : `<td><span class="pr-word">${v}</span></td>`;
+    const contact = document.querySelector('#mainNav [data-page="contact"], .sitefoot [data-page="contact"]');
+    const BIZ = [
+      [icon('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v4.6c1.5 1.4 3.4 2.1 5.5 2.1s4-.7 5.5-2.1V11M21.5 9v5"/>'), "Corporate training", "Training packages for engineering teams."],
+      [icon('<rect x="3" y="7.5" width="18" height="12" rx="2"/><path d="M8.5 7.5V6a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v1.5M3 13h18"/>'), "Featured job ads", "Reach automotive talent worldwide."],
+      [icon('<path d="M4 10v4h3l6 4.5v-13L7 10z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>'), "Sponsored content", "Educational content for automotive technology companies."]
+    ];
+    render(`<div class="pr-page">` + head("Plans & Pricing", "Start free. Upgrade when you want advanced courses, simulators and unlimited AI.") + `
+      ${full ? `<div class="notice ok"><b>⭐ You have full access.</b> ${accessText()}</div>` : ""}
+      <div class="pr-plans no-reserve">${AX.pricing.map(p => { const mine = member && !full && p.id === plan; return `
+        <article class="pr-plan${p.id === "premium" ? " lead" : ""}${mine ? " mine" : ""}" aria-labelledby="pr-${p.id}">
+          ${mine ? `<span class="pr-badge">Your plan</span>` : ""}
+          <h2 id="pr-${p.id}">${p.name}</h2>
+          <p class="pr-blurb">${p.blurb}</p>
+          <p class="pr-price">${money(p.price)}</p>
+          ${action(p)}
+          <ul class="pr-feats">${p.features.map(f => /^Everything in /.test(f) ? `<li class="pr-base">${f}</li>` : `<li>${CHECK}<span>${f}</span></li>`).join("")}</ul>
+        </article>`; }).join("")}</div>
+      <p class="pr-fine"><span>Prototype: payments are not connected yet. Switching plans here is free and only unlocks features in this browser.</span>
+        <span>Annual subscriptions will get a discount. Prices are initial hypotheses, not yet market-validated.</span></p>
+      ${full || serverCfg.offline ? "" : `<form class="pr-coupon" id="cpF">
+        <label for="cpC" class="pr-cp-t">${icon('<path d="M3.5 12.2V5a1.5 1.5 0 0 1 1.5-1.5h7.2L20.5 11.8a1.5 1.5 0 0 1 0 2.1l-6.6 6.6a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.4"/>')}<span>Have a coupon code?</span></label>
+        <span class="pr-cp-f"><input id="cpC" required maxlength="24" autocomplete="off" placeholder="e.g. WELCOME30"><button>Redeem</button></span>
+        <span class="small" id="cpM" role="status"></span></form>`}
+      <section class="pr-compare" aria-labelledby="prCmp">
+        <h2 id="prCmp">Compare the plans</h2>
+        <table class="pr-table"><colgroup><col class="f"><col><col><col></colgroup>
+          <thead><tr><td></td>${AX.pricing.map(p => `<th scope="col"${p.id === "premium" ? ' class="lead"' : ""}>${p.name}<span class="pr-th-price">${p.price ? "$" + p.price.toFixed(2) : "$0"}</span></th>`).join("")}</tr></thead>
+          ${AX.comparison.map(([group, rows]) => `<tbody><tr class="pr-group"><th scope="rowgroup" colspan="4">${group}</th></tr>
+            ${rows.map(r => `<tr><th scope="row">${r[0]}</th>${r.slice(1).map(cell).join("")}</tr>`).join("")}</tbody>`).join("")}
+        </table>
+      </section>
+      <section class="pr-biz" aria-labelledby="prBiz">
+        <div class="pr-biz-head"><h2 id="prBiz">For companies</h2><p>Work with AUTOLAXY to train your teams or reach automotive talent.</p>
+          ${contact ? `<a class="btn ghost" href="${esc(contact.getAttribute("href"))}">Contact us</a>` : ""}</div>
+        <ul class="pr-biz-list">${BIZ.map(([ic, t, d]) => `<li>${ic}<h3>${t}</h3><p>${d}</p></li>`).join("")}</ul>
+      </section></div>`);
     document.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { st().plan = b.dataset.plan; Store.save(); toast(`You are now on the ${AX.pricing.find(p => p.id === b.dataset.plan).name} plan`); pricingPage(); updateChip(); });
     bindCoupon(pricingPage);
+    // the plans' names stay visible under the top bar while the comparison is read
+    const bar = document.querySelector(".topbar"), page = app.querySelector(".pr-page");
+    const fit = () => page.style.setProperty("--pr-top", bar.offsetHeight + "px");
+    const ro = new ResizeObserver(fit); ro.observe(bar); fit();
+    cleanup = () => ro.disconnect();
   }
 
   /* ---------- coupon codes ---------- */
@@ -2122,31 +2237,44 @@ ${featured.length ? `<section class="section">
     const mode = sessionStorage.getItem("ax_auth"); sessionStorage.removeItem("ax_auth");
     if (!u.role){
       // Signed in with Google/LinkedIn but not signed up on AUTOLAXY yet: create the account, once.
-      const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
-      render(head("Create your account", "One last step. You only do this once: next time, just log in.") + `
-        <form class="card" id="su" style="max-width:34rem">
+      const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"], pre = signupPrefill(u);
+      render(authShell("Create your account", "One last step. You only do this once: next time, just log in.", `
+        <form id="su" class="su-form">
+          <p class="small req-note"><span aria-hidden="true">*</span> <span>Every field is required: your account is created only when all of them are filled in.</span></p>
           ${mode === "login" ? `<div class="notice small" style="margin-top:0">No AUTOLAXY account was found for this e-mail yet, so let's create one.</div>` : ""}
           <p class="small muted"><span>Signed in with</span> <b>${methodName(u.provider)}</b> · <b translate="no">${esc(u.email)}</b></p>
-          <label for="sName">Name (shown on certificates and posts)</label><input id="sName" required maxlength="60" autocomplete="name" value="${esc(u.name)}" aria-describedby="sNameH">
-          <p class="small muted" id="sNameH">Write your full name as it should appear on your certificates. You confirm it with the e-mail we send you; after that, it can no longer be changed.</p>
-          <label for="sRole">I am a…</label><select id="sRole">${roles.map(r => `<option value="${r}">${r}</option>`).join("")}</select>
-          <label for="sLevel">My level</label><select id="sLevel">${Object.entries(AX.levels).map(([k,v]) => `<option value="${k}">${k} — ${v}</option>`).join("")}</select>
-          <label for="sCountry">Country</label>${countrySelect("sCountry", "")}
-          <button style="margin-top:.8rem">Create my account</button>
-          <button type="button" class="ghost" id="suCancel" style="margin-top:.8rem">Cancel</button>
-        </form>`);
+          <div class="field-grid">
+            <div><label for="sFirst">First name</label><input id="sFirst" required maxlength="40" autocomplete="given-name" value="${esc(pre.first)}" aria-describedby="sNameH"></div>
+            <div><label for="sLast">Last name</label><input id="sLast" required maxlength="40" autocomplete="family-name" value="${esc(pre.last)}" aria-describedby="sNameH"></div>
+          </div>
+          <p class="small muted" id="sNameH">Write your real full name as it should appear on your certificates. You confirm it before your first certificate; after that, it can no longer be changed.</p>
+          <label for="sUser">Username</label>${usernameInput("sUser", pre.username)}
+          <label for="sRole">I am a…</label><select id="sRole" required><option value="">Choose one</option>${roles.map(r => `<option value="${r}">${r}</option>`).join("")}</select>
+          <label for="sLevel">My level</label><select id="sLevel" required><option value="">Choose your level</option>${Object.entries(AX.levels).map(([k,v]) => `<option value="${k}">${k} — ${v}</option>`).join("")}</select>
+          <label for="sCountry">Country</label>${countrySelect("sCountry", "", true)}
+          <div class="su-act"><button>Create my account</button>
+          <button type="button" class="ghost" id="suCancel">Cancel</button></div>
+        </form>`));
       document.getElementById("su").onsubmit = async e => {
         e.preventDefault(); const f = e.target, b = f.querySelector("button");
-        const prof = { name:f.sName.value.trim() || u.name, role:f.sRole.value, level:f.sLevel.value, country:f.sCountry.value, lang:I18N.lang };
+        if (!filledIn(f)) return;
+        const name = `${f.sFirst.value.trim()} ${f.sLast.value.trim()}`.trim();
+        const prof = { name:name || u.name, first:f.sFirst.value.trim(), last:f.sLast.value.trim(), username:f.sUser.value.trim(), role:f.sRole.value, level:f.sLevel.value, country:f.sCountry.value, lang:I18N.lang };
         b.disabled = true;
+        if (!await usernameOk(f.sUser)){ b.disabled = false; return; }
         try { await api("POST", "/api/profile", prof); }
         catch(err){ b.disabled = false; toast(err.message); return; }
+        prof.username = prof.username.replace(/^@/, "").toLowerCase();
+        localStorage.removeItem("ax_signup");
         Object.assign(u, prof);
         track("signup", { role:u.role, level:u.level });
         Store.save(); Store.addPoints(10, "welcome to AUTOLAXY");
-        await sendConfirm().catch(err => toast(err.message));   // the e-mail that confirms the account and its name
-        profilePage(); updateChip();
+        await loadCourses(); updateChip();   // members get the lessons' text (visitors only the outlines)
+        const next = takeNext();
+        if (next) location.hash = next; else profilePage();
       };
+      const suF = document.getElementById("su");
+      watchUsername(suF.sUser, { first:suF.sFirst, last:suF.sLast, hint:() => emailWord(u.email) });
       document.getElementById("suCancel").onclick = async () => {
         try { await api("POST", "/auth/logout"); } catch(e){}
         Store.useAccount(null); await loadCourses(); updateChip(); profilePage();
@@ -2163,12 +2291,15 @@ ${featured.length ? `<section class="section">
     const certs = Store.completedCourses(), badges = Store.badges(), skills = Store.mySkills();
     const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
     if (u.role && !roles.includes(u.role)) roles.push(u.role);
-    const got = badges.filter(b => b.got).length;
-    render((mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : "") + `
+    const got = badges.filter(b => b.got).length, nm = nameParts(u), gaps = profileGaps(u);
+    render((gaps.length ? `<div class="notice bad" id="pfGaps"><p><b>Complete your profile</b></p>
+        <p><span>Every field of your profile is required. Still missing:</span> ${gaps.map(g => `<b>${esc(I18N.t(g))}</b>`).join(", ")}</p></div>`
+      : mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : "") + `
       <section class="pf-hero card">
         ${bigAvatar(u)}
         <div class="pf-id">
-          <h1><span translate="no">${esc(u.name)}</span>${u.confirmed ? ` <span class="tag ok pf-ok" title="${esc(I18N.t("Your account and your name are confirmed."))}">✓ <span>Confirmed</span></span>` : ""}</h1>
+          <h1><span translate="no">${esc(u.name)}</span>${u.confirmed ? ` <span class="tag ok pf-ok" title="${esc(I18N.t("Your name is confirmed."))}">✓ <span>Name confirmed</span></span>` : ""}</h1>
+          ${u.username ? `<p class="pf-user muted" translate="no">@${esc(u.username)}</p>` : ""}
           <p class="pf-line"><span>${esc(u.role)}</span>${u.level ? ` <span aria-hidden="true">·</span> <span>${esc(u.level)}</span>` : ""}${u.country ? ` <span aria-hidden="true">·</span> <span translate="no">${esc(countryLabel(u.country))}</span>` : ""}</p>
           <p class="small muted">Member since ${fmtDate(u.joined)}</p>
           <p class="tags">${planTag()}${Store.isAdmin() ? `<span class="tag">Admin</span>` : ""}</p>
@@ -2180,14 +2311,17 @@ ${featured.length ? `<section class="section">
       </section>
       <form class="card pf-form" id="pfForm" hidden>
         <h2>Edit profile</h2>
+        <p class="small req-note"><span aria-hidden="true">*</span> <span>Every field is required.</span></p>
         <div class="field-grid">
-          <div><label for="pName">Name</label><input id="pName" required maxlength="60" autocomplete="name" value="${esc(u.name)}" ${u.confirmed ? `readonly aria-describedby="pNameH"` : ""}></div>
-          <div><label for="pRole">I am a…</label><select id="pRole">${roles.map(r => `<option value="${esc(r)}" ${r === u.role ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
-          <div><label for="pLevel">My level</label><select id="pLevel">${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-          <div><label for="pCountry">Country</label>${countrySelect("pCountry", u.country)}</div>
+          <div><label for="pFirst">First name</label><input id="pFirst" required maxlength="40" autocomplete="given-name" value="${esc(nm.first)}" aria-describedby="pNameH" ${u.confirmed ? "readonly" : ""}></div>
+          <div><label for="pLast">Last name</label><input id="pLast" required maxlength="40" autocomplete="family-name" value="${esc(nm.last)}" aria-describedby="pNameH" ${u.confirmed ? "readonly" : ""}></div>
+          <div><label for="pUser">Username</label>${usernameInput("pUser", u.username || "")}</div>
+          <div><label for="pRole">I am a…</label><select id="pRole" required>${roles.map(r => `<option value="${esc(r)}" ${r === u.role ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
+          <div><label for="pLevel">My level</label><select id="pLevel" required>${u.level ? "" : `<option value="">Choose your level</option>`}${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+          <div><label for="pCountry">Country</label>${countrySelect("pCountry", u.country, true)}</div>
         </div>
         <p class="small muted" id="pNameH">${u.confirmed ? "Your name is confirmed: it is the one on your certificates and can no longer be changed."
-          : "Your name is shown on your certificates and posts. Once you confirm your account, it can no longer be changed."}</p>
+          : "Your name is shown on your certificates and posts. Once you confirm it, it can no longer be changed."}</p>
         <div class="row"><button>Save changes</button><button type="button" class="ghost" id="pfCancel">Cancel</button></div>
       </form>
       <div class="stats pf-stats">
@@ -2202,24 +2336,43 @@ ${featured.length ? `<section class="section">
         <div class="card" style="grid-column:1/-1"><h3>Badges</h3><div class="pf-badges">${badges.map(b => `<span class="badge ${b.got ? "" : "locked"}" title="${b.got ? "Earned" : "Not earned yet"}">${b.icon} ${b.name}</span>`).join("")}</div></div>
       </div>`);
     const form = document.getElementById("pfForm"), edit = document.getElementById("pfEdit");
-    const showForm = on => { form.hidden = !on; edit.setAttribute("aria-expanded", String(on)); if (on){ form.scrollIntoView({ block:"nearest" }); form.pName.focus(); } };
+    const showForm = on => { form.hidden = !on; edit.setAttribute("aria-expanded", String(on)); if (on){ form.scrollIntoView({ block:"nearest" }); form.pFirst.focus(); } };
     edit.onclick = () => showForm(form.hidden);
+    watchUsername(form.pUser, { first:form.pFirst, last:form.pLast, hint:() => emailWord(u.email), fill:false });
     document.getElementById("pfCancel").onclick = () => { form.reset(); showForm(false); edit.focus(); };
     form.onsubmit = async e => {
       e.preventDefault(); const b = form.querySelector("button");
+      if (!filledIn(form)) return;
       const prof = { role:form.pRole.value, level:form.pLevel.value, country:form.pCountry.value };
-      if (!u.confirmed) prof.name = form.pName.value.trim() || u.name;   // a confirmed name is fixed
-      const renamed = prof.name && prof.name !== u.name;
+      if (!u.confirmed){   // a confirmed name is fixed
+        prof.first = form.pFirst.value.trim(); prof.last = form.pLast.value.trim();
+        prof.name = `${prof.first} ${prof.last}`.trim() || u.name;
+      }
+      const un = form.pUser.value.trim().replace(/^@/, "").toLowerCase();
+      if (un !== u.username) prof.username = un;
       b.disabled = true;
+      if (prof.username && !await usernameOk(form.pUser)){ b.disabled = false; return; }
       try { await api("POST", "/api/profile", prof); }
       catch(err){ b.disabled = false; toast(err.message); return; }
       Object.assign(u, prof); Store.save(); updateChip(); toast("Your profile is saved.");
-      // a confirmation e-mail already sent shows the old name: send one with the new name
-      if (renamed && u.confirmSent) await sendConfirm().then(() => toast("We sent a new confirmation e-mail with your new name."), err => toast(err.message));
       profilePage();
     };
-    if (new URLSearchParams(location.hash.split("?")[1] || "").get("edit")) showForm(true);   // "Edit profile" in the settings
-    bindConfirm();
+    // "Edit profile" in the settings, or a profile with required fields still empty (older accounts)
+    if (gaps.length || new URLSearchParams(location.hash.split("?")[1] || "").get("edit")) showForm(true);
+  }
+
+  /* Every profile field is required (server: datastore.PROFILE_FIELDS). profileGaps = the labels of those an older
+     account still lacks; filledIn trims the text fields (spaces alone do not count) and shows the browser's message
+     on the first empty one. */
+  function profileGaps(u){
+    if (!u || !u.role) return [];
+    const nm = nameParts(u), name = u.confirmed ? [] : [["First name", nm.first], ["Last name", nm.last]];   // a confirmed name is fixed
+    return [...name, ["Username", u.username], ["My level", u.level], ["Country", u.country]]
+      .filter(([, v]) => !String(v || "").trim()).map(([label]) => label);
+  }
+  function filledIn(form){
+    form.querySelectorAll("input[required]:not([type=password]):not([readonly])").forEach(i => { i.value = i.value.trim(); });
+    return form.reportValidity();
   }
 
   /* ---------- countries ----------
@@ -2249,112 +2402,140 @@ ${featured.length ? `<section class="section">
   }
   /* A saved country, shown in the visitor's language. */
   const countryLabel = v => { const c = countryCode(v); return c ? regionName(c, I18N.lang) : String(v || ""); };
-  function countrySelect(id, value){
+  function countrySelect(id, value, required){
     const code = countryCode(value), other = !code && value ? String(value) : "";
     const list = COUNTRY_CODES.map(c => ({ v:regionName(c, "en"), name:regionName(c, I18N.lang), c }))
       .sort((a, b) => a.name.localeCompare(b.name, I18N.lang));
-    return `<select id="${id}" autocomplete="country-name"><option value="">Choose your country</option>`
+    return `<select id="${id}" autocomplete="country-name" ${required ? "required" : ""}><option value="">Choose your country</option>`
       + (other ? `<option value="${esc(other)}" selected translate="no">${esc(other)}</option>` : "")
       + list.map(o => `<option value="${esc(o.v)}" ${o.c === code ? "selected" : ""} translate="no">${esc(o.name)}</option>`).join("")
       + `</select>`;
   }
 
-  /* ---------- account confirmation ----------
-     After signing up, a member confirms their account with a link sent by e-mail (server: /api/account/confirm-mail): it
-     confirms their address, the way they signed in and their name. The confirmed name is printed on their certificates
+  /* ---------- name confirmation ----------
+     Supabase already confirmed the e-mail address. After signing up, a member confirms their name with a link sent by
+     e-mail (server: /api/account/confirm-mail). The confirmed name is printed on their certificates
      and can no longer be changed; before that, the server issues no certificate. */
-  const METHODS = { google:"Google", github:"GitHub", email:"E-mail link", dev:"Test login" };
+  const METHODS = { google:"Google", github:"GitHub", email:"E-mail" };
   const methodName = m => METHODS[m] || esc(m || "");
   const mustConfirm = () => { const u = st().user; return !!(u && u.role && !u.confirmed && !serverCfg.offline); };
-  async function sendConfirm(){
-    const r = await api("POST", "/api/account/confirm-mail", { lang:I18N.lang });
-    st().user.confirmSent = Math.floor(Date.now() / 1000); Store.save();
-    devLinks.confirm = r.devLink || "";
-    return r;
-  }
-  const devLinks = { confirm:"" };   // test mode without an e-mail server: the link is shown on the page instead
-  const devLinkHtml = (link, text) => link ? `<p class="small dev-link"><span>Test mode (no e-mail server):</span> <a href="${esc(link)}">${text}</a></p>` : "";
+  /* The page where the member confirms their name, and the page to come back to afterwards (the one they were on). */
+  const confirmHref = () => "#/confirm?back=" + encodeURIComponent(location.hash && !/^#\/(confirm|profile\?edit)/.test(location.hash) ? location.hash : "#/profile");
   function confirmBox(why){
     const u = st().user;
-    return `<div class="notice confirm-box" id="cfBox"><p><b>Confirm your account</b></p><p>${why}</p>
-      <p class="small">${u.confirmSent ? `<span>We sent a confirmation link to:</span> <b translate="no">${esc(u.email)}</b>. <span>Open it to confirm your name. Not received? Check your spam folder.</span>`
-        : `<span>We send a confirmation link to:</span> <b translate="no">${esc(u.email)}</b>`}</p>
-      <div class="row"><button type="button" class="${u.confirmSent ? "ghost " : ""}small" data-cf-send>${u.confirmSent ? "Send the e-mail again" : "Send the confirmation e-mail"}</button>
-        <a class="btn ghost small" href="#/profile?edit=1">Change my name first</a></div>
-      ${devLinkHtml(devLinks.confirm, "open the confirmation link")}</div>`;
+    return `<div class="notice confirm-box" id="cfBox"><p><b>Confirm your name</b></p><p>${why}</p>
+      <p class="small"><span>Your certificates will show:</span> <b translate="no">${esc(u.name)}</b></p>
+      <div class="row"><a class="btn small" href="${confirmHref()}">Check and confirm my name</a>
+        <a class="btn ghost small" href="#/profile?edit=1">Change my name first</a></div></div>`;
   }
-  /* The bar under the top bar, on every page, for members who have not confirmed their e-mail address yet: without it
-     they get no certificate. Its × hides it for a week (localStorage ax_cfbar:<email>); not shown on the pages where
-     the member confirms or signs in. */
+  /* The bar under the top bar, on every page, for members who have not confirmed their name yet: without it they get no
+     certificate. Its × hides it for a week (localStorage ax_cfbar:<email>); not shown on the confirmation page. */
   const CF_BAR_PAUSE = 7 * 86400000;
   function confirmBar(){
     const bar = document.getElementById("cfBar"), u = st().user;
     if (!bar) return;
     const key = u ? "ax_cfbar:" + u.email : "", path = location.hash.split("?")[0];
+    if (profileGaps(u).length){
+      bar.hidden = path === "#/profile";
+      bar.innerHTML = bar.hidden ? "" : `<div class="wrap cf-bar-in" role="region" aria-label="${esc(I18N.t("Complete your profile"))}">
+        <span class="cf-bar-ic" aria-hidden="true">📝</span>
+        <p><b>Complete your profile</b> <span>Every field of your profile is required.</span></p>
+        <a class="btn small" href="#/profile?edit=1">Complete my profile</a></div>`;
+      return;
+    }
     const hidden = !mustConfirm() || /^#\/(confirm|auth)$/.test(path) || Date.now() - (+localStorage.getItem(key) || 0) < CF_BAR_PAUSE;
     bar.hidden = hidden;
     if (hidden){ bar.innerHTML = ""; return; }
-    bar.innerHTML = `<div class="wrap cf-bar-in" role="region" aria-label="${esc(I18N.t("Confirm your e-mail address"))}">
-        <span class="cf-bar-ic" aria-hidden="true">✉️</span>
-        <p><b>Confirm your e-mail address</b> <span>Without it, you cannot get any certificate.</span>
-          ${u.confirmSent ? `<span class="small"><span>We sent a confirmation link to:</span> <b translate="no">${esc(u.email)}</b></span>` : ""}</p>
-        <button type="button" class="small${u.confirmSent ? " ghost" : ""}" data-cfb-send>${u.confirmSent ? "Send the e-mail again" : "Send the confirmation e-mail"}</button>
+    bar.innerHTML = `<div class="wrap cf-bar-in" role="region" aria-label="${esc(I18N.t("Confirm your name"))}">
+        <span class="cf-bar-ic" aria-hidden="true">🪪</span>
+        <p><b>Confirm your name</b> <span>It is printed on your certificates: without it, you cannot get any.</span></p>
+        <a class="btn small" href="${confirmHref()}">Check and confirm my name</a>
         <button type="button" class="cf-bar-x" data-cfb-x aria-label="${esc(I18N.t("Hide this message"))}" title="${esc(I18N.t("Hide this message"))}">×</button>
-      </div>${devLinks.confirm ? `<div class="wrap">${devLinkHtml(devLinks.confirm, "open the confirmation link")}</div>` : ""}`;
+      </div>`;
     bar.querySelector("[data-cfb-x]").onclick = () => { localStorage.setItem(key, String(Date.now())); confirmBar(); };
-    bar.querySelector("[data-cfb-send]").onclick = async e => {
-      const b = e.currentTarget; b.disabled = true;
-      try { await sendConfirm(); toast("E-mail sent. Open the link it contains."); confirmBar(); }
-      catch(err){ b.disabled = false; toast(err.message); }
+  }
+  /* #/confirm: the member checks the name printed on their certificates and confirms it, on the site (no e-mail). A
+     certificate preview, three checks and the name typed again (same spelling, capitals and accents; pasting is refused)
+     before the button works, because once confirmed the name is fixed (POST /api/account/confirm-name). */
+  const CF_CHECKS = [
+    "My first and last name are spelled correctly, with the right capital letters and accents.",
+    "This is my real name, as on my official ID: not a nickname or a username.",
+    "I understand that once confirmed, my name can no longer be changed and is printed on all my certificates.",
+  ];
+  function confirmPage(){
+    setTitle("Confirm your name");
+    if (needMember()) return;
+    const u = st().user;
+    const b = new URLSearchParams(location.hash.split("?")[1] || "").get("back") || "";
+    const back = /^#\/[\w\-/?=&%.]*$/.test(b) && !/^#\/confirm/.test(b) ? b : "#/profile";
+    if (u.confirmed){
+      render(head("Confirm your name") + `<div class="card cf-card"><p><span>Your name is already confirmed:</span> <b translate="no">${esc(u.name)}</b></p>
+        <a class="btn" href="${esc(back)}">Continue</a></div>`);
+      return;
+    }
+    const nm = nameParts(u);
+    render(head("Confirm your name", "This is the name printed on every certificate you earn. Take a moment to check it: once confirmed, it can no longer be changed.") + `
+      <div class="cf-layout">
+        <section class="cf-preview" aria-label="${esc(I18N.t("Certificate preview"))}">
+          <p class="small muted cf-cap">Preview: your name on a certificate</p>
+          ${AXCert.html({ name:u.name, title:I18N.t("Your course title"), level:"", score:null, date:fmtDate(new Date().toISOString().slice(0, 10)), id:"AX-XXXX-XXXX", link:"" })}
+        </section>
+        <form class="card cf-form" id="cnF" novalidate>
+          <dl class="cf-parts"><div><dt>First name</dt><dd translate="no">${esc(nm.first) || "—"}</dd></div><div><dt>Last name</dt><dd translate="no">${esc(nm.last) || "—"}</dd></div></dl>
+          <p class="small"><a href="#/profile?edit=1">Something is wrong? Change my name first</a></p>
+          <fieldset class="cf-checks"><legend>Before you confirm, check each point:</legend>
+            ${CF_CHECKS.map((t, i) => `<label class="cf-check"><input type="checkbox" data-cf="${i}"><span>${t}</span></label>`).join("")}
+          </fieldset>
+          <label for="cnName">Type your full name exactly as shown</label>
+          <input id="cnName" autocomplete="off" spellcheck="false" autocapitalize="off" translate="no" aria-describedby="cnNameH">
+          <p class="small un-hint" id="cnNameH" aria-live="polite"></p>
+          <button id="cnGo" disabled>Confirm my name</button>
+        </form>
+      </div>`);
+    const f = document.getElementById("cnF"), go = document.getElementById("cnGo"), hint = document.getElementById("cnNameH");
+    const norm = v => String(v || "").trim().split(/\s+/).join(" ");
+    const plain = v => norm(v).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const check = () => {
+      const typed = norm(f.cnName.value), want = norm(u.name), same = typed === want;
+      if (!typed){ hint.className = "small un-hint"; hint.textContent = ""; }
+      else if (same){ hint.className = "small un-hint ok"; hint.textContent = I18N.t("The name matches."); }
+      else {
+        hint.className = "small un-hint bad";
+        hint.textContent = I18N.t(typed.toLowerCase() === want.toLowerCase() ? "Check the capital letters."
+          : plain(typed) === plain(want) ? "Check the accents."
+          : plain(typed).toLowerCase() === plain(want).toLowerCase() ? "Check the capital letters and the accents." : "This is not exactly the name shown.");
+      }
+      go.disabled = !(same && [...f.querySelectorAll("[data-cf]")].every(c => c.checked));
+    };
+    f.addEventListener("input", check); f.addEventListener("change", check);
+    f.cnName.addEventListener("paste", e => { e.preventDefault(); toast("Please type your name: it helps you check it."); });
+    f.onsubmit = async e => {
+      e.preventDefault(); check();
+      if (go.disabled) return;
+      go.disabled = true;
+      try { await api("POST", "/api/account/confirm-name", { name:f.cnName.value }); }
+      catch(err){ go.disabled = false; toast(err.message); return; }
+      u.confirmed = Math.floor(Date.now() / 1000); u.confirmedVia = "site"; Store.save(); updateChip();
+      toast("Your name is confirmed.");
+      location.hash = back;
     };
   }
-  function bindConfirm(){
-    app.querySelectorAll("[data-cf-send]").forEach(b => b.onclick = async () => {
-      b.disabled = true;
-      try { await sendConfirm(); toast("E-mail sent. Open the link it contains."); route(); }   // route() also redraws the bar
-      catch(err){ b.disabled = false; toast(err.message); }
-    });
-  }
-  /* #/confirm?t=…: the link of the confirmation e-mail. The member checks the name, then confirms (a click, so that mail
-     programs that open links by themselves confirm nothing). */
-  function confirmPage(){
-    setTitle("Confirm your account");
-    const t = new URLSearchParams(location.hash.split("?")[1] || "").get("t") || "", my = seq;
-    render(head("Confirm your account") + `<div class="card cf-card" id="cfCard"><p class="muted">Checking…</p></div>`);
-    const card = document.getElementById("cfCard");
-    const fail = err => { if (still(my)) card.innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div><a class="btn ghost" href="#/profile">Go to my profile</a>`; };
-    api("GET", "/api/account/confirm?t=" + encodeURIComponent(t)).then(d => {
-      if (!still(my)) return;
-      if (d.confirmed){ card.innerHTML = `<p>Your account is already confirmed.</p><a class="btn" href="#/profile">Go to my profile</a>`; return; }
-      card.innerHTML = `<p>Check your name: it is printed on your certificates and cannot be changed once confirmed.</p>
-        <dl class="cf-dl"><dt>Name</dt><dd translate="no"><b>${esc(d.name)}</b></dd><dt>E-mail</dt><dd translate="no">${esc(d.email)}</dd><dt>Signed in with</dt><dd>${methodName(d.method)}</dd></dl>
-        <div class="row"><button type="button" id="cfYes">Confirm my account</button><a class="btn ghost" href="#/profile?edit=1">The name is wrong</a></div>`;
-      document.getElementById("cfYes").onclick = async e => {
-        e.target.disabled = true;
-        try { await api("POST", "/api/account/confirm", { t }); }
-        catch(err){ return fail(err); }
-        history.replaceState(null, "", "#/confirm");   // the link is used: out of the address bar
-        try { if (st().user && st().user.email === d.email){ await useMe(await api("GET", "/api/me")); updateChip(); } } catch(err){}
-        if (!still(my)) return;
-        card.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Your account is confirmed.</b></p><p>Your name is now fixed: it is the one printed on your certificates.</p></div>
-          <a class="btn" href="#/${st().user ? "dashboard" : "profile"}">${st().user ? "Continue learning" : "Log in"}</a>`;
-      };
-    }, fail);
-  }
-  /* #/auth?t=…: the link of the e-mail sign-in. Logging in takes a click on the page (POST), never the link alone. */
+  /* #/auth?th=…: the link of the e-mail sign-in (Supabase's e-mail), or the return from Google/GitHub (oauthBack).
+     The page logs in with a script (js/sb.js), never the link alone, so mail scanners cannot use the link up. */
   function authLinkPage(){
     setTitle("Log in");
-    const t = new URLSearchParams(location.hash.split("?")[1] || "").get("t") || "", my = seq;
+    const qp = new URLSearchParams(location.hash.split("?")[1] || ""), back = oauthBack, my = seq;
+    const t = qp.get("th") || "", type = qp.get("type") || "email";
+    oauthBack = null;
+    if (back && back.error) return void (location.hash = "#/profile?error=" + (back.error === "access_denied" ? "cancelled" : "provider"));
     history.replaceState(null, "", "#/auth");   // the link works once: keep it out of the address bar and the history
     render(head("Log in to AUTOLAXY") + `<div class="card cf-card" id="alCard"><p class="muted">Logging you in…</p></div>`);
     const fail = err => { if (still(my)) document.getElementById("alCard").innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div>
       <a class="btn" href="#/profile">Ask for a new link</a>`; };
-    if (!t) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
-    api("POST", "/auth/email/verify", { t }).then(async me => {
-      await useMe(me); await loadCourses(); updateChip();
-      sessionStorage.setItem("ax_auth", "login");
-      location.hash = "#/profile";
-    }, fail);
+    if (!window.AXSupa || !AXSupa.init(serverCfg.supabase) || (!t && !back)) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
+    const session = back ? AXSupa.exchange(back.code).catch(() => { location.hash = "#/profile?error=provider"; return new Promise(() => {}); })
+      : AXSupa.verifyLink(t, type);
+    session.then(finishSignIn).catch(fail);
   }
 
   /* The member's picture, or the first letter of their name on a coloured disc. */
@@ -2433,7 +2614,7 @@ ${featured.length ? `<section class="section">
           <section class="card set-sec" id="setAccount"><h2>Account</h2>
             <div class="set-who">${bigAvatar(u)}<div><b translate="no">${esc(u.name)}</b><br><span class="small muted" translate="no">${esc(u.email)}</span>
               <br><span class="small muted"><span>Signed in with</span> <b>${via}</b></span>
-              ${u.confirmed ? `<br><span class="small"><span class="done-mark">✓</span> <span>Account confirmed on</span> ${fmtDate(new Date(u.confirmed * 1000).toISOString().slice(0, 10))}</span>` : ""}</div></div>
+              ${u.confirmed ? `<br><span class="small"><span class="done-mark">✓</span> <span>Name confirmed on</span> ${fmtDate(new Date(u.confirmed * 1000).toISOString().slice(0, 10))}</span>` : ""}</div></div>
             ${mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : ""}
             <p class="small muted">${u.confirmed ? "Your role, level and country are shown on your profile. Your name is confirmed and can no longer be changed." : "Your name, role, level and country are shown on your profile."}</p>
             <div class="row"><a class="btn ghost" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a><button type="button" class="ghost" id="out">Sign out</button></div>
@@ -2452,7 +2633,7 @@ ${featured.length ? `<section class="section">
               `<button type="button" role="radio" data-th="${k}" aria-checked="${k === theme}" class="${k === theme ? "on" : ""}">${t}</button>`).join("")}</div>
             <p class="small muted">Saved on this browser.</p>
             <label for="eLevel">Learning level (used by the AI assistant)</label>
-            <select id="eLevel">${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select>
+            <select id="eLevel">${u.level ? "" : `<option value="" disabled selected>Choose your level</option>`}${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select>
           </section>
           <section class="card set-sec" id="setData"><h2>Your data</h2>
             <p class="small">Download everything AUTOLAXY keeps about you: your profile, progress, certificates, posts and reviews.</p>
@@ -2499,13 +2680,13 @@ ${featured.length ? `<section class="section">
       location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
     };
     document.getElementById("out").onclick = signOut;
-    bindCoupon(settingsPage); bindConfirm();
+    bindCoupon(settingsPage);
   }
 
   /* ---------- help center: short answers about how the platform works (keep them true when the rules change) ---------- */
   const HELP = [
     ["Getting started", [
-      ["How do I create an account?", "Choose Log in at the top right, then Create account. Sign up with Google, GitHub or your e-mail address: we send you a link, no password needed. Then confirm your account with the link we send you by e-mail.", ["Log in or sign up", "#/profile?mode=signup"]],
+      ["How do I create an account?", "Choose Get started at the top right. Fill in your name, a username, your e-mail address and a password, or sign up with Google or GitHub. Then open the link we send you by e-mail to activate your account.", ["Log in or sign up", "#/get-started"]],
       ["Is AUTOLAXY free?", "Yes, you can start for free: the free courses, quizzes, the basic simulators, the community and the news. Premium courses, the advanced simulators and unlimited AI help come with a paid plan or a coupon code.", ["See the plans", "#/pricing"]]]],
     ["Courses", [
       ["How do courses work?", "A course is made of chapters. In each chapter you read the lessons one after the other, then take its quizzes. The next chapter opens when the one before is finished. A quiz is passed with 70% or more.", ["Go to the Academy", "#/academy"]],
@@ -2513,7 +2694,7 @@ ${featured.length ? `<section class="section">
       ["Where do I find my notes and bookmarks?", "On your dashboard, in one folder per course. You can also download the notes of a course as a PDF.", ["Open my dashboard", "#/dashboard"]]]],
     ["Points and certificates", [
       ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam, 15 for each challenge you complete, and in the community 5 for each post and 10 for each answer that is published at once."],
-      ["How do I get a certificate?", "Confirm your account first, with the link we send you by e-mail. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your confirmed name and its own ID."],
+      ["How do I get a certificate?", "Confirm your name first, on the site (Profile, then Check and confirm my name): it is printed on your certificates. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
       ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],
     ["Community", [
       ["Why is my post waiting for review?", "To keep the community safe, an admin checks posts and answers that contain a link, or words on our moderation list, before everyone can see them. You get a notification when your post is approved or removed."],
@@ -2521,7 +2702,7 @@ ${featured.length ? `<section class="section">
       ["Why am I in News & Announcements?", "Every member belongs to News & Announcements, so nobody misses important news. The AUTOLAXY team posts there when a course or a simulator is added or changed, and you get a notification about every new course and simulator, and about changes to the courses you started or saved as favourites.", ["Open News & Announcements", "#/space/announcements"]],
       ["What is my community reputation?", "It shows how much you help others: 5 for each post published, 2 for each answer, 1 for each upvote you receive and 15 when your answer is accepted. It gives you a level: Contributor at 20, Expert at 100 and Mentor at 300.", ["Open the community", "#/community"]]]],
     ["Account and data", [
-      ["How do I change my name, role or level?", "Open Profile in the account menu at the top right and choose Edit profile. You can change your name until you confirm your account; after that it stays the same, because it is printed on your certificates.", ["Edit my profile", "#/profile?edit=1"]],
+      ["How do I change my name, role or level?", "Open Profile in the account menu at the top right and choose Edit profile. You can change your name until you confirm it; after that it stays the same, because it is printed on your certificates.", ["Edit my profile", "#/profile?edit=1"]],
       ["How do I change the language or the theme?", "Use the buttons at the top of the page, or open Settings in the account menu. The language is saved with your account."],
       ["How do I download or delete my data?", "Open Settings in the account menu. Under Your data you can download everything AUTOLAXY keeps about you, or delete your account.", ["Open my settings", "#/settings"]]]]
   ];
@@ -2560,67 +2741,359 @@ ${featured.length ? `<section class="section">
     };
   }
 
-  function signInPage(){
+  /* ---------- usernames ----------
+     One per member, unique, 3–20 characters: letters, numbers, . and _ (datastore.check_username). Like the big social
+     networks: while the member types their name, the field fills in a free username made from it (until they type one
+     themselves) and shows other free ones to click; a username that is taken gets free ones instead
+     (GET /api/username, datastore.suggest_usernames). */
+  const USERNAME_HINT = "3 to 20 characters: letters, numbers, dots and underscores.";
+  const usernameInput = (id, value, optional) => `<input id="${id}" ${optional ? "" : "required"} minlength="3" maxlength="21" autocomplete="username"
+      spellcheck="false" autocapitalize="none" value="${esc(value)}" aria-describedby="${id}H" translate="no">
+    <p class="small muted un-hint" id="${id}H" aria-live="polite">${USERNAME_HINT}</p>
+    <div class="un-sugg" id="${id}S" hidden></div>`;
+  const unQuery = input => {
+    const n = input._names ? input._names() : {};
+    return ["first", "last", "hint"].filter(k => n[k]).map(k => `${k}=${encodeURIComponent(n[k])}`).join("&");
+  };
+  function unHint(input, ok, text){
+    const hint = document.getElementById(input.id + "H");
+    if (ok == null){ hint.className = "small muted un-hint"; hint.textContent = I18N.t(USERNAME_HINT); return; }
+    hint.className = "small un-hint " + (ok ? "ok" : "bad");
+    hint.innerHTML = ok ? `<span>Available:</span> <b translate="no">@${esc(text)}</b>` : esc(text);
+  }
+  function unSuggestions(input, list){
+    const box = document.getElementById(input.id + "S"), v = input.value.trim().toLowerCase();
+    list = (list || []).filter(x => x !== v);
+    box.hidden = !list.length;
+    box.innerHTML = list.length ? `<span class="small muted">Suggestions:</span>`
+      + list.map(x => `<button type="button" class="un-chip" data-un="${esc(x)}" translate="no">@${esc(x)}</button>`).join("") : "";
+  }
+  async function usernameOk(input, quiet){
+    const v = input.value.trim();
+    if (!v){ unHint(input); unSuggestions(input, []); return !input.required; }
+    let r;
+    const q = unQuery(input);
+    try { r = await api("GET", "/api/username?u=" + encodeURIComponent(v) + (q ? "&" + q : "")); }
+    catch(e){ return true; }   // the server checks it again when the form is sent
+    if (input.value.trim() !== v) return false;   // changed meanwhile: the next check answers
+    unHint(input, r.ok, r.ok ? r.username : r.error);
+    unSuggestions(input, r.ok ? [] : r.suggestions);
+    if (!r.ok && !quiet) input.focus();
+    return r.ok;
+  }
+  /* A free username from the name typed so far, put in the field while the member has not typed one themselves. */
+  async function suggestUsername(input, fill){
+    const q = unQuery(input);
+    if (!q){ if (fill && input.dataset.auto === "1"){ input.value = ""; unHint(input); unSuggestions(input, []); } return; }
+    let r;
+    try { r = await api("GET", "/api/username?" + q); } catch(e){ return; }
+    const list = r.suggestions || [];
+    if (!list.length || q !== unQuery(input)) return;   // the name changed meanwhile: the next answer counts
+    if (fill && input.dataset.auto === "1"){ input.value = list[0]; unHint(input, true, list[0]); unSuggestions(input, list.slice(1)); }
+    else if (!input.value.trim()) unSuggestions(input, list);
+  }
+  /* o: {first, last: the name inputs; also: more inputs that change the suggestions (the e-mail address);
+     hint(): a word to use when the name gives none; fill: false = only offer, never fill in (the edit form)} */
+  function watchUsername(input, o = {}){
+    const fill = o.fill !== false;
+    input._names = () => ({ first: o.first ? o.first.value.trim() : "", last: o.last ? o.last.value.trim() : "", hint: o.hint ? o.hint() : "" });
+    input.dataset.auto = input.value.trim() ? "" : "1";
+    let t, ts;
+    input.addEventListener("input", () => {
+      input.dataset.auto = input.value.trim() ? "" : "1";
+      clearTimeout(t); t = setTimeout(() => input.value.trim() ? usernameOk(input, true) : suggestUsername(input, fill), 450);
+    });
+    document.getElementById(input.id + "S").addEventListener("click", e => {
+      const b = e.target.closest("[data-un]"); if (!b) return;
+      input.value = b.dataset.un; input.dataset.auto = ""; usernameOk(input, true); input.focus();
+    });
+    [o.first, o.last, ...(o.also || [])].filter(Boolean).forEach(f => f.addEventListener("input", () => {
+      if (input.dataset.auto !== "1") return;
+      clearTimeout(ts); ts = setTimeout(() => suggestUsername(input, fill), 400);
+    }));
+    if (input.value.trim()) usernameOk(input, true); else suggestUsername(input, fill);
+  }
+  const emailWord = e => String(e || "").split("@")[0];
+  /* First and last name of a member: as saved, else the full name cut after its first word (older accounts). */
+  const nameParts = u => {
+    if (u.first || u.last) return { first: u.first || "", last: u.last || "" };
+    const w = String(u.name || "").trim().split(/\s+/);
+    return { first: w[0] || "", last: w.slice(1).join(" ") };
+  };
+  /* What the account form starts with: what the Get started form sent (through Supabase, or kept in this browser),
+     else the name Google or GitHub gave. The username is then suggested from the name (watchUsername). */
+  function signupPrefill(u){
+    const m = (lastMe && lastMe.user) || {};
+    let kept = {};
+    try { kept = JSON.parse(localStorage.getItem("ax_signup") || "{}") || {}; } catch(e){}
+    if (kept.email !== u.email) kept = {};
+    const given = u.name && u.name !== emailWord(u.email) ? String(u.name).trim().split(/\s+/) : [];
+    return { first: m.first || kept.first || given[0] || "", last: m.last || kept.last || given.slice(1).join(" "),
+      username: m.username || kept.username || "" };
+  }
+
+  /* After Supabase said who it is: the server opens the platform's session (AXSupa.bridge), then the profile. */
+  async function finishSignIn(session, me){   // me: already signed in by the server (log-in by username)
+    me = me || await AXSupa.bridge(session);
+    await useMe(me); await loadCourses(); updateChip();
+    const next = isMember() && takeNext();   // the members-only page that sent them to log in
+    if (next){ location.hash = next; return; }
+    if (!sessionStorage.getItem("ax_auth")) sessionStorage.setItem("ax_auth", "login");
+    if (location.hash === "#/profile") profilePage(); else location.hash = "#/profile";
+  }
+
+  /* ---------- passwords ----------
+     A strong password: 8 characters or more, with an uppercase and a lowercase letter, a number and a special character
+     (the symbols Supabase counts). Set the same rule in Supabase (server/README.md): it checks it again. */
+  const PW_RULES = [
+    ["At least 8 characters", p => p.length >= 8],
+    ["An uppercase letter (A–Z)", p => /[A-Z]/.test(p)],
+    ["A lowercase letter (a–z)", p => /[a-z]/.test(p)],
+    ["A number (0–9)", p => /[0-9]/.test(p)],
+    ["A special character (! @ # $ % & * …)", p => /[!@#$%^&*()_+\-=\[\]{};':"\\|<>?,.\/`~]/.test(p)],
+  ];
+  const EYE = `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+  const EYE_OFF = `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 20 20 4"/></svg>`;
+  const eyeBtn = id => `<button type="button" class="pw-eye" data-eye="${id}" aria-label="Show password" title="Show password" aria-pressed="false">${EYE}</button>`;
+  function bindEyes(){
+    app.querySelectorAll("[data-eye]").forEach(b => b.onclick = () => {
+      const input = document.getElementById(b.dataset.eye), show = input.type === "password";
+      input.type = show ? "text" : "password";
+      b.setAttribute("aria-pressed", String(show)); b.innerHTML = show ? EYE_OFF : EYE;
+      b.title = I18N.t(show ? "Hide password" : "Show password"); b.setAttribute("aria-label", b.title);
+    });
+  }
+  /* The password, its checklist, and the same password again. */
+  const passwordFields = (id, label = "Password") => `
+    <label for="${id}">${label}</label>
+    <div class="pw-wrap"><input id="${id}" type="password" required minlength="8" maxlength="72" autocomplete="new-password" aria-describedby="${id}R">${eyeBtn(id)}</div>
+    <ul class="pw-rules" id="${id}R">${PW_RULES.map(([t], i) => `<li data-rule="${i}"><span class="pw-ic" aria-hidden="true"></span><span>${t}</span></li>`).join("")}</ul>
+    <label for="${id}2">Retype the password</label>
+    <div class="pw-wrap"><input id="${id}2" type="password" required maxlength="72" autocomplete="new-password" aria-describedby="${id}M">${eyeBtn(id + "2")}</div>
+    <p class="small un-hint" id="${id}M" aria-live="polite"></p>`;
+  /* Ticks the rules while typing; returns check(): true when the password is strong and typed twice the same. */
+  function watchPassword(id){
+    const a = document.getElementById(id), b = document.getElementById(id + "2"), list = document.getElementById(id + "R"), m = document.getElementById(id + "M");
+    const draw = () => {
+      PW_RULES.forEach(([, ok], i) => list.querySelector(`[data-rule="${i}"]`).classList.toggle("ok", ok(a.value)));
+      if (!b.value){ m.className = "small un-hint"; m.textContent = ""; return; }
+      const same = a.value === b.value;
+      m.className = "small un-hint " + (same ? "ok" : "bad");
+      m.textContent = I18N.t(same ? "The passwords match." : "The passwords do not match.");
+    };
+    a.addEventListener("input", draw); b.addEventListener("input", draw);
+    return () => {
+      draw();
+      if (!PW_RULES.every(([, ok]) => ok(a.value))){ list.classList.add("strict"); a.focus(); return false; }
+      if (a.value !== b.value){ m.className = "small un-hint bad"; m.textContent = I18N.t("The passwords do not match."); b.focus(); return false; }
+      return true;
+    };
+  }
+  /* #/forgot: the e-mail to choose a new password (also for members who signed up with a link and have none). */
+  function forgotPage(){
+    setTitle("Forgot your password?");
+    const pre = sessionStorage.getItem("ax_forgot") || ""; sessionStorage.removeItem("ax_forgot");
+    render(authShell("Forgot your password?", "Enter the e-mail address of your account. We send you a link to choose a new password.", `
+        <form id="fgF" class="gs-form"><fieldset ${serverCfg.email ? "" : "disabled"}>
+          <label for="fgA">E-mail address</label>
+          <input id="fgA" type="email" required maxlength="200" autocomplete="email" placeholder="name@example.com" value="${esc(pre)}">
+          <button>Send me the link</button>
+        </fieldset></form>
+        <div id="fgDone" hidden></div>
+        <p class="small auth-back"><a href="#/profile">Back to log in</a></p>`));
+    const f = document.getElementById("fgF"), done = document.getElementById("fgDone");
+    f.onsubmit = async e => {
+      e.preventDefault(); const b = f.querySelector("fieldset > button"), email = f.fgA.value.trim();
+      b.disabled = true;
+      try { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.resetPassword(email); }
+      catch(err){ b.disabled = false; toast(err.message); return; }
+      f.hidden = true; done.hidden = false;
+      done.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Check your inbox</b></p>
+        <p><span>If an account exists for this address, we sent it a link to choose a new password:</span> <b translate="no">${esc(email)}</b></p>
+        <p class="small">Not received? Check your spam folder.</p></div>`;
+    };
+  }
+  /* #/reset?th=…&type=recovery: the link of that e-mail. The new password is set when the form is sent, never by the
+     link alone (mail scanners open links). */
+  function resetPage(){
+    setTitle("Choose a new password");
+    const th = new URLSearchParams(location.hash.split("?")[1] || "").get("th") || resetPage.th || "";
+    resetPage.th = th;
+    history.replaceState(null, "", "#/reset");   // keep the link out of the address bar and the history
+    if (!th){
+      render(authShell("Choose a new password", "", `<div class="notice bad" style="margin-top:0">This link is not valid any more. Ask for a new one.</div>
+        <a class="btn auth-wide" href="#/forgot">Ask for a new link</a>`));
+      return;
+    }
+    render(authShell("Choose a new password", "Choose a strong password. You will be logged in with it.", `
+        <form id="rsF" class="gs-form"><fieldset>
+          ${passwordFields("rsPw", "New password")}
+          <button>Save my new password</button>
+        </fieldset></form>`));
+    const f = document.getElementById("rsF"), check = watchPassword("rsPw");
+    bindEyes();
+    f.onsubmit = async e => {
+      e.preventDefault(); const b = f.querySelector("fieldset > button");
+      if (!check()) return;
+      b.disabled = true;
+      try {
+        if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet."));
+        const session = await AXSupa.recover(th, f.rsPw.value);
+        resetPage.th = "";
+        sessionStorage.setItem("ax_auth", "login");
+        await finishSignIn(session);
+        toast("Your new password is saved.");
+      } catch(err){
+        b.disabled = false;
+        toast(err.message);
+      }
+    };
+  }
+
+  /* "Remember me" on the log-in form: this browser keeps the e-mail address or username (localStorage ax_login) and
+     fills it in next time; the password is kept by the browser's own password manager (encrypted), never by the site:
+     PasswordCredential asks Chrome/Edge to save it and gives it back to fill the field, other browsers offer to save
+     it themselves (autocomplete="username" / "current-password"). Unticked: the site forgets the login. */
+  const REMEMBER = "ax_login";
+  const rememberedLogin = () => { try { return localStorage.getItem(REMEMBER) || ""; } catch(e){ return ""; } };
+  function rememberLogin(login, password, on){
+    try {
+      if (!on){ localStorage.removeItem(REMEMBER); return; }
+      localStorage.setItem(REMEMBER, login);
+      if (window.PasswordCredential && navigator.credentials)
+        navigator.credentials.store(new PasswordCredential({ id:login, password, name:login })).catch(() => {});
+    } catch(e){}
+  }
+  function fillRemembered(form){   // the saved password of the remembered login, when the browser gives it
+    const login = rememberedLogin();
+    if (!login || !window.PasswordCredential || !navigator.credentials) return;
+    navigator.credentials.get({ password:true, mediation:"silent" }).then(c => {
+      if (c && c.password && form.isConnected && c.id.toLowerCase() === login.toLowerCase() && !form.pwA.value
+          && form.emA.value.trim().toLowerCase() === login.toLowerCase()) form.pwA.value = c.password;
+    }).catch(() => {});
+  }
+
+  /* The pages to log in, create an account, reset a password and finish the account: always the same box (same width,
+     same place under the top bar, the AUTOLAXY logo on its top edge), title and text inside it; short notes under it. */
+  function authShell(title, sub, inner, after){
+    return `<section class="auth-page"><div class="card auth-box">
+        <img class="auth-logo" src="assets/logo.jpg" alt="" width="56" height="56">
+        <h1>${title}</h1>${sub ? `<p class="auth-sub">${sub}</p>` : ""}
+        ${inner}
+      </div>${after ? `<div class="auth-after">${after}</div>` : ""}</section>`;
+  }
+
+  function signInPage(gate){   // gate: opened instead of a members-only page (membersOnly)
     const qp = new URLSearchParams(location.hash.split("?")[1] || "");
-    const err = qp.get("error"), signup = qp.get("mode") === "signup";
+    const err = qp.get("error"), signup = qp.get("mode") === "signup" || /^#\/get-started/.test(location.hash);
     const msg = { cancelled:"Sign-in was cancelled.", state:"The sign-in link expired. Please try again.", provider:"Google or GitHub did not confirm the sign-in. Please try again.",
       email:"Your account has no verified e-mail address.", "google-not-configured":"Google sign-in is not set up yet.", "github-not-configured":"GitHub sign-in is not set up yet." }[err];
     const verb = signup ? "Sign up with" : "Log in with";
     const btn = (id, label, logo) => serverCfg[id]
-      ? `<a class="btn ghost auth-btn" href="/auth/${id}" data-auth>${logo} <span>${verb}</span> ${label}</a>`
+      ? `<a class="btn ghost auth-btn" href="#/profile" data-auth="${id}">${logo} <span>${verb}</span> ${label}</a>`
       : `<button class="ghost auth-btn" disabled>${logo} <span>${verb}</span> ${label}</button>`;
     const gLogo = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
     const ghLogo = `<svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>`;
-    render(head(signup ? "Create your AUTOLAXY account" : "Log in to AUTOLAXY",
-        signup ? "Sign up with Google, GitHub or your e-mail address. Then confirm your account with the e-mail we send you." : "Welcome back. Log in the way you signed up: Google, GitHub or your e-mail address.") + `
-      <div class="card auth-card">
-        <div class="seg" role="tablist" style="width:100%;margin-bottom:1rem">
-          <button type="button" role="tab" aria-selected="${!signup}" class="${signup ? "" : "on"}" data-mode="login" style="flex:1">Log in</button>
-          <button type="button" role="tab" aria-selected="${signup}" class="${signup ? "on" : ""}" data-mode="signup" style="flex:1">Create account</button>
+    render(authShell(gate ? "Log in to continue" : signup ? "Create your account" : "Log in to AUTOLAXY",
+        signup ? "It takes a minute: use your Google or GitHub account, or fill in the form." : "Log in the way you signed up: Google, GitHub, your e-mail address or your username.", `
+        <div class="auth-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="${!signup}" class="${signup ? "" : "on"}" data-mode="login">Log in</button>
+          <button type="button" role="tab" aria-selected="${signup}" class="${signup ? "on" : ""}" data-mode="signup">Create account</button>
         </div>
         ${msg ? `<div class="notice bad small" style="margin-top:0">${msg}</div>` : ""}
         <div class="auth-btns">${btn("google", "Google", gLogo)}${btn("github", "GitHub", ghLogo)}</div>
-        <div class="auth-or"><span>or with your e-mail address</span></div>
-        <form id="emF" class="auth-mail">
-          <label for="emA" class="sr-only">E-mail address</label>
-          <input id="emA" type="email" required maxlength="200" autocomplete="email" placeholder="name@example.com" ${serverCfg.email ? "" : "disabled"}>
-          <button ${serverCfg.email ? "" : "disabled"}>Send me a link</button>
-        </form>
+        <div class="auth-or"><span>${signup ? "or with your e-mail address" : "or with your e-mail address or username"}</span></div>
+        ${signup ? `<form id="emF" class="gs-form">
+          <fieldset ${serverCfg.email ? "" : "disabled"}>
+            <div class="field-grid">
+              <div><label for="gsFirst">First name</label><input id="gsFirst" required maxlength="40" autocomplete="given-name"></div>
+              <div><label for="gsLast">Last name</label><input id="gsLast" required maxlength="40" autocomplete="family-name"></div>
+            </div>
+            <label for="gsUser">Username</label>${usernameInput("gsUser", "")}
+            <label for="emA">E-mail address</label>
+            <input id="emA" type="email" required maxlength="200" autocomplete="email" placeholder="name@example.com">
+            ${passwordFields("gsPw")}
+            <button>Create my account</button>
+          </fieldset>
+        </form>`
+        : `<form id="emF" class="gs-form">
+          <fieldset ${serverCfg.email ? "" : "disabled"}>
+            <label for="emA">E-mail address or username</label>
+            <input id="emA" name="username" required maxlength="200" autocomplete="username" autocapitalize="none" spellcheck="false"
+              placeholder="name@example.com or username" value="${esc(rememberedLogin())}">
+            <div class="pw-label"><label for="pwA">Password</label><a href="#/forgot" class="small" id="pwForgot">Forgot your password?</a></div>
+            <div class="pw-wrap"><input id="pwA" name="password" type="password" required maxlength="72" autocomplete="current-password">${eyeBtn("pwA")}</div>
+            <label class="remember" title="Your e-mail address or username stays filled in on this device, and your browser offers to save your password. Do not use it on a shared computer.">
+              <input type="checkbox" id="rmMe" ${rememberedLogin() ? "checked" : ""}> <span>Remember me</span></label>
+            <button>Log in</button>
+          </fieldset>
+        </form>`}
         <div id="emDone" hidden></div>
         ${serverCfg.offline ? `<div class="notice small">Sign-in needs the AUTOLAXY server. Start it with <span class="mono">python server/server.py</span>.</div>`
-          : !serverCfg.google && !serverCfg.github && !serverCfg.email ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add Google or GitHub keys, or an e-mail server, to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>`
-          : !serverCfg.email ? `<p class="small muted">E-mail sign-in is not set up yet.</p>` : `<p class="small muted">No password: we send you a link that logs you in.</p>`}
-        ${serverCfg.devLogin ? `<hr style="border-color:var(--line);margin:1rem 0">
-          <form id="dev"><p class="small" style="color:var(--amber)"><b>Test sign-in</b> (dev_login is on — turn it off for real use)</p>
-          <label for="dEmail">E-mail</label><input id="dEmail" type="email" required>
-          <button class="ghost small" style="margin-top:.6rem">${signup ? "Sign up" : "Log in"} for testing</button></form>` : ""}
-        <p class="small muted" style="margin-top:1rem">${signup ? "Already have an account?" : "New to AUTOLAXY?"} <a href="#/profile${signup ? "" : "?mode=signup"}">${signup ? "Log in" : "Create a free account"}</a></p>
-        <p class="small muted">We only receive your name, e-mail and profile picture. You stay logged in on this browser for 30 days.</p>
-      </div>`);
-    app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "signup" ? "#/profile?mode=signup" : "#/profile"; });
-    app.querySelectorAll("[data-auth]").forEach(a => a.addEventListener("click", () => sessionStorage.setItem("ax_auth", signup ? "signup" : "login")));
-    // e-mail sign-in: the server sends a link (#/auth?t=…) that works once, for 30 minutes
-    const emF = document.getElementById("emF"), done = document.getElementById("emDone");
-    emF.onsubmit = async e => {
-      e.preventDefault(); const b = emF.querySelector("button"), email = emF.emA.value.trim();
-      b.disabled = true;
-      let r;
-      try { r = await api("POST", "/auth/email", { email, lang:I18N.lang }); }
-      catch(err){ b.disabled = false; toast(err.message); return; }
-      emF.hidden = true; done.hidden = false;
-      done.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Check your inbox</b></p>
-        <p><span>We sent a sign-in link to:</span> <b translate="no">${esc(email)}</b></p>
-        <p class="small">The link works once, for 30 minutes. Not received? Check your spam folder.</p>
-        ${devLinkHtml(r.devLink, "open the sign-in link")}</div>
-        <button type="button" class="ghost small" id="emAgain">Use another address</button>`;
-      document.getElementById("emAgain").onclick = () => { done.hidden = true; emF.hidden = false; b.disabled = false; emF.emA.focus(); };
-    };
-    const dev = document.getElementById("dev");
-    if (dev) dev.onsubmit = async e => {
+          : !serverCfg.google && !serverCfg.github && !serverCfg.email ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add the Supabase keys to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>`
+          : !serverCfg.email ? `<p class="small muted">E-mail sign-in is not set up yet.</p>` : ""}`,
+      `${serverCfg.email && !serverCfg.offline ? `<p>Your password is checked by Supabase, our sign-in service: AUTOLAXY never stores it.</p>` : ""}
+        <p>We only receive your name, e-mail and profile picture. You stay logged in on this browser for 30 days.</p>`));
+    app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "signup" ? "#/get-started" : "#/profile"; });
+    app.querySelectorAll("[data-auth]").forEach(a => a.addEventListener("click", async e => {
       e.preventDefault(); sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
-      try { await useMe(await api("POST", "/auth/dev", { email:dev.dEmail.value })); await loadCourses(); updateChip(); profilePage(); }
+      try { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.oauth(a.dataset.auth); }
       catch(err){ toast(err.message); }
+    }));
+    // e-mail and password (Supabase): a new account gets a confirmation e-mail (#/auth?th=…), then logs in like the others
+    const emF = document.getElementById("emF"), done = document.getElementById("emDone");
+    const pwOk = signup ? watchPassword("gsPw") : null;
+    bindEyes();
+    const forgot = document.getElementById("pwForgot");
+    if (forgot) forgot.onclick = () => { const v = emF.emA.value.trim(); if (v.includes("@")) sessionStorage.setItem("ax_forgot", v); };
+    if (!signup){
+      fillRemembered(emF);
+      emF.rmMe.onchange = () => { if (!emF.rmMe.checked) rememberLogin("", "", false); };   // unticked: forgotten at once
+    }
+    const ready = () => { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); };
+    // the confirmation e-mail: sent, or needed before logging in
+    const mailBox = (email, sent) => {
+      done.hidden = false;
+      done.innerHTML = `<div class="notice ${sent ? "ok" : "bad"}" style="margin-top:${sent ? 0 : ".9rem"}">${sent ? `<p><b>Check your inbox</b></p>
+          <p><span>We sent a confirmation link to:</span> <b translate="no">${esc(email)}</b></p>
+          <p class="small">Open it to activate your account. Not received? Check your spam folder.</p>`
+        : `<p>Confirm your e-mail address first: open the link we sent you.</p>`}</div>
+        <div class="row"><button type="button" class="ghost small" id="emResend">Send the e-mail again</button>
+        ${sent ? `<button type="button" class="ghost small" id="emAgain">Use another address</button>` : ""}</div>`;
+      document.getElementById("emResend").onclick = async ev => {
+        ev.target.disabled = true;
+        try { ready(); await AXSupa.resend(email); toast("We sent the e-mail again."); }
+        catch(err){ toast(err.message); }
+        setTimeout(() => { ev.target.disabled = false; }, 30000);
+      };
+      const again = document.getElementById("emAgain");
+      if (again) again.onclick = () => { done.hidden = true; emF.hidden = false; emF.querySelector("fieldset > button").disabled = false; emF.emA.focus(); };
     };
+    emF.onsubmit = async e => {
+      e.preventDefault(); const b = emF.querySelector("fieldset > button"), email = emF.emA.value.trim();
+      b.disabled = true;
+      sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
+      try {
+        ready();
+        if (!signup){   // the e-mail address goes to Supabase directly, a username through the server (/auth/login)
+          const pw = emF.pwA.value, byName = !email.includes("@");
+          const res = byName ? await AXSupa.signInName(email.replace(/^@/, ""), pw) : await AXSupa.signIn(email, pw);
+          rememberLogin(email, pw, emF.rmMe.checked);
+          return await (byName ? finishSignIn(null, res) : finishSignIn(res));
+        }
+        if (!await usernameOk(emF.gsUser) || !pwOk()){ b.disabled = false; return; }
+        // the Get started form: Supabase keeps these with the new account (server/supa.py reads them)
+        const first = emF.gsFirst.value.trim(), last = emF.gsLast.value.trim(), username = emF.gsUser.value.trim().replace(/^@/, "").toLowerCase();
+        localStorage.setItem("ax_signup", JSON.stringify({ email:email.toLowerCase(), first, last, username }));
+        const session = await AXSupa.signUp(email, emF.gsPw.value, I18N.lang, { first_name:first, last_name:last, username });
+        if (session) return await finishSignIn(session);   // "Confirm email" is off in Supabase
+        emF.hidden = true; mailBox(email, true);
+      } catch(err){
+        b.disabled = false;
+        if (err.code === "email_not_confirmed" && email.includes("@")) mailBox(email, false); else toast(err.message);
+      }
+    };
+    if (signup) watchUsername(emF.gsUser, { first:emF.gsFirst, last:emF.gsLast, also:[emF.emA], hint:() => emailWord(emF.emA.value) });
   }
 
 
