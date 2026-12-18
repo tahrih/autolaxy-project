@@ -23,7 +23,7 @@ window.AdminNews = (function(){
   function head(){
     A().setTitle("News");
     A().render(A().head("News", "Articles for the News page: write them here, let a tool such as n8n send them, or import them from news feeds.") +
-      `<div class="nw-tabs" role="tablist" aria-label="News">${[["articles", "Articles"], ["auto", "Automation (API)"], ["feeds", "News feeds"]].map(([k, t]) =>
+      `<div class="nw-tabs" role="tablist" aria-label="News">${[["articles", "Articles"], ...(A().isAdmin() ? [["auto", "Automation (API)"], ["feeds", "News feeds"]] : [])].map(([k, t]) =>
         `<button type="button" role="tab" class="nw-tab ${k === tab ? "on" : ""}" aria-selected="${k === tab}" data-tab="${k}">${t}</button>`).join("")}</div>
       <div id="adm"><p class="muted">Loading…</p></div>`);
     document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; history.replaceState(null, "", "#/news" + (tab === "articles" ? "" : "?" + tab)); list(); });
@@ -32,7 +32,7 @@ window.AdminNews = (function(){
   /* ================================================================ list, keys and feeds */
   async function list(){
     const want = (location.hash.split("?")[1] || "");
-    tab = ["auto", "feeds"].includes(want) ? want : "articles";
+    tab = ["auto", "feeds"].includes(want) && A().isAdmin() ? want : "articles";   // an editor: the articles only
     head();
     const el = $("adm");
     let data;
@@ -48,6 +48,8 @@ window.AdminNews = (function(){
     function drawArticles(){
       const arts = data.articles, samples = arts.filter(a => a.origin === "sample").length;
       const q = filt.q.trim().toLowerCase();
+      const admin = A().isAdmin(), flow = window.AXflow, pub = a => a.status === "published";   // an editor: drafts only (AXflow)
+      const asked = a => { const x = A().approval("news", a.id); return x && x.state === "pending"; };
       const rows = arts.filter(a => (!q || (a.title + " " + a.summary + " " + a.cat).toLowerCase().includes(q))
         && (!filt.status || state(a)[0] === filt.status) && (!filt.origin || (a.origin || "admin") === filt.origin));
       const drafts = arts.filter(a => a.status !== "published").length;
@@ -57,30 +59,32 @@ window.AdminNews = (function(){
           <select id="nwS" aria-label="Status"><option value="">Every status</option>${[["pub", "Published"], ["sched", "Scheduled"], ["draft", "Drafts"]].map(([v, t]) => `<option value="${v}" ${filt.status === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <select id="nwO" aria-label="Where it comes from"><option value="">Every source</option>${[["admin", "Written here"], ["api", "Automation (API)"], ["feed", "News feeds"], ["sample", "Samples"]].map(([v, t]) => `<option value="${v}" ${filt.origin === v ? "selected" : ""}>${t}</option>`).join("")}</select>
           <span class="small muted">${arts.length} articles${drafts ? ` · <b>${drafts}</b> draft${drafts > 1 ? "s" : ""} waiting` : ""}</span></div>
-        <div class="card nw-home"><label class="hp-count">🏠 The home page shows the <select id="nwHome" aria-label="Number of articles on the home page">${Array.from({ length:8 }, (_, k) =>
+        ${!admin ? "" : `<div class="card nw-home"><label class="hp-count">🏠 The home page shows the <select id="nwHome" aria-label="Number of articles on the home page">${Array.from({ length:8 }, (_, k) =>
             `<option value="${k + 1}" ${k + 1 === data.homeCount ? "selected" : ""}>${k + 1}</option>`).join("")}</select> newest published article${data.homeCount > 1 ? "s" : ""}</label>
-          <span class="small muted">${data.homeCount > 3 ? `set out ${window.AXhomeRows(data.homeCount).join(" + ")}, ` : ""}with a link to the News page (English articles for every visitor, the others for visitors using their language)</span></div>
-        ${samples ? `<div class="notice small">${samples} sample article${samples > 1 ? "s are" : " is"} shown on the News page (marked “Sample”), so that it is not empty. <button type="button" class="ghost small danger-text" id="nwSamples">Delete the samples</button></div>` : ""}
+          <span class="small muted">${data.homeCount > 3 ? `set out ${window.AXhomeRows(data.homeCount).join(" + ")}, ` : ""}with a link to the News page (English articles for every visitor, the others for visitors using their language)</span></div>`}
+        ${samples && admin ? `<div class="notice small">${samples} sample article${samples > 1 ? "s are" : " is"} shown on the News page (marked “Sample”), so that it is not empty. <button type="button" class="ghost small danger-text" id="nwSamples">Delete the samples</button></div>` : ""}
         <div class="card" style="padding:.4rem"><div class="table-wrap"><table class="nw-table">
           <tr><th></th><th>Article</th><th>Category</th><th>Status</th><th>Date</th><th>From</th><th></th></tr>
           ${rows.slice(0, shown).map(a => { const [k, t] = state(a); return `<tr>
             <td class="nw-cover">${a.image ? `<img src="${esc(a.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span aria-hidden="true">📰</span>`}</td>
             <td><a href="#/article/${esc(a.id)}"><b>${esc(a.title)}</b></a> <span title="Language">${flag(a.lang)}</span><br><span class="small muted nw-sum">${esc(a.summary)}</span></td>
             <td class="small">${esc(a.cat)}</td>
-            <td><span class="tag ${k === "pub" ? "free" : ""}">${t}</span></td>
+            <td>${pub(a) ? `<span class="tag ${k === "pub" ? "free" : ""}">${t}</span>` : flow.tag("news", a.id, false)}</td>
             <td class="small" style="white-space:nowrap">${day(a.date)}</td>
             <td class="small">${origin(a)}</td>
-            <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="#/article/${esc(a.id)}">Edit</a>
-              <button type="button" class="ghost small" data-pub="${esc(a.id)}">${a.status === "published" ? "Unpublish" : "Publish"}</button>
+            <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="#/article/${esc(a.id)}">${flow.canChange(pub(a)) ? "Edit" : "Open"}</a>
+              ${admin ? `<button type="button" class="ghost small" data-pub="${esc(a.id)}">${a.status === "published" ? "Unpublish" : "Publish"}</button>`
+                : !pub(a) && !asked(a) ? `<button type="button" class="small" data-ask="${esc(a.id)}">Ask to publish</button>` : ""}
               <a class="btn ghost small" href="/news/${esc(a.id)}" target="_blank" rel="noopener">View ↗</a>
-              <button type="button" class="ghost small danger-text" data-del="${esc(a.id)}">Delete</button></td></tr>`; }).join("")
+              ${flow.canChange(pub(a)) ? `<button type="button" class="ghost small danger-text" data-del="${esc(a.id)}">Delete</button>` : ""}</td></tr>`; }).join("")
             || `<tr><td colspan="7" class="muted small">${arts.length ? "No article matches." : "No article yet. Write one, or connect a tool or a news feed."}</td></tr>`}
         </table></div>
         ${rows.length > shown ? `<p style="text-align:center"><button type="button" class="ghost" id="nwMore">Show more (${rows.length - shown})</button></p>` : ""}</div>`;
       const refilter = () => { shown = 50; drawArticles(); };
       $("nwQ").oninput = e => { filt.q = e.target.value; const pos = e.target.selectionStart; refilter(); $("nwQ").focus(); $("nwQ").setSelectionRange(pos, pos); };
       $("nwS").onchange = e => { filt.status = e.target.value; refilter(); };
-      $("nwHome").onchange = async e => {
+      el.querySelectorAll("[data-ask]").forEach(b => b.onclick = async () => { b.disabled = true; if (await flow.ask("news", b.dataset.ask)) drawArticles(); else b.disabled = false; });
+      if ($("nwHome")) $("nwHome").onchange = async e => {
         try { take(await A().api("POST", "/api/admin/news", { homeCount:+e.target.value })); toast("Home page updated"); } catch(err){ toast(err.message); }
         drawArticles();
       };
@@ -295,6 +299,7 @@ window.AdminNews = (function(){
           <a class="btn ghost" id="arView" target="_blank" rel="noopener">Preview ↗</a>
           <button type="button" class="ghost" id="arSave">Save</button><button type="button" id="arPub"></button></div>
         <div id="ceMsg" class="small" role="status"></div>
+        <div id="arAppr" class="appr-box"></div>
       </div>
       <div class="nw-edit">
         <section class="card ce-lesson">
@@ -335,8 +340,17 @@ window.AdminNews = (function(){
       $("arTitle").textContent = a.title.trim() || (origId ? "Article" : "New article");
       const [k, t] = state(a);
       $("arStatus").innerHTML = `<span class="tag ${k === "pub" ? "free" : ""}">${t}</span> ${dirty ? `<span class="unsaved">Unsaved changes</span>` : `<span class="muted">All changes saved</span>`}`;
-      $("arPub").textContent = a.status === "published" ? "Unpublish" : a.date > today ? "Schedule" : "Publish";
+      const admin = A().isAdmin(), flow = window.AXflow, live = saved.status === "published", req = origId && A().approval("news", origId);
+      // an editor never publishes: "Ask to publish" (saves the draft first); a published article is not theirs to change
+      $("arPub").textContent = admin ? (a.status === "published" ? "Unpublish" : req && req.state === "pending" ? (a.date > today ? "Approve and schedule" : "Approve and publish") : a.date > today ? "Schedule" : "Publish")
+        : req && req.state === "pending" && !dirty ? "Waiting for approval" : req ? "Ask again" : "Ask to publish";
       $("arPub").className = a.status === "published" ? "ghost" : "";
+      $("arPub").hidden = !admin && live;
+      $("arPub").disabled = !admin && !!req && req.state === "pending" && !dirty;
+      $("arSave").hidden = !flow.canChange(live);
+      $("arDel").hidden = !origId || !flow.canChange(live);
+      $("arAppr").innerHTML = flow.bar("news", origId, live);
+      flow.bindBar($("arAppr"), "news", origId, status);
       $("arView").hidden = !origId; $("arView").href = `/news/${origId}`;
       // a published article is dated today or later; one that is already published may keep its own date
       $("arDate").min = saved.status === "published" && saved.date < today ? saved.date : today;
@@ -393,14 +407,20 @@ window.AdminNews = (function(){
         history.replaceState(null, "", "#/article/" + origId); guard();
         if (a.html !== html){ ed.destroy(); ed = AXRich.editor($("rteHost"), a.html, { upload: A().upload }); ed.onChange(touch); }
         $("arSum").value = a.summary; $("arId").value = a.id;
-        $("arDel").hidden = false; status();
-        say(a.status !== "published" ? "Saved as a draft: only admins can open it." : a.date > today ? `Saved. Visitors see it from ${day(a.date)}.` : "Saved. It is on the News page.", "ok-text");
+        await A().loadApprovals();
+        status();
+        say(a.status !== "published" ? (A().isAdmin() ? "Saved as a draft: only admins can open it." : "Saved as a draft.") : a.date > today ? `Saved. Visitors see it from ${day(a.date)}.` : "Saved. It is on the News page.", "ok-text");
 
       } catch(e){ say(e.message, "bad-text"); }
       btns.forEach(b => b.disabled = false);
     }
     $("arSave").onclick = () => save(a.status);
-    $("arPub").onclick = () => {
+    $("arPub").onclick = async () => {
+      if (!A().isAdmin()){   // an editor: save the draft, then ask an admin to publish it
+        await save("draft");
+        if (!dirty && origId && await window.AXflow.ask("news", origId)) status();
+        return;
+      }
       if (a.status === "published"){ if (confirm("Unpublish this article? Visitors can no longer open it.")) save("draft"); return; }
       if (a.date < today){ a.date = $("arDate").value = today; }   // published today at the earliest
       save("published");

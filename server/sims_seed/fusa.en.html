@@ -16,6 +16,7 @@
 :root,[data-theme="dark"]{--bg:#1C232D; --bg2:#232B37; --card:#28323F; --card2:#2F3A48; --line:#3A4757;
   --ink:#ECF2F5; --muted:#9DAEBB; --teal:#1DE9C3; --green:#1EDB86; --amber:#F2B53A;
   --red:#F0675A; --blue:#5AA8F0; --violet:#B99CF6;
+  --pink:#F27BB4; --orange:#F5934E; --indigo:#8E9BFF; --cyan:#4FD3E8;
   --on-accent:#0D1A1A; --accent-hover:#7FF5DD; --topbar:rgba(28,35,45,.92);
   --grid:#35414F; --base:#4C5A6B; --screen:#141A22; --screen-line:#1F2833; --shadow:rgba(0,0,0,.4);
   --teal-soft:rgba(29,233,195,.12); --backdrop:rgba(5,10,15,.65);
@@ -24,6 +25,7 @@
 [data-theme="light"]{--bg:#F4F6F9; --bg2:#E9EEF3; --card:#FFFFFF; --card2:#F0F3F7; --line:#D2DBE4;
   --ink:#16202A; --muted:#526070; --teal:#08806B; --green:#12804B; --amber:#9A6200;
   --red:#C0392B; --blue:#1F6FBF; --violet:#6A44B5;
+  --pink:#B8336E; --orange:#B4501A; --indigo:#3F4FB8; --cyan:#0B7C93;
   --on-accent:#FFFFFF; --accent-hover:#06604F; --topbar:rgba(255,255,255,.92);
   --grid:#E1E7EE; --base:#AEB9C5; --screen:#EEF2F6; --screen-line:#DDE4EB; --shadow:rgba(20,32,42,.14);
   --teal-soft:rgba(8,128,107,.1); --backdrop:rgba(20,32,42,.45);
@@ -34,6 +36,9 @@
 @keyframes ax-spin{from{transform:rotate(-90deg) scale(.6);opacity:.3}to{transform:none;opacity:1}}
 *,*::before,*::after{box-sizing:border-box}
 html{scroll-behavior:smooth;scrollbar-gutter:stable}
+@media (min-width:700px){
+html{font-size:87.5%}
+}
 body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:"Archivo",system-ui,"Segoe UI",sans-serif;font-size:1rem;line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
 main{flex:1;outline:none}
 main:focus,main:focus-visible{outline:none}
@@ -109,7 +114,6 @@ label.check{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);f
 .ecu-box{fill:var(--card2);stroke:var(--line);stroke-width:2}
 .ecu-box.off{stroke:var(--red);stroke-dasharray:6 4}
 .ecu-box.busoff{stroke:var(--red)}
-.compare td:not(:first-child),.compare th:not(:first-child){text-align:center}
 @media (prefers-reduced-motion:reduce){
 *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
 }
@@ -121,6 +125,8 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 @keyframes cm-in{from{background:var(--teal-soft)}to{background:transparent}}
 @keyframes cm-hl{0%,60%{background:var(--teal-soft);box-shadow:0 0 0 .35rem var(--teal-soft)}100%{background:transparent;box-shadow:0 0 0 .35rem transparent}}
 .stat small{font-size:.55em;color:var(--muted);font-weight:700}
+@keyframes cmFlash{0%,40%{box-shadow:0 0 0 3px var(--teal)}100%{box-shadow:0 0 0 0 transparent}}
+section > .notice:first-child{margin-top:0}
 </style>
 <style>
   /* inside the platform's page: no background or margin of its own */
@@ -128,9 +134,10 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
   .sim-panel{box-shadow:none!important}
 </style>
 <script>
-  // light or dark like the platform (the panel itself keeps its dark instrument look)
+  // light or dark like the platform, the page and its panel (js/sim-frame.js also switches .sim-panel)
   (function(){
-    var ax = window.AUTOLAXY, set = function(t){ document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark"); };
+    var ax = window.AUTOLAXY, set = function(t){ t = t === "light" ? "light" : "dark"; document.documentElement.setAttribute("data-theme", t);
+      var p = document.getElementById("sim"); if (p) p.setAttribute("data-theme", t); };
     if (ax){ set(ax.theme); ax.on(function(e){ set(e.theme); }); }
   })();
 </script>

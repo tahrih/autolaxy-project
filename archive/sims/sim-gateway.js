@@ -27,7 +27,7 @@
     { node:"ECM", msg:"ClimateReq",  why:"to raise idle speed when the A/C compressor runs" },
     { node:"ABS", msg:"DoorStatus",  why:"(not needed — a trap: routing it wastes bandwidth)", trap:true }
   ];
-  let root, R, raf, last, pulses = [];
+  let root, R, raf, last, pulses = [], running = false;   // traffic moves once the learner presses Start
 
   const frameBits = dlc => (47 + 8*dlc) * 1.12;
   function loads(){
@@ -63,6 +63,7 @@
     <text x="705" y="175" text-anchor="middle" fill="#9DAEBB" font-size="11" id="gwCount"></text>
     <g id="gPulses"></g>
   </svg>
+  <div class="row" style="margin-top:.5rem"><button class="small" id="gRun">▶ Start traffic</button></div>
   <div class="card" style="margin-top:1rem">
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">Routing table</h3><button class="small" id="gAdd">+ Add route</button></div>
     <table class="small" style="margin-top:.6rem"><thead><tr><th>On</th><th>Message</th><th>From</th><th>To</th><th>Frames/s</th><th></th></tr></thead><tbody id="gRows"></tbody></table>
@@ -75,6 +76,7 @@
     <table class="small"><tr><th>ID</th><th>Name</th><th>Bus</th><th>Cycle</th></tr>
     ${MSGS.map(m => `<tr><td class="mono">0x${hex(m.id)}</td><td>${m.name}</td><td>${BUSES[m.bus].name.split(" ")[0]}</td><td>${m.cycle} ms</td></tr>`).join("")}</table></div>
 </div></div>`;
+    root.querySelector("#gRun").onclick = e => { running = !running; e.target.textContent = running ? "⏸ Pause traffic" : "▶ Start traffic"; };
     root.querySelector("#gAdd").onclick = () => { R.push({ id:MSGS[0].id, to:"BODY", on:true }); rows(); };
     rows();
   }
@@ -121,7 +123,7 @@
     const routed = R.filter(r => r.on).reduce((n, r) => n + 1000/MSGS.find(x => x.id === r.id).cycle, 0);
     root.querySelector("#gwCount").textContent = `${routed} frames/s routed`;
     // visual pulses: a frame occasionally travels from a node, through the gateway
-    if (Math.random() < dt/120){
+    if (running && Math.random() < dt/120){
       const m = MSGS[Math.floor(Math.random()*MSGS.length)], n = NODES.find(x => x.k === m.from);
       const r = R.find(x => x.on && x.id === m.id);
       pulses.push({ x0:n.x, bus:m.bus, routed:!!r, t:now });
@@ -140,7 +142,7 @@
   }
 
   window.GatewaySim = {
-    mount(el){ root = el; R = []; pulses = []; last = 0; render(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); },
+    mount(el){ root = el; R = []; pulses = []; last = 0; running = false; render(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); },
     unmount(){ cancelAnimationFrame(raf); root = null; }
   };
 })();

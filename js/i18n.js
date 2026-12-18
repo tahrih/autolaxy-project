@@ -1,6 +1,7 @@
-/* Interface languages for the platform: English, Spanish, French, German.
+/* Interface languages for the platform and the admin site: English, Spanish, French, German.
    The pages are written in English; this translates what they display, using the table in js/i18n-strings.js
-   (window.AX_TR: "English text" -> [Spanish, French, German]; "{0}" marks a variable part).
+   (window.AX_TR: "English text" -> [Spanish, French, German]; "{0}" marks a variable part). The admin site adds its
+   own texts from js/i18n-admin.js and sets <html data-i18n-noreserve> (no reserved heights).
    A MutationObserver translates everything that appears on the page, including updates by the simulators.
    Not translated: anything inside [translate="no"], .rich (lesson content), editable areas and form values.
    Course content is not translated here: admins write each language version of a course themselves. */
@@ -151,6 +152,7 @@
   }
   function reserve(){
     if (!window.AX_TR || document.readyState === "loading") return;   // loaded in <head>: DOMContentLoaded asks again
+    if (document.documentElement.hasAttribute("data-i18n-noreserve")) return;   // the admin site: editors and long tables, no reserved heights
     obs.disconnect();
     try { document.querySelectorAll(BLOCK_ROOTS).forEach(reserveIn); }
     finally { obs.takeRecords(); obs.observe(document.body, OBSERVE); }

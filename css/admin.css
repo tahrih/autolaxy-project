@@ -1,7 +1,9 @@
 /* AUTOLAXY admin site (admin.html) — layout, course editor and Word-style editor. Loaded after style.css. */
 .admin-body{background:var(--bg)}
 .adm-layout{display:grid;grid-template-columns:15rem minmax(0,1fr);min-height:100vh}
-.adm-side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:1rem;padding:1rem .8rem;background:var(--bg2);border-right:1px solid var(--line)}
+.adm-side{position:sticky;top:0;z-index:30;height:100vh;display:flex;flex-direction:column;gap:1rem;padding:1rem .8rem;background:var(--bg2);border-right:1px solid var(--line)}   /* z-index: its pop-ups (the language list) stay above the page */
+.adm-top{display:flex;align-items:center;justify-content:space-between;gap:.4rem}
+.adm-top .nt-panel{right:auto;left:-.4rem}   /* the bell's list opens over the page, from the sidebar */
 .adm-brand{display:flex;align-items:center;gap:.6rem;text-decoration:none;color:var(--ink);font-weight:800;letter-spacing:.04em;padding:.2rem .4rem}
 .adm-brand img{border-radius:8px}
 .adm-brand small{display:block;font-size:.72rem;font-weight:700;letter-spacing:.12em;color:var(--teal);text-transform:uppercase}
@@ -10,13 +12,26 @@
 .adm-nav a:hover{background:var(--card);color:var(--ink)}
 .adm-nav a.on{background:var(--card);color:var(--teal);box-shadow:inset 3px 0 0 var(--teal)}
 .adm-side-foot{margin-top:auto;display:grid;gap:.5rem;word-break:break-all}
+/* one row: the platform link, the language and light/dark; the language list opens upwards, inside the sidebar */
+.adm-prefs{display:flex;align-items:center;gap:.25rem;word-break:normal}
+.adm-open{display:block;min-width:0;margin-right:auto;padding:.3rem .55rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}   /* a long translation ends in … */
+.adm-prefs .lang-btn{padding:0 .35rem;flex:0 0 auto}
+.adm-prefs .lang-btn .chev{display:none}
+.adm-prefs .theme-btn{min-width:32px;padding:0 .4rem;flex:0 0 auto}
+/* Sign out: quiet like the menu links above it, red when pointed at, selected with the keyboard or pressed */
+.adm-out{display:flex;width:100%;gap:.6rem;align-items:center;padding:.55rem .7rem;border-radius:8px;background:transparent;color:var(--muted);font-weight:600;border:1px solid var(--line);transition:color .15s,background-color .15s,border-color .15s}
+.adm-out[hidden]{display:none}
+.adm-out .ax-ic{width:1.15rem;height:1.15rem}
+.adm-out:hover,.adm-out:focus-visible,.adm-out:active{color:var(--red);border-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent);filter:none}
+.adm-out:focus-visible{outline:2px solid var(--red);outline-offset:2px}
 .adm-main{padding:0 2rem 3rem;min-width:0}
 @media (max-width:820px){
   .adm-layout{grid-template-columns:minmax(0,1fr)}
-  .adm-side{position:static;height:auto;min-width:0;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.6rem;border-right:0;border-bottom:1px solid var(--line)}
+  .adm-side{position:relative;height:auto;min-width:0;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.6rem;border-right:0;border-bottom:1px solid var(--line)}
   .adm-nav{flex:1 1 100%;min-width:0;display:flex;flex-wrap:wrap;gap:.2rem}
   .adm-nav a{white-space:nowrap}
   .adm-side-foot{margin:0;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+  .adm-out{width:auto}
   .adm-main{padding:0 1rem 2rem}
 }
 .danger-text{color:var(--red)!important}
@@ -249,6 +264,8 @@ input.faq-ed-q{font-weight:700}
 .cma-f.wide{grid-column:1/-1}
 .cma-f > label,.cma-emo legend{font-weight:600;font-size:.88rem;margin:0}
 .cma-f input,.cma-f select,.cma-f textarea{width:100%;margin:0}
+.cma-f .cma-check input{width:auto;flex:0 0 auto}
+.cma-f > .cma-check{font-weight:500}
 @media (max-width:700px){.cma-fields{grid-template-columns:minmax(0,1fr)} .cma-color-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cma-ann{max-width:38rem}
 .cma-ann-post{border:1px solid var(--line);border-left:3px solid var(--teal);border-radius:var(--radius-sm);padding:.8rem 1rem;background:var(--bg2);display:flex;flex-direction:column;gap:.3rem}
@@ -309,3 +326,47 @@ input.faq-ed-q{font-weight:700}
 .soc-preview .foot-social{margin:0 0 0 -.25rem}
 @media (max-width:900px){.soc-layout{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:560px){.soc-row{grid-template-columns:auto minmax(0,1fr)}.soc-ic{display:none}.soc-act{grid-column:1/-1;justify-content:flex-end}}
+
+/* editors' work and the admins' approval (js/admin.js AXflow): the banner of an editor page, the status tags, the role window */
+.appr-box{flex-basis:100%}
+.appr-box:empty{display:none}
+.appr-bar{margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .5rem;font-size:.92rem}
+.appr-bar.warn{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent)}
+.appr-bar button{margin-left:auto}
+.appr-bar .rq-thread{flex:1 1 100%;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));max-width:56rem}   /* the note and the editor's answer on a line of their own */
+.tag.bad{color:var(--red);border-color:currentColor}
+.role-opts{border:0;padding:0;margin:.6rem 0 0;display:grid;gap:.5rem}
+.cm-dialog .role-opt{display:flex;gap:.6rem;align-items:flex-start;margin:0!important;padding:.6rem .7rem;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.role-opt:has(input:checked){border-color:var(--teal);background:color-mix(in srgb,var(--teal) 8%,transparent)}
+.role-opt input{margin-top:.2rem}
+.role-opt>span{display:flex;flex-direction:column;gap:.15rem}
+.role-rights{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;padding:0 .7rem 0 2.2rem}
+.role-rights label{margin:0!important}
+.role-rights.off{opacity:.5}
+.adm-nav a[hidden]{display:none}
+/* editors' requests to publish: Approvals (admins) and My requests (editors), js/admin.js */
+.rq-part{margin-bottom:1rem}
+.rq-part h3 .tag{vertical-align:middle;margin-left:.3rem}
+.rq-item{padding:.9rem 1rem;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-top:.7rem}
+.rq-item.is-changes{border-left:4px solid var(--red)}
+.rq-item.is-pending{border-left:4px solid var(--amber)}
+.rq-item.is-approved{border-left:4px solid var(--green)}
+.rq-top{display:flex;justify-content:space-between;align-items:flex-start;gap:.8rem;flex-wrap:wrap}
+.rq-top h4{margin:.15rem 0 0;font-size:1.05rem}
+.rq-note{margin:.5rem 0 0;padding:.55rem .75rem;border-radius:8px;background:color-mix(in srgb,var(--red) 8%,transparent);border:1px solid color-mix(in srgb,var(--red) 25%,transparent);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);font-size:.9rem;max-width:40rem}
+.rq-log{margin-top:.5rem}
+.rq-log summary{cursor:pointer;color:var(--teal);width:max-content}
+.rq-log ol{list-style:none;margin:.4rem 0 0;padding:0 0 0 .8rem;border-left:2px solid var(--line);display:grid;gap:.45rem}
+.rq-step .rq-note{margin-top:.3rem}
+.rq-step.is-approved .rq-what{color:var(--green);font-weight:600}
+.rq-step.is-deleted .rq-what,.rq-step.is-back .rq-what{color:var(--red);font-weight:600}
+tr.rq-hit td{background:color-mix(in srgb,var(--teal) 9%,transparent)}
+.rq-item.rq-hit{box-shadow:0 0 0 2px var(--teal)}
+.rq-note.rq-reply{background:color-mix(in srgb,var(--teal) 8%,transparent);border-color:color-mix(in srgb,var(--teal) 30%,transparent)}
+.rq-thread{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.4rem 1rem;margin-top:.6rem;text-align:left}
+.rq-thread .rq-note{margin-top:.2rem}
+td .rq-thread{grid-template-columns:minmax(0,1fr);min-width:16rem}
+.rp-dialog{max-width:34rem}
+.rp-quick{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.4rem}
+.rp-chip{padding:.25rem .7rem;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);font-size:.82rem;font-weight:600;cursor:pointer}
+.rp-chip:hover,.rp-chip:focus-visible{border-color:var(--teal);color:var(--teal)}

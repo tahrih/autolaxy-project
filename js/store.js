@@ -146,6 +146,10 @@
     forget(email){ try { localStorage.removeItem("autolaxy:v1:" + email); } catch(e){} },
     account: () => account,
     isAdmin: () => !!(account && account.admin),
+    // given by the admins (server/roles.py): read only (learns, posts nothing), or editor of parts of the admin site
+    readOnly: () => !!(account && account.readOnly),
+    canEdit: right => !!(account && (account.admin || (account.editor || []).includes(right))),
+    isStaff: () => !!(account && (account.admin || (account.editor || []).length)),
     hasFullAccess: () => !!(account && account.fullAccess),
     isPremium: () => S.hasFullAccess() || state.plan === "premium" || state.plan === "pro",
     addPoints(n, why){

@@ -21,7 +21,7 @@
   const IC = {
     profile: svg('<circle cx="12" cy="8.2" r="3.8"/><path d="M4.5 20.2c.9-3.7 3.9-5.6 7.5-5.6s6.6 1.9 7.5 5.6"/>'),
     dashboard: svg('<rect x="3.5" y="3.5" width="7" height="8.5" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"/><rect x="3.5" y="15" width="7" height="5.5" rx="1.5"/>'),
-    settings: svg('<circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.9 1.9M16.6 16.6l1.9 1.9M5.5 18.5l1.9-1.9M16.6 7.4l1.9-1.9"/>'),
+    settings: svg('<path d="M18.83 9.43 L21.41 10.09 L21.41 13.91 L18.83 14.57 L18.65 15.01 L20.00 17.30 L17.30 20.00 L15.01 18.65 L14.57 18.83 L13.91 21.41 L10.09 21.41 L9.43 18.83 L8.99 18.65 L6.70 20.00 L4.00 17.30 L5.35 15.01 L5.17 14.57 L2.59 13.91 L2.59 10.09 L5.17 9.43 L5.35 8.99 L4.00 6.70 L6.70 4.00 L8.99 5.35 L9.43 5.17 L10.09 2.59 L13.91 2.59 L14.57 5.17 L15.01 5.35 L17.30 4.00 L20.00 6.70 L18.65 8.99z"/><circle cx="12" cy="12" r="3"/>'),   // a gear
     help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2 1c0 1.8-2.6 2.3-2.6 4"/><path d="M12 17.4v.2"/>'),
     admin: svg('<path d="M12 3 4.5 6v5.5c0 4.4 3.1 8.2 7.5 9.5 4.4-1.3 7.5-5.1 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.3 10"/>'),
     out: svg('<path d="M14 4.5h4.2a1.8 1.8 0 0 1 1.8 1.8v11.4a1.8 1.8 0 0 1-1.8 1.8H14"/><path d="M10 8 6 12l4 4M6 12h9.5"/>'),
@@ -74,7 +74,7 @@
         ${item(base + "dashboard", "dashboard", "Dashboard")}
         ${item(base + "settings", "settings", "Settings")}
         ${item(base + "help", "help", "Help")}
-        ${me.admin ? item("/admin.html", "admin", "Admin area ↗", ' target="_blank" rel="noopener"') : ""}
+        ${me.admin || me.staff ? item("/admin.html", "admin", "Admin area ↗", ' target="_blank" rel="noopener"') : ""}
       </div>
       <div class="um-list um-foot" role="none"><button type="button" role="menuitem" class="um-item um-out">${IC.out}<span>${esc(T("Sign out"))}</span></button></div>`;
   }

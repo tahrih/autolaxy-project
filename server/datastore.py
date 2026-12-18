@@ -376,25 +376,58 @@ IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87
 MAX_SKILLS = 6  # per course; also in js/admin.js
 MAX_BIO, MAX_DESC = 160, 3000  # card text and course-page description, per language; also in js/admin.js
 IMAGE_URL_RE = re.compile(r"/uploads/[A-Za-z0-9-]+\.(png|jpg|gif|webp)")
-MAX_IMAGE, MAX_PDF = 8 * 1024 * 1024, 25 * 1024 * 1024
+MAX_IMAGE, MAX_PDF, MAX_LESSON_HTML = 8 * 1024 * 1024, 25 * 1024 * 1024, 10 * 1024 * 1024   # HTML: also in js/richtext.js
+UPLOAD_HTML_RE = re.compile(r"/uploads/([\w.-]+\.html)", re.A)
 
 
-def save_upload(data):
-    """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name."""
-    ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
+def _html_bytes(data):
+    """An interactive HTML file of a lesson (js/richtext.js), stored as UTF-8. It has no signature like the other types:
+    it must be text with tags in it."""
+    if len(data) > MAX_LESSON_HTML:
+        raise ValueError(f"The HTML file can be at most {MAX_LESSON_HTML // (1024 * 1024)} MB.")
+    if b"\x00" in data:
+        raise ValueError("This is not an HTML file.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")   # saved by an older editor in the Windows encoding
+    if not re.search(r"<(!doctype\b|[a-z][a-z0-9-]*[\s>/])", text, re.I):
+        raise ValueError("This is not an HTML file.")
+    return text.encode("utf-8")
+
+
+def save_upload(data, html=False):
+    """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name.
+    html=True (admins' lesson editor only): an HTML file, served in a sandbox (server.py send_upload_html)."""
+    ext = None
+    if html:
+        data, ext = _html_bytes(data), "html"
+    if not ext:
+        ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
     if not ext and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         ext = "webp"
     if not ext and data.startswith(b"%PDF-"):
         ext = "pdf"
     if not ext:
-        raise ValueError("Only PNG, JPEG, GIF or WebP images and PDF files can be uploaded.")
-    if ext != "pdf" and len(data) > MAX_IMAGE:
+        if re.match(rb"\s*(\xef\xbb\xbf)?\s*<(!doctype|html|head|body)\b", data[:2000], re.I):
+            raise ValueError("HTML files can be added to a lesson with the editor's HTML button.")
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    if ext not in ("pdf", "html") and len(data) > MAX_IMAGE:
         raise ValueError("Images can be at most 8 MB.")
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     name = f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(data)
     return "/uploads/" + name
+
+
+def upload_html(name):
+    """The text of an uploaded HTML file (name as in UPLOAD_HTML_RE), or None."""
+    try:
+        with open(os.path.join(UPLOAD_DIR, name), "rb") as f:
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def _chapter_quizzes(ch):

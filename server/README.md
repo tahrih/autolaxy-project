@@ -22,6 +22,17 @@ Open `server/config.json` and put the e-mail address you sign in with in `admins
 "admins": ["your.name@gmail.com"],
 ```
 
+The server keeps admins only as one-way hashes: as soon as it reads the file (within seconds, no restart needed) it moves the address into `admin_hashes` (scrypt with a salt of its own) and empties `admins` again, so `config.json` never shows who the admins are. The hashes cannot be turned back into addresses; the server only checks "is the person signing in one of them?". To manage admins from a terminal in the project folder:
+
+```powershell
+python server/admins.py list               # how many admins, and which members who signed in they are
+python server/admins.py add name@gmail.com
+python server/admins.py remove name@gmail.com
+python server/admins.py check name@gmail.com
+```
+
+Removing an admin needs their address (the hash alone does not say whose it is). Deleting the whole `admin_hashes` block removes every admin.
+
 Admins always have full access. The admin site is separate from the platform: http://localhost:8000/admin.html (or the **Admin area ↗** button on your profile page). Sign in on the platform first. It has these sections:
 
 | Section | What you can do |
@@ -62,7 +73,7 @@ Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.
 - **One notes folder per course**: each lesson has one box for notes. All notes and bookmarks of a course are in one folder, shown under the box and in the profile, and members can download it as a PDF.
 - **Progress on every device**: course progress, points, badges, lesson notes and bookmarks are saved on the server and merged, so a member finds the same state on their phone and their laptop.
 - **Certificates anyone can check**: the server grades the final exam and issues the certificate with an ID like `AX-7KQ2-M9XD`. The certificate shows a check link (`/#/verify/AX-…`) that an employer can open; the footer of every page also links to the check page.
-- **A shared community**: every member sees the same discussions. Authors and admins can delete posts (the admin sees a Delete button on every post).
+- **A shared community**: every member sees the same discussions. Authors and admins can delete posts (the admin sees a Delete button on every post). A member joins a community before posting or answering in it. Each community's editor (admin site, Community › Communities › Edit) has *Members who did not join can read its posts*: ticked (the default), everyone reads it; unticked, only its members (and admins) do, and the others see its name and the Join button.
 - **Ratings and reviews**: members who finished a course can give it 1–5 stars and a review; the average shows on the course card. Admins can delete any review.
 - **Community moderation** (admin site, Community): posts and answers with a link, or with a banned word, wait in the review queue until you approve or reject them; members report posts (a post reported by 3 members is hidden until you decide); you can pin, close, move or remove posts, restrict a member for a time or for good, trust a member (their links are not held), manage the communities and accept the ones members propose. The Settings tab holds the banned words, the always-allowed sites and the community rules.
 - **Their own data**: on the profile page, members can download everything kept about them (a JSON file) or delete their account. Deleting removes the account, progress, certificates and reviews; community posts stay, shown as written by a deleted member (their votes, follows, memberships and reports are removed); the e-mail is removed from the visit log and coupon records.
@@ -73,6 +84,26 @@ The 14 courses that were built into earlier versions are kept in `archive/` (not
 **About the statistics:** each browser gets a random ID, and the server records which pages and features it uses. No IP addresses are stored. Signed-in members' activity is linked to their e-mail. If the site goes public, mention this in your privacy policy.
 
 ---
+
+### Roles: read-only members and editors
+
+In **Users & access**, the **Role** column has a *Change…* button for every member (not for the admins):
+
+- **Member**: the normal case.
+- **Read only**: the member learns (courses, simulators, quizzes, exams, certificates, private notes) but cannot post in the community, comment on or like the news, or write reviews. The platform tells them so where they would post.
+- **Editor**: the member also gets the admin site, with only the parts you tick (Courses, Simulators, News). Editors write drafts and click **Ask to publish**; they cannot publish, change or delete what is published, choose the home page, order the simulators or touch the API keys and news feeds.
+
+**Deleting an account**: the *Delete account…* link under each member (not the admins) deletes it for good after you type their e-mail address: profile, progress, certificates, reviews, role and full access; their community posts and news comments stay, shown as written by a deleted member. With `service_role_key` in `config.json` their Supabase sign-in is removed too; otherwise the admin site tells you to remove it in the Supabase dashboard (Authentication › Users).
+
+Requests wait on the **Approvals** page (the number next to it in the sidebar). Open one to check it: publishing it with the normal Publish button is your approval; **Send back…** returns it to the editor with a note saying what to change. Only the admins of `config.json` can approve.
+
+**Answering a note.** After a send-back, the editor can only ask again with an answer to your note: what they changed, or why they did not change something. You see your note and their answer side by side (in Approvals and at the top of the item's page) and decide: publish it as it is, or send it back again.
+
+**Notifications.** When an editor asks, every admin gets a notification (the bell, on the platform and in the admin
+site's sidebar); clicking it opens Approvals with that request marked. When an admin sends it back, publishes it or
+deletes it, the editor gets one too, which opens **My requests** in the admin site: what they asked, the admins'
+notes, and the history of each request (asked, sent back, approved, deleted). An admin is only told once they have
+signed in on the platform at least once (the server knows admins by their hashed address only).
 
 ## 2. Sign-in with Supabase
 

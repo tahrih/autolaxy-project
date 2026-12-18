@@ -319,9 +319,14 @@ def page(s, lang, theme, file_lang=None):
     data = raw_file(s["id"], file_lang if file_lang in LANGS and _file(s, file_lang) else pick_lang(s, lang) or "en")
     if data is None:
         return None
-    text = data.decode("utf-8", errors="replace")
     theme = "light" if theme == "light" else "dark"
-    tag = f'<script src="/js/sim-frame.js" data-lang="{lang}" data-theme="{theme}"></script>'
+    return with_frame(data.decode("utf-8", errors="replace"), f' data-lang="{lang}" data-theme="{theme}"')
+
+
+def with_frame(text, attrs=""):
+    """text with js/sim-frame.js at the top of its <head>. Also used for the HTML files of lessons (server.py
+    send_upload_html), which take the language and theme from their address (?lang=&theme=)."""
+    tag = f'<script src="/js/sim-frame.js"{attrs}></script>'
     for rx in (r"<head\b[^>]*>", r"<html\b[^>]*>", r"<!doctype[^>]*>"):  # same rule as inject() in js/admin-sims.js
         m = re.search(rx, text, re.I)
         if m:

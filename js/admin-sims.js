@@ -51,27 +51,31 @@ window.AdminSims = (function(){
     };
     function draw(){
       const sims = data.sims, n = sims.length;
+      const admin = A().isAdmin(), flow = window.AXflow;   // an editor: hidden ones only, and asks an admin to publish (AXflow)
+      const shown = s => s.published || !A().approval("sim", s.id) ? (s.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Hidden</span>`) : flow.tag("sim", s.id, false);
+      const asked = s => { const x = A().approval("sim", s.id); return x && x.state === "pending"; };
       el.innerHTML = `
         <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:1rem">
           <p class="muted" style="margin:0;max-width:48rem">Visitors see the published simulators in this order, in their language when the simulator has a file for it (otherwise the English file).</p>
           <div class="row"><a class="btn ghost" href="/assets/simulator-starter.html" download="simulator-starter.html">⬇ Starter HTML file</a><a class="btn" href="#/sim/new">＋ New simulator</a></div>
         </div>
         <div class="card" style="padding:.4rem">${n ? `<div class="table-wrap"><table>
-          <tr><th>Order</th><th>Simulator</th><th>HTML files</th><th>Access</th><th>Status</th><th>Updated</th><th></th></tr>
+          <tr>${admin ? "<th>Order</th>" : ""}<th>Simulator</th><th>HTML files</th><th>Access</th><th>Status</th><th>Updated</th><th></th></tr>
           ${sims.map((s, i) => `<tr>
-            <td style="white-space:nowrap"><button type="button" class="ghost small" data-mv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
-              <button type="button" class="ghost small" data-mv="${i}" data-d="1" ${i < n - 1 ? "" : "disabled"} aria-label="Move down">↓</button></td>
-            <td><b>${esc(s.icon)} ${esc(s.title)}</b><div class="small muted mono">#/sim/${esc(s.id)}</div></td>
+            ${admin ? `<td style="white-space:nowrap"><button type="button" class="ghost small" data-mv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
+              <button type="button" class="ghost small" data-mv="${i}" data-d="1" ${i < n - 1 ? "" : "disabled"} aria-label="Move down">↓</button></td>` : ""}
+            <td><b translate="no">${esc(s.icon)} ${esc(s.title)}</b><div class="small muted mono">#/sim/${esc(s.id)}</div></td>
             <td style="white-space:nowrap">${LANGS.map(([l]) => s.files[l] ? `<span class="tag" title="${NAME[l]} file, ${size(s.files[l].size)}">${l.toUpperCase()}</span>` : `<span class="tag sm-none" title="No ${NAME[l]} file">${l.toUpperCase()}</span>`).join(" ")}</td>
             <td>${s.free ? "Free" : "Premium"}</td>
-            <td>${s.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Hidden</span>`}</td>
+            <td>${shown(s)}</td>
             <td class="small">${day(s.updated)}</td>
             <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/sim/${esc(s.id)}" target="_blank" rel="noopener">View ↗</a>
-              <a class="btn small" href="#/sim/${esc(s.id)}">Edit</a>
-              <button type="button" class="ghost small" data-pub="${esc(s.id)}">${s.published ? "Hide" : "Publish"}</button>
-              <button type="button" class="ghost small danger-text" data-del="${esc(s.id)}">Delete</button></td></tr>`).join("")}</table></div>`
+              <a class="btn small" href="#/sim/${esc(s.id)}">${flow.canChange(s.published) ? "Edit" : "Open"}</a>
+              ${admin ? `<button type="button" class="ghost small" data-pub="${esc(s.id)}">${s.published ? "Hide" : "Publish"}</button>`
+                : !s.published && !asked(s) && s.langs.length ? `<button type="button" class="small" data-ask="${esc(s.id)}">Ask to publish</button>` : ""}
+              ${flow.canChange(s.published) ? `<button type="button" class="ghost small danger-text" data-del="${esc(s.id)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
           : `<p class="muted" style="padding:1rem">There is no simulator. <a href="#/sim/new">Add one</a>.</p>`}</div>
-        ${data.originals.length ? `<div class="card" style="margin-top:1rem"><h3 style="margin-top:0">Original simulators</h3>
+        ${data.originals.length && admin ? `<div class="card" style="margin-top:1rem"><h3 style="margin-top:0">Original simulators</h3>
           <p class="small muted">The simulators AUTOLAXY started with, that you deleted. Add one again, with its files in the four languages, at the end of the list.</p>
           <div class="row"><select id="smRestore" aria-label="Original simulator to add again">${data.originals.map(r => `<option value="${esc(r.id)}">${esc(r.icon)} ${esc(r.title)}</option>`).join("")}</select>
             <button type="button" id="smRestoreBtn">Add it again</button></div></div>` : ""}`;
@@ -88,6 +92,7 @@ window.AdminSims = (function(){
         await act("POST", "/api/admin/sims", { publish:{ id:s.id, published:true } }, "Simulator published");
         if (ans === "yes") try { await A().api("POST", "/api/admin/sims", { announce:{ id:s.id, event:"new" } }); toast("Announced in News & Announcements"); } catch(e){ toast(e.message); }
       });
+      el.querySelectorAll("[data-ask]").forEach(b => b.onclick = async () => { b.disabled = true; if (await flow.ask("sim", b.dataset.ask)) draw(); else b.disabled = false; });
       el.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
         const s = sims.find(x => x.id === b.dataset.del);
         if (!confirm(`Delete the simulator “${s.title}” and the HTML files you uploaded for it? This cannot be undone. Download the files first if you want to keep them.`)) return;
@@ -131,6 +136,7 @@ window.AdminSims = (function(){
           <a class="btn ghost" id="smView" target="_blank" rel="noopener">View ↗</a>
           <button type="button" class="ghost" id="smSave">Save</button><button type="button" id="smPub"></button></div>
         <div id="ceMsg" class="small" role="status"></div>
+        <div id="smAppr" class="appr-box"></div>
       </div>
       <div class="sm-grid">
         <section class="card" id="smMain" aria-label="Name, texts and HTML file"></section>
@@ -146,7 +152,16 @@ window.AdminSims = (function(){
       $("smTitle").textContent = s.title ? `${s.icon} ${s.title}` : "New simulator";
       $("smStatus").innerHTML = `${s.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Hidden</span>`}
         ${dirty ? `<span class="unsaved">Unsaved changes</span>` : `<span class="muted">All changes saved</span>`}`;
-      $("smPub").textContent = s.published ? "Hide" : "Publish"; $("smPub").className = s.published ? "ghost" : "";
+      const admin = A().isAdmin(), flow = window.AXflow, req = origId && A().approval("sim", origId);
+      // an editor never publishes: "Ask to publish" (saves first); a published simulator is not theirs to change
+      $("smPub").textContent = admin ? (s.published ? "Hide" : req && req.state === "pending" ? "Approve and publish" : "Publish")
+        : req && req.state === "pending" && !dirty ? "Waiting for approval" : req ? "Ask again" : "Ask to publish";
+      $("smPub").className = s.published ? "ghost" : "";
+      $("smPub").hidden = !admin && s.published;
+      $("smPub").disabled = !admin && !!req && req.state === "pending" && !dirty;
+      $("smSave").hidden = !flow.canChange(s.published);
+      $("smAppr").innerHTML = flow.bar("sim", origId, s.published);
+      flow.bindBar($("smAppr"), "sim", origId, status);
       $("smView").hidden = !origId; $("smView").href = `/#/sim/${origId}`;
     }
     const setId = v => { s.id = v; const a = $("smId"), b = $("smIdShow"); if (a) a.value = v; if (b) b.textContent = v || "…"; };
@@ -313,7 +328,7 @@ window.AdminSims = (function(){
       // published, or changed while published: announce it in News & Announcements? (server: community.announce)
       const wasLive = !!(s.published && origId && Object.keys(s.files || {}).length);
       let announce = null;
-      if (publish && (!wasLive || dirty || Object.keys(pending).length || drop.size)){
+      if (publish && A().isAdmin() && (!wasLive || dirty || Object.keys(pending).length || drop.size)){
         const ans = await AdminCommunity.askAnnounce({ kind:"sim", event:wasLive ? "update" : "new", name:s.title, desc:s.desc, told:null, publishing:!s.published });
         if (!ans) return say("Not saved.");
         if (ans === "yes") announce = wasLive ? "update" : "new";
@@ -333,15 +348,24 @@ window.AdminSims = (function(){
         }
         take(r);
         s = copyOf(r.sims.find(x => x.id === sid)); dirty = false;
+        await A().loadApprovals();
         if (announce) await post({ announce:{ id:sid, event:announce } });
-        draw(); say((s.published ? "Saved. Visitors see it on the Simulators page." : "Saved. The simulator is hidden: only admins can open it.")
+        draw(); say((s.published ? "Saved. Visitors see it on the Simulators page." : A().isAdmin() ? "Saved. The simulator is hidden: only admins can open it." : "Saved as a draft.")
           + (announce ? " Announced in News & Announcements." : ""), "ok-text");
       } catch(e){ say(e.message, "bad-text"); }
       btns.forEach(b => b.disabled = false);
     }
     function draw(){ main(); side(); drawPreview(); status(); }
     $("smSave").onclick = () => save(s.published);
-    $("smPub").onclick = () => { if (!s.published || confirm("Hide this simulator? Visitors can no longer open it.")) save(!s.published); };
+    $("smPub").onclick = async () => {
+      if (!A().isAdmin()){   // an editor: save the draft, then ask an admin to publish it
+        if (!["en", "es", "fr", "de"].some(hasFile)) return say("Upload an HTML file (at least the English one) first.", "bad-text");
+        await save(false);
+        if (!dirty && origId && await window.AXflow.ask("sim", origId)) status();
+        return;
+      }
+      if (!s.published || confirm("Hide this simulator? Visitors can no longer open it.")) save(!s.published);
+    };
     draw();
   }
 

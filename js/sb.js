@@ -95,6 +95,7 @@ window.AXSupa = (() => {
     const r = await sb.auth.updateUser({ password });
     if (r.error){ await signOut(); fail(r.error); }
     sessionStorage.setItem(METHOD, "email");
+    sessionStorage.setItem("ax_pwnew", "1");   // bridge(): the other devices are signed out
     return data.session;
   }
   /** The link of the confirmation e-mail (#/auth?th=…&type=email). @returns {Promise<object>} the Supabase session */
@@ -119,12 +120,12 @@ window.AXSupa = (() => {
   }
   /** Hands the Supabase session to the server, which opens the platform's own; then forgets it here. @returns {Promise<Me>} */
   async function bridge(session){
-    const method = sessionStorage.getItem(METHOD) || "";
-    sessionStorage.removeItem(METHOD);
+    const method = sessionStorage.getItem(METHOD) || "", newPassword = sessionStorage.getItem("ax_pwnew") === "1";
+    sessionStorage.removeItem(METHOD); sessionStorage.removeItem("ax_pwnew");
     try {
       const r = await fetch("/auth/supabase", { method:"POST", credentials:"same-origin",
         headers:{ "X-Requested-With":"autolaxy", "Content-Type":"application/json" },
-        body: JSON.stringify({ token: session && session.access_token, method }) });
+        body: JSON.stringify({ token: session && session.access_token, method, newPassword }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ("Server error " + r.status));
       return j;

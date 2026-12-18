@@ -38,6 +38,7 @@ import unicodedata
 from datetime import datetime, timezone
 
 import datastore as ds
+import roles
 
 FILE = "community.json"
 SEED_PATH = os.path.join(ds.ROOT, "server", "forum_seed.json")
@@ -49,7 +50,10 @@ PER_PAGE, MAX_PER_PAGE = 20, 500
 REP = {"thread": 5, "reply": 2, "vote": 1, "accepted": 15}   # reputation; also told in js/app.js (help, community page)
 LEVELS = ((300, "Mentor"), (100, "Expert"), (20, "Contributor"), (0, "Newcomer"))
 TEAM = "AUTOLAXY team"
+ANON = "Anonymous member"
+JOIN_TO_READ = "Only the members of this community can read its posts. Join it to read them."   # a member who chose not to show their username on a post (create {anon: true})
 ID_RE = re.compile(r"^[a-z0-9-]{2,40}$")
+EXCERPT = 600   # characters of a post shown in the lists
 ANN = "announcements"   # the built-in community every member belongs to
 
 DEFAULT_SETTINGS = {
@@ -316,6 +320,8 @@ def _space_out(d, s, me):
             "post": s.get("post", "all"), "status": s["status"], "rules": s.get("rules", ""), "threads": n,
             "members": len(ds.read("users.json", {})) if ann else len(s.get("members", [])),
             "joined": bool(h and (ann or h in s.get("members", []))), "builtin": ann,
+            "quiet": bool(h and s["id"] in d.get("quiet", {}).get(h, [])),
+            "open": ann or s.get("open", True) is not False,
             "mine": bool(me and s.get("by") == me)}
 
 
@@ -323,22 +329,75 @@ def _visible(t, me, admin):
     return t["status"] == "published" or admin or (me and t.get("email") == me and t["status"] == "pending")
 
 
-def _person(p, rep, admins):
+# ---------------------------------------------------------------- who is shown as the author
+# Posts and answers of the staff (admins, and editors: server/roles.py) are signed by the team, without a name ("team",
+# stored when written, and checked live for older ones). A member signs with their username (their name when they have
+# none) or, if they chose it, as an anonymous member ("anon"; their answers in their own anonymous discussion too).
+# Admins still see who wrote them (realName). Reputation counts either way, but these posts are not on the member's page.
+_cache = {}
+
+
+def _cached(name, fn):
+    """users.json / roles.json read once per change: they are needed for every post shown."""
+    try:
+        m = os.stat(ds._path(name)).st_mtime_ns
+    except OSError:
+        m = 0
+    c = _cache.get((ds.DATA_DIR, name))
+    if not c or c[0] != m:
+        c = _cache[(ds.DATA_DIR, name)] = (m, fn(ds.read(name, {})))
+    return c[1]
+
+
+def _usernames():
+    return _cached("users.json", lambda u: {e: x.get("username") or "" for e, x in u.items() if isinstance(x, dict)})
+
+
+def _editors():
+    return _cached("roles.json", lambda r: {e for e, x in r.items() if isinstance(x, dict) and x.get("role") == "editor"})
+
+
+def _staff(email, admins=()):
+    return bool(email and (email in admins or email in _editors()))
+
+
+def _signed(email, admin_or_staff=False):
+    """The flags a new post or answer is stored with."""
+    return {"team": True} if admin_or_staff or _staff(email) else {}
+
+
+def _shown(p, admins=()):
+    """(the name shown, team, anonymous) of a post or an answer."""
+    if p.get("team") or _staff(p.get("email"), admins):
+        return TEAM, True, False
+    if p.get("anon"):
+        return ANON, False, True
+    return (_usernames().get(p.get("email")) or p.get("author") or ""), False, False
+
+
+def _person(p, rep, admins, admin=False):
+    name, team, anon = _shown(p, admins)
     k = p.get("email") or ("n:" + p["author"] if p.get("author") else "")
-    pts = rep.get(k, 0)
-    return {"author": p["author"], "ah": _h(p.get("email")), "rep": pts, "level": level(pts),
-            "team": bool(p.get("team") or (p.get("email") and p["email"] in admins))}
+    pts = 0 if team or anon else rep.get(k, 0)
+    out = {"author": name, "ah": "" if team or anon else _h(p.get("email")), "rep": pts, "level": "" if team or anon else level(pts),
+           "team": team, "anon": anon}
+    if admin and (team or anon) and p.get("email"):   # moderation: the admins know who wrote it
+        out["realName"] = p.get("author", "")
+    return out
 
 
 def _summary(t, me, admin, rep, admins):
     h = _h(me)
     reps = [r for r in t["replies"] if r["status"] == "published"]
     body = re.sub(r"```.*?(```|$)", " ", t["body"], flags=re.S)
-    return {"id": t["id"], "space": t["space"], "kind": t["kind"], "title": t["title"], "excerpt": re.sub(r"\s+", " ", body).strip()[:180],
+    # a good part of the post for the list (js/app.js shows up to 5 lines): spaces folded, one line break per paragraph
+    ex = re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\r\f\v]+", " ", body)).strip()
+    ex = ex if len(ex) <= EXCERPT else ex[:EXCERPT].rsplit(" ", 1)[0] + " …"
+    return {"id": t["id"], "space": t["space"], "kind": t["kind"], "title": t["title"], "excerpt": ex,
             "tags": t.get("tags", []), "t": t["t"], "last": t.get("last", t["t"]), "replies": len(reps), "votes": _votes(t),
             "voted": bool(h and h in t.get("voters", [])), "answered": any(r.get("accepted") for r in reps),
             "pinned": bool(t.get("pinned")), "locked": bool(t.get("locked")), "status": t["status"],
-            "mine": bool(me and t.get("email") == me), "auto": _auto_out(t), **_person(t, rep, admins)}
+            "mine": bool(me and t.get("email") == me), "auto": _auto_out(t), **_person(t, rep, admins, admin)}
 
 
 def _auto_out(t):
@@ -362,7 +421,8 @@ def overview(me, admin, admins):
         for p in [t] + [r for r in t["replies"] if r["status"] == "published"]:
             k = p.get("email") or "n:" + p["author"]
             names.setdefault(k, p)
-    top = sorted(((k, v) for k, v in rep.items() if k in names and k not in admins), key=lambda kv: -kv[1])[:5]
+    top = sorted(((k, v) for k, v in rep.items() if k in names and not _staff(k if "@" in k else "", admins)), key=lambda kv: -kv[1])[:5]
+    shown = lambda k: (_usernames().get(k) or ds._display_name(k)) if "@" in k else names[k]["author"]
     my = None
     if me:
         b = ban_of(d, me)
@@ -372,7 +432,7 @@ def overview(me, admin, admins):
               "muted": b and {"until": b.get("until", 0), "reason": b.get("reason", "")}}
     s = d["settings"]
     return {"spaces": spaces, "me": my, "admin": admin,
-            "top": [{"author": names[k]["author"], "ah": _h(names[k].get("email")), "rep": v, "level": level(v)} for k, v in top],
+            "top": [{"author": shown(k), "ah": _h(names[k].get("email")), "rep": v, "level": level(v)} for k, v in top],
             "stats": {"threads": len(pub), "replies": sum(1 for t in pub for r in t["replies"] if r["status"] == "published"), "members": len(people)},
             "rules": s.get("rules") or [], "linkReview": bool(s.get("linkReview")), "proposals": bool(s.get("proposals")),
             "allowDomains": s.get("allowDomains") or [], "reviewNew": bool(s.get("reviewNew")), "rep": REP}
@@ -387,9 +447,12 @@ def feed(me, admin, admins, q):
     hidden = {s["id"] for s in d["spaces"] if s["status"] == "pending" and not admin}
     joined = {s["id"] for s in d["spaces"] if h and (s["id"] == ANN or h in s.get("members", []))} if q.get("joined") == "1" else None
     words = _fold(q.get("q", "")).split()
+    closed = {s["id"] for s in d["spaces"] if not _readable(s, me, admin)}   # members only, and not one of theirs
     items = []
     for t in d["threads"]:
         if t["space"] in hidden or not _visible(t, me, admin) or (t["status"] == "removed"):
+            continue
+        if t["space"] in closed and not (me and t.get("email") == me):
             continue
         if q.get("space") and t["space"] != q["space"]:
             continue
@@ -397,10 +460,10 @@ def feed(me, admin, admins, q):
             continue
         if q.get("kind") and t["kind"] != q["kind"]:
             continue
-        if q.get("author") and _h(t.get("email")) != q["author"]:
+        if q.get("author") and (_h(t.get("email")) != q["author"] or (_shown(t, admins)[0] in (TEAM, ANON) and t.get("email") != me)):
             continue
         if words:
-            text = _fold(" ".join([t["title"], t["body"], " ".join(t.get("tags", [])), t["author"]]))
+            text = _fold(" ".join([t["title"], t["body"], " ".join(t.get("tags", [])), _shown(t, admins)[0]]))
             if not all(w in text for w in words):
                 continue
         items.append(t)
@@ -441,7 +504,7 @@ def _post_out(p, me, admin, rep, admins, reported):
     mine = bool(me and p.get("email") == me)
     out = {"id": p["id"], "body": p["body"], "t": p["t"], "edited": p.get("edited", 0), "status": p["status"],
            "votes": _votes(p), "voted": bool(h and h in p.get("voters", [])), "mine": mine,
-           "reported": p["id"] in reported, **_person(p, rep, admins)}
+           "reported": p["id"] in reported, **_person(p, rep, admins, admin)}
     if admin or mine:
         out.update(why=p.get("why", []), note=p.get("note", ""))
     if admin:
@@ -455,6 +518,8 @@ def thread_out(tid, me, admin, admins, d=None):
     if not _visible(t, me, admin) and not (me and t.get("email") == me):
         raise LookupError("This discussion does not exist (any more).")
     s = _space(d, t["space"], include_hidden=admin or (me and t.get("email") == me))
+    if not _readable(s, me, admin) and not (me and t.get("email") == me):   # only the community's banner and how to join
+        return {"id": t["id"], "membersOnly": True, "error": JOIN_TO_READ, "space": _space_out(d, s, me)}
     rep = reputation(d)
     h = _h(me)
     reported = {r["rid"] or r["tid"] for r in d["reports"] if r["by"] == h and r["tid"] == tid} if h else set()
@@ -475,12 +540,14 @@ def member(h, me, admin, admins):
     rep = reputation(d)
     u = users[email]
     pts = rep.get(email, 0)
-    replies = sum(1 for t in d["threads"] if t["status"] == "published" for r in t["replies"] if r.get("email") == email and r["status"] == "published")
-    accepted = sum(1 for t in d["threads"] if t["status"] == "published" for r in t["replies"] if r.get("email") == email and r.get("accepted"))
+    named = lambda p: p.get("email") == email and not p.get("anon") and not p.get("team")   # what is signed with their name
+    replies = sum(1 for t in d["threads"] if t["status"] == "published" for r in t["replies"] if named(r) and r["status"] == "published")
+    accepted = sum(1 for t in d["threads"] if t["status"] == "published" for r in t["replies"] if named(r) and r.get("accepted"))
     spaces = [_space_out(d, s, me) for s in d["spaces"] if h in s.get("members", []) and s["status"] == "active"]
     posts = [_summary(t, me, admin, rep, admins) for t in sorted(d["threads"], key=lambda t: -t["t"])
-             if t.get("email") == email and t["status"] == "published"][:20]
-    return {"name": u.get("name") or email.split("@")[0], "h": h, "rep": pts, "level": level(pts), "team": email in admins,
+             if (named(t) or me == email) and t.get("email") == email and t["status"] == "published"
+             and (me == email or _readable(next((x for x in d["spaces"] if x["id"] == t["space"]), {"id": ANN}), me, admin))][:20]
+    return {"name": u.get("username") or u.get("name") or email.split("@")[0], "h": h, "rep": pts, "level": level(pts), "team": _staff(email, admins),
             "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time())), "role": u.get("role", ""),
             "country": u.get("country", ""), "threads": len(posts), "replies": replies, "accepted": accepted, "spaces": spaces,
             "posts": posts, "muted": bool(admin and ban_of(d, email))}
@@ -500,14 +567,31 @@ def _text(v, n):
     return re.sub(r"\n{3,}", "\n\n", str(v or "").replace("\r", "")).strip()[:n]
 
 
+def _member_of(s, email):
+    return bool(email and (s["id"] == ANN or _h(email) in s.get("members", [])))
+
+
+def _readable(s, email, admin):
+    """Its posts can be read by its members, the admins, and everyone else only when the admins leave it open
+    (the community's "open", true unless an admin unticks "Non-members can read its posts")."""
+    return bool(admin or s["id"] == ANN or s.get("open", True) is not False or _member_of(s, email))
+
+
+def _check_read(d, t, email, admin):
+    s = next((x for x in d["spaces"] if x["id"] == t["space"]), None)
+    if s and not _readable(s, email, admin) and not (email and t.get("email") == email):
+        raise PermissionError(JOIN_TO_READ)
+
+
 def _may_post_in(d, s, email, admin):
+    """Only the members who joined a community post and answer in it (admins everywhere; News & Announcements: the team)."""
     if admin:
         return
     if s["status"] != "active":
         raise PermissionError("This community is closed: nothing new can be posted in it.")
     if s.get("post") == "admins":
         raise PermissionError("Only the AUTOLAXY team posts in this community.")
-    if s.get("post") == "members" and _h(email) not in s.get("members", []):
+    if not _member_of(s, email):
         raise PermissionError("Join this community to post in it.")
 
 
@@ -517,8 +601,10 @@ def _follow(t, email):
         t["followers"].append(h)
 
 
-def _actor(email):
-    return (ds._display_name(email), _h(email))
+def _actor(email, anon=False):
+    """(name, hashed e-mail) of who votes or accepts, for a notification, named as the community shows them."""
+    name = TEAM if _staff(email) else ANON if anon else (_usernames().get(email) or ds._display_name(email))
+    return (name, _h(email))
 
 
 def _tell_followers(d, t, r, email):
@@ -529,8 +615,44 @@ def _tell_followers(d, t, r, email):
     for fh in t.get("followers", []):
         who = by_h.get(fh)
         if who and who != r.get("email"):
-            ds._notify(notes, who, "freply", (r["author"], _h(r.get("email"))), t["id"], t["title"], r["id"], r["body"])
+            ds._notify(notes, who, "freply", (_shown(r)[0], _h(r.get("email"))), t["id"], t["title"], r["id"], r["body"])
     ds.write("notifications.json", notes)
+
+
+def _tell_members(d, t):
+    """A new post is published in a community: its members hear of it ("fpost"; News & Announcements: every member),
+    except its author and those who muted that community (d["quiet"] {hashed e-mail: [space ids]}, `quiet`)."""
+    if t.get("status") != "published":
+        return
+    sid, ann = t["space"], t["space"] == ANN
+    s = next((x for x in d["spaces"] if x["id"] == sid), None)
+    if not s:
+        return
+    members, quiet = set(s.get("members", [])), d.get("quiet", {})
+    notes = ds._notes()
+    for e, u in ds.read("users.json", {}).items():
+        h = _h(e)
+        if e == t.get("email") or sid in quiet.get(h, []) or not (h in members or (ann and u.get("role"))):
+            continue
+        ds._notify(notes, e, "fpost", (_shown(t)[0], _h(t.get("email"))), t["id"], t["title"], sid, t["body"])
+    ds.write("notifications.json", notes)
+
+
+def quiet(email, body):
+    """{space, quiet: true|false}: a member stops (or starts again) hearing of the new posts of a community."""
+    with ds.lock:
+        d = _data()
+        s = _space(d, str(body.get("space") or ""))
+        h = _h(email)
+        mine = [x for x in d.setdefault("quiet", {}).get(h, []) if x != s["id"]]
+        if body.get("quiet"):
+            mine.append(s["id"])
+        if mine:
+            d["quiet"][h] = mine
+        else:
+            d["quiet"].pop(h, None)
+        _save(d)
+        return bool(body.get("quiet"))
 
 
 def create(email, admin, body, own_host=""):
@@ -547,7 +669,8 @@ def create(email, admin, body, own_host=""):
             raise ValueError("Write a title and some details (at least 5 characters each).")
         status, why, hits = screen(d, email, title + "\n" + text, admin, own_host)
         now = _now()
-        t = {"id": ds._new_id("t"), "space": s["id"], "kind": kind, "title": title, "body": text, "tags": _clean_tags(body.get("tags")),
+        sign = _signed(email, admin) or ({"anon": True} if body.get("anon") is True else {})   # the staff sign as the team
+        t = {**sign, "id": ds._new_id("t"), "space": s["id"], "kind": kind, "title": title, "body": text, "tags": _clean_tags(body.get("tags")),
              "author": ds._author(email), "email": email, "t": now, "last": now, "edited": 0, "status": status, "why": why, "hits": hits,
              "note": "", "pinned": False, "locked": False, "base": 0, "voters": [], "followers": [_h(email)], "replies": []}
         d["threads"].insert(0, t)
@@ -555,6 +678,7 @@ def create(email, admin, body, own_host=""):
         if s["id"] != ANN and h not in s.setdefault("members", []):   # posting in a community joins it
             s["members"].append(h)
         _save(d)
+        _tell_members(d, t)   # held for review: when an admin approves it (moderate)
         return {"id": t["id"], "status": status, "why": why}
 
 
@@ -606,15 +730,16 @@ def reply(email, admin, body, own_host=""):
             raise PermissionError("This discussion is closed: no new answers.")
         if s["status"] != "active" and not admin:
             raise PermissionError("This community is closed: nothing new can be posted in it.")
-        if s.get("post") == "members" and not admin and _h(email) not in s.get("members", []):
-            raise PermissionError("Join this community to post in it.")
+        if not admin and not _member_of(s, email):
+            raise PermissionError("Join this community to answer in it.")
         if len(t["replies"]) >= MAX_REPLIES:
             raise ValueError("This discussion is full.")
         text = _text(body.get("body"), MAX_REPLY)
         if len(text) < 2:
             raise ValueError("Write your answer first.")
         status, why, hits = screen(d, email, text, admin, own_host)
-        r = {"id": ds._new_id("r"), "body": text, "author": ds._author(email), "email": email, "t": _now(), "edited": 0,
+        sign = _signed(email, admin) or ({"anon": True} if t.get("anon") and t.get("email") == email else {})   # the author stays anonymous
+        r = {**sign, "id": ds._new_id("r"), "body": text, "author": ds._author(email), "email": email, "t": _now(), "edited": 0,
              "status": status, "why": why, "hits": hits, "note": "", "accepted": False, "base": 0, "voters": []}
         t["replies"].append(r)
         _follow(t, email)
@@ -626,13 +751,14 @@ def reply(email, admin, body, own_host=""):
         return {"status": status, "why": why, "id": r["id"]}
 
 
-def vote(email, body):
+def vote(email, body, admin=False):
     """Upvote a post or a reply, or take the vote back. Not one's own."""
     with ds.lock:
         d = _data()
         if ban_of(d, email):
             raise PermissionError("You cannot post in the community at the moment.")
         t = _thread(d, str(body.get("thread") or ""))
+        _check_read(d, t, email, admin)
         p = _reply(t, body["reply"]) if body.get("reply") else t
         if p["status"] != "published" or t["status"] != "published":
             raise PermissionError("You can vote once this post is published.")
@@ -674,14 +800,15 @@ def accept(email, admin, body):
         _save(d)
         if on and r.get("email") and r["email"] != email:
             notes = ds._notes()
-            ds._notify(notes, r["email"], "faccept", _actor(email), t["id"], t["title"], r["id"], r["body"])
+            ds._notify(notes, r["email"], "faccept", _actor(email, t.get("anon") and t.get("email") == email), t["id"], t["title"], r["id"], r["body"])
             ds.write("notifications.json", notes)
 
 
-def follow(email, body):
+def follow(email, body, admin=False):
     with ds.lock:
         d = _data()
         t = _thread(d, str(body.get("thread") or ""))
+        _check_read(d, t, email, admin)
         h = _h(email)
         f = t.setdefault("followers", [])
         f.remove(h) if h in f else f.append(h)
@@ -739,10 +866,13 @@ def report(email, body, admins):
         d = _data()
         ds._author(email)
         t = _thread(d, str(body.get("thread") or ""))
+        _check_read(d, t, email, email in admins)
         rid = str(body.get("reply") or "")
         p = _reply(t, rid) if rid else t
         if t["status"] != "published" or p["status"] != "published":   # members only see (and report) published posts
             raise LookupError("This discussion does not exist (any more).")
+        if t["space"] == ANN:   # the team's announcements: nothing to report (no Report button there either)
+            raise ValueError("Posts in News & Announcements cannot be reported.")
         if p.get("email") == email:
             raise ValueError("You cannot report your own post.")
         h = _h(email)
@@ -997,6 +1127,9 @@ def moderate(body, admins):
                 if rid and was != "published":
                     _save(d)
                     _tell_followers(d, t, p, None)
+                if not rid and held:   # a new post that waited for review: now its community hears of it
+                    _save(d)
+                    _tell_members(d, t)
             elif a in ("reject", "remove"):
                 p.update(status="removed", note=note)
                 if rid:
@@ -1094,6 +1227,7 @@ def _save_space(d, s, original):
             texts[lang] = {"name": n, "desc": de}
     new = {"id": sid, "icon": ds.clean_str(s.get("icon"), 8) or "\U0001F4AC", "name": name, "desc": desc, "texts": texts,
            "color": int(s.get("color") or 0) % 10, "post": s.get("post") if s.get("post") in POST_RIGHTS else "all",
+           "open": s.get("open") is not False,   # non-members can read its posts
            "rules": _text(s.get("rules"), 2000)}
     if old:
         if old["id"] != sid:
@@ -1129,7 +1263,8 @@ def export(email):
             "communityReplies": [{"thread": t["title"], **strip(r)} for t in d["threads"] for r in t["replies"] if r.get("email") == email],
             "communityReports": [{k: v for k, v in r.items() if k != "by"} for r in d["reports"] if r["by"] == _h(email)],
             "communities": [s["name"] for s in d["spaces"] if s["id"] == ANN or _h(email) in s.get("members", [])],
-            "communityRestriction": d.get("bans", {}).get(email)}
+            "communityRestriction": d.get("bans", {}).get(email),
+            "communitiesMuted": [s["name"] for s in d["spaces"] if s["id"] in d.get("quiet", {}).get(_h(email), [])]}
 
 
 def forget(email):
@@ -1156,5 +1291,6 @@ def forget(email):
             if r["by"] == h:
                 r.update(by="", name="Deleted member")
         d.get("bans", {}).pop(email, None)
+        d.get("quiet", {}).pop(h, None)
         d["trusted"] = [e for e in d.get("trusted", []) if e != email]
         _save(d)
