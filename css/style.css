@@ -28,6 +28,13 @@
 [data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
 /* Simulators (HTML files, js/app.js simPage): a sandboxed frame without a box, part of the page; it fits its content. */
 .sim-embed{display:block;width:100%;border:0;background:transparent}
+.sim-page{position:relative}
+.sim-page.wait .sim-in{opacity:0;pointer-events:none}   /* not display or visibility: the simulator must run to be ready */
+.sim-load{position:absolute;inset:8rem 0 auto;margin:0;text-align:center;color:var(--muted);opacity:0;animation:sim-show .2s .25s forwards}   /* only when it takes longer than a blink */
+.sim-load::before{content:"";display:block;width:2.2rem;height:2.2rem;margin:0 auto .7rem;border-radius:50%;border:3px solid var(--line);border-top-color:var(--teal);animation:sim-turn .8s linear infinite}
+@keyframes sim-show{to{opacity:1}}
+@keyframes sim-turn{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.sim-load::before{animation:none}}
 /* Simulator cards with a picture: the picture fills the top of the card. */
 .sim-card.has-img{padding-top:0;overflow:hidden}
 .sim-card-img{display:block;width:calc(100% + 2.4rem);max-width:none;margin:0 -1.2rem .9rem;aspect-ratio:16/9;object-fit:cover;background:var(--bg2)}
@@ -74,6 +81,7 @@ main:focus,main:focus-visible{outline:none}
 a{color:var(--teal)}
 a:hover{color:var(--accent-hover)}
 img{max-width:100%}
+button[hidden],.btn[hidden]{display:none!important}   /* the buttons' own display would win over the attribute */
 h1,h2,h3,h4{line-height:1.15;margin:0 0 .5rem;font-stretch:92%}
 h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.02em}
 h2{font-size:clamp(1.4rem,3vw,1.9rem);font-weight:750}
@@ -196,6 +204,9 @@ main.wrap{position:relative}
 .crumbs{font-size:.88rem;color:var(--muted);margin-bottom:.5rem}
 .crumbs a{color:var(--muted)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(17rem,1fr));gap:1rem}
+.grid.c3{grid-template-columns:repeat(3,minmax(0,1fr))}   /* the Academy: 3 courses a row */
+@media (max-width:860px){.grid.c3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.grid.c3{grid-template-columns:minmax(0,1fr)}}
 .grid.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1.2rem;position:relative}
 a.card{display:block;text-decoration:none;color:inherit;transition:transform .15s,border-color .15s}
@@ -261,7 +272,6 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
 /* recommended courses */
 .rec h2{margin:0 0 .2rem}
 .rec .grid{margin:.8rem 0 1.8rem}
-.rec[hidden]{display:none}
 .c-common .skill-chip{font-size:.76rem;margin:.1rem}
 /* favorite courses: the heart is next to the link of the card, not inside it */
 .course-box{position:relative}
@@ -347,6 +357,14 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
 .att-n{color:var(--ink)}
 .att-lock + .row{margin-bottom:1rem}
 /* under a lesson: back to the step before (left), mark complete and go on (right) */
+/* every chapter done: the invitation to the final exam, on the page of the last lesson or quiz */
+.finish-box{display:flex;flex-wrap:wrap;align-items:center;gap:1rem 1.2rem;margin:1.2rem 0;padding:1.4rem 1.5rem;border:2px solid var(--teal);border-radius:var(--radius);background:linear-gradient(var(--teal-soft),var(--teal-soft)),var(--card)}
+.finish-box:focus{outline:none}
+.fb-ic{font-size:2.6rem;line-height:1}
+.fb-t{flex:1 1 16rem;min-width:0}
+.fb-t h2{margin:0 0 .25rem;font-size:1.4rem}
+.fb-t p{margin:0}.fb-t p + p{margin-top:.25rem}
+@media (max-width:640px){.finish-box .big{width:100%;justify-content:center}}
 .step-nav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.8rem;margin-top:1.2rem}
 .step-nav #done{margin-left:auto}
 .prev-step{display:inline-flex;align-items:center;gap:.45rem;max-width:100%;min-width:0}
@@ -379,26 +397,31 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
   border:.35cqw solid #127A66;box-shadow:inset 0 0 0 .6cqw #FCFDFC,inset 0 0 0 .75cqw #1DB89A}
 .cert p{margin:0;color:inherit}
 .cert-head{display:flex;align-items:center;gap:1.2cqw;text-align:left}
-.cert-logo{width:5.2cqw;height:5.2cqw;border-radius:.9cqw}
+.cert-logo{width:7cqw;height:7cqw;margin:-1.2cqw 0}   /* the symbol alone; the margin takes back the empty space above and below it */
 .cert-brand{font-size:2.2cqw;font-weight:800;letter-spacing:.12em;color:#127A66;line-height:1}
 .cert-motto{font-size:1cqw;color:#55646F;letter-spacing:.04em;margin-top:.3cqw!important}
 .cert-kicker{margin-top:2.2cqw!important;font-size:1.45cqw;font-weight:700;letter-spacing:.38em;color:#127A66}
 .cert-body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1cqw;width:100%}
 .cert-line{font-size:1.45cqw;color:#3A4653}
-.cert-line b{color:#127A66}
+.cert-line b{font-weight:700;color:#1C232D;white-space:nowrap}
 .cert-name{font-size:3.9cqw;font-weight:800;line-height:1.1;padding:0 3cqw .5cqw;border-bottom:.18cqw solid #1C232D;max-width:100%;overflow-wrap:anywhere}
 .cert-title{font-size:3.3cqw;font-weight:800;line-height:1.12;color:#127A66;margin:.2cqw 0;letter-spacing:-.01em;max-width:100%;overflow-wrap:anywhere}
 .cert-title.l{font-size:2.6cqw}
 .cert-title.xl{font-size:2cqw}
 .cert-foot{width:100%;display:grid;grid-template-columns:1fr auto 1fr;align-items:end;gap:2cqw;font-size:1cqw;color:#55646F}
 .cert-sign{display:flex;flex-direction:column;align-items:center;gap:.6cqw;justify-self:start;min-width:18cqw;font-weight:700;color:#1C232D;font-size:1.15cqw}
+.cert-sig{display:block;width:12.5cqw;height:auto;margin-bottom:-1.5cqw}   /* /assets/signature.svg, its tail just over the line */
+/* the logo with its name, and the signature, cannot be selected, copied, dragged, or saved with a right-click or a long press (a screenshot always
+   can: the certificate ID and the check page are what proves a certificate) */
+.cert-head,.cert-sign{-webkit-user-select:none;user-select:none}
+.cert-logo,.cert-sig{pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none;-webkit-touch-callout:none}
 .cert-rule{display:block;width:100%;height:.12cqw;background:#1C232D}
 .cert-seal{width:7.5cqw;height:7.5cqw;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:3.2cqw;font-weight:800;
   background:radial-gradient(circle at 35% 30%,#2fe0bd,#127A66 70%);box-shadow:0 0 0 .45cqw #FCFDFC,0 0 0 .65cqw #1DB89A}
 .cert-id{justify-self:end;text-align:right;line-height:1.5}
 .cert-id b{color:#1C232D;font-family:var(--mono,monospace)}
 @media print{
-  .topbar,.sitefoot,.no-print{display:none!important}
+  .topbar,.sitefoot,.no-print,.cf-bar,.toast{display:none!important}
   body{background:#fff}
   /* the sheet fills the A4 landscape page exactly (the @page size is set by the certificate page) */
   .cert-wrap{width:297mm;max-width:none;height:209mm;aspect-ratio:auto;margin:0;box-shadow:none;border-radius:0;break-inside:avoid}
@@ -503,7 +526,7 @@ label.check{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);f
 .chapter-edit{margin:1rem 0;border-left:3px solid var(--teal)}
 .sub-edit{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:.7rem .9rem;margin:.6rem 0}
 .sub-edit input,.sub-edit textarea{background:var(--card)}
-.opts{border:0;padding:0;margin:.4rem 0}.opts .row{margin:.3rem 0}
+.opts{border:0;padding:0;margin:.4rem 0;min-width:0}.opts .row input:not([type=radio]){flex:1 1 0;width:auto;min-width:0}.opts .row{margin:.3rem 0}
 .lesson-body.preview{margin-top:.6rem;font-size:.98rem}
 .save-bar{position:sticky;bottom:.6rem;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;margin-top:1rem;box-shadow:0 -6px 24px var(--shadow)}
 /* charts: one series per chart in teal on the card surface; recessive hairline grid */
@@ -1098,7 +1121,8 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 .nt-item.new:hover{background:var(--bg2)}
 .nt-ic{width:2rem;height:2rem;display:grid;place-items:center;border-radius:50%;background:var(--teal-soft);color:var(--teal)}
 .nt-item.kind-like .nt-ic{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
-.nt-ic svg{width:1rem;height:1rem;fill:currentColor}
+.nt-ic svg{width:1.1rem;height:1.1rem;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}   /* line icons… */
+.nt-item:is(.kind-reply,.kind-freply,.kind-areply,.kind-like,.kind-fvote) .nt-ic svg{width:1rem;height:1rem;fill:currentColor;stroke:none}   /* …and solid ones */
 .nt-txt{display:flex;flex-direction:column;gap:.2rem;min-width:0}
 .nt-what span{color:var(--muted)}
 .nt-ex{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1434,6 +1458,17 @@ p.cm-admin{margin:.6rem 0 0 3.5rem;display:flex}
 .cm-dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:1.2rem 1.4rem;width:min(30rem,94vw)}
 .cm-dialog::backdrop{background:var(--backdrop)}
 .cm-dialog h2{margin:0 0 .3rem;font-size:1.2rem}
+/* the course is finished: the review, then the certificate (doneDialog in app.js) */
+.done-dialog{text-align:center;padding:1.6rem 1.6rem 1.4rem}
+.done-dialog .dd-ic{font-size:2.8rem;line-height:1}
+.done-dialog h2{margin:.5rem 0 .2rem;font-size:1.4rem}
+.done-dialog p{margin:.2rem 0 .6rem}
+.done-dialog .dd-course{font-weight:700;color:var(--teal);overflow-wrap:anywhere}
+.done-dialog .stars-in label{font-size:2.4rem;margin:0}
+.done-dialog textarea{width:100%;margin-top:.3rem}
+.done-dialog label[for]{text-align:left}
+.done-dialog .dd-btns{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;margin-top:1rem}
+.done-dialog .dd-x{position:absolute;top:.6rem;right:.6rem;width:2.1rem;height:2.1rem;padding:0;justify-content:center;border-radius:50%}
 .cm-reasons{border:0;padding:0;margin:.8rem 0;display:grid;gap:.4rem}
 .cm-reasons label{display:flex;align-items:center;gap:.5rem;cursor:pointer;padding:.45rem .6rem;border:1px solid var(--line);border-radius:var(--radius-sm)}
 .cm-reasons label:has(input:checked){border-color:var(--teal);background:var(--teal-soft)}
@@ -1501,3 +1536,34 @@ details.cm-more.small summary{font-weight:500;color:var(--muted)}
 .cm-emo span{display:grid;place-items:center;width:2.3rem;height:2.3rem;border:1px solid var(--line);border-radius:8px;font-size:1.15rem}
 .cm-emo input:checked + span{border-color:var(--teal);background:var(--teal-soft)}
 .cm-emo input:focus-visible + span{outline:2px solid var(--teal);outline-offset:2px}
+
+/* challenges and their badges (js/badge.js): the medal in lists, the whole badge (A6 portrait) on its page */
+.medal{display:block;width:5.5rem;height:auto}
+.ch-medal{flex:0 0 auto}
+.ch-medal.off{filter:grayscale(1);opacity:.45}
+a.ch-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:.5rem}
+.ch-card h3{margin:.2rem 0 0;overflow-wrap:anywhere}
+.ch-card p{margin:0}
+.ch-card .tags{justify-content:center}
+.ch-card .ch-state{margin-top:auto}
+.ch-start{display:flex;flex-wrap:wrap;align-items:center;gap:1.2rem 1.8rem;max-width:48rem}
+.ch-start>div{flex:1 1 16rem}
+.ch-start .medal{width:8rem}
+.ch-win{display:flex;flex-wrap:wrap;align-items:center;gap:1.2rem 1.8rem;margin:1rem 0;border-color:var(--teal)}
+.ch-win>div{flex:1 1 16rem}
+.ch-win h2{margin:0 0 .3rem}
+.ch-win .medal{width:8rem}
+.medals{list-style:none;margin:0 0 1rem;padding:0;display:flex;flex-wrap:wrap;gap:1rem}
+.medals a{display:flex;flex-direction:column;align-items:center;gap:.45rem;width:8rem;text-align:center;font-size:.9rem;font-weight:600;line-height:1.25;color:var(--ink);text-decoration:none;overflow-wrap:anywhere}
+.medals a:hover{color:var(--teal)}
+.medals .medal{transition:transform .15s}
+.medals a:hover .medal{transform:translateY(-3px)}
+@media (prefers-reduced-motion:reduce){.medals .medal{transition:none}.medals a:hover .medal{transform:none}}
+.bdg-sheet{width:100%;max-width:24rem;aspect-ratio:105/148;margin:1rem auto 1.4rem;background:#fff;border-radius:6px;box-shadow:0 14px 40px var(--shadow);overflow:hidden}
+.bdg-sheet canvas{display:block;width:100%;height:auto}
+@media print{
+  .bdg-sheet{width:105mm;max-width:none;height:148mm;aspect-ratio:auto;margin:0 auto;border-radius:0;box-shadow:none;break-inside:avoid}
+  body:has(.bdg-sheet) main.wrap{padding:0;margin:0;max-width:none}
+  body:has(.bdg-sheet){min-height:0;display:block}
+  body:has(.bdg-sheet) #app{min-height:0}
+}

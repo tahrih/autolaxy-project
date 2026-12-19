@@ -370,3 +370,16 @@ td .rq-thread{grid-template-columns:minmax(0,1fr);min-width:16rem}
 .rp-quick{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.4rem}
 .rp-chip{padding:.25rem .7rem;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);font-size:.82rem;font-weight:600;cursor:pointer}
 .rp-chip:hover,.rp-chip:focus-visible{border-color:var(--teal);color:var(--teal)}
+
+/* challenges (js/admin-challenges.js) */
+.ch-cell{display:flex;align-items:center;gap:.7rem;min-width:13rem}
+.ch-cell .medal{flex:0 0 auto;width:2.4rem}
+.ch-set{border:0;margin:0;padding:0;min-width:0}
+.ch-rules{display:grid;grid-template-columns:1fr 1fr;gap:.8rem;align-items:end}
+#chSide .sm-h:first-child{margin-top:0}
+.ch-lbl{margin:1rem 0 .4rem;font-weight:600}
+.ch-colors{display:flex;flex-wrap:wrap;gap:.5rem}
+.ch-colors button{width:2.1rem;height:2.1rem;padding:0;border-radius:50%;border:2px solid var(--card)}
+.ch-colors button.on{box-shadow:0 0 0 2px var(--ink)}
+.ch-prev{max-width:15rem;aspect-ratio:105/148;background:#fff;border-radius:6px;overflow:hidden;box-shadow:0 8px 24px var(--shadow)}
+.ch-prev canvas{display:block;width:100%;height:auto}

@@ -8,7 +8,7 @@ data/roles.json  {email: {role, rights, by, at}}   (a member without an entry is
 The admins themselves (server/config.json, server/admins.py) have every right and cannot be given a role.
 
 data/approvals.json  {"<kind>:<id>": {kind, id, title, icon, by, at, state, note, nby, nat, reply, log}}
-  kind   course | sim | news
+  kind   course | sim | challenge | news
   state  pending (the editor asks to publish it) | changes (an admin sent it back, with a note)
          | approved (an admin published it) | deleted (an admin deleted it)
   title, icon   the item's name when it was last asked or answered (the history still names a deleted item)
@@ -26,8 +26,8 @@ import time
 import datastore as ds
 
 ROLES = ("member", "reader", "editor")
-RIGHTS = ("courses", "sims", "news")          # the admin site's sections an editor can be given
-KINDS = {"course": "courses", "sim": "sims", "news": "news"}   # approval kind -> the right it needs
+RIGHTS = ("courses", "sims", "challenges", "news")          # the admin site's sections an editor can be given
+KINDS = {"course": "courses", "sim": "sims", "challenge": "challenges", "news": "news"}   # approval kind -> the right it needs
 ACTIVE = ("pending", "changes")
 HISTORY = 150   # answered requests kept
 LOG = 20

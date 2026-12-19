@@ -36,7 +36,7 @@ window.Admin = (function(){
       learning:["Learner progress", "How far members get in each course, and where they stop."],
       coupons:["Coupons", "Codes that give members full access for a while."],
       messages:["Contact messages", "What visitors sent with the contact form."],
-      approvals:["Approvals", "Courses, simulators and articles that editors ask you to publish."],
+      approvals:["Approvals", "Courses, simulators, challenges and articles that editors ask you to publish."],
       requests:["My requests", "What you asked the admins to publish, and their answers."],
       pages:["Pages", "About, contact, legal texts and your own pages. Visitors find them in the top menu or at the bottom of every page."] }[tab];
     if (tab === "courses" && !A().isAdmin()) t[1] = "Write courses: an admin publishes them.";   // an editor (server/roles.py)
@@ -48,8 +48,8 @@ window.Admin = (function(){
 
   /* ================================================================ editors' work and the admins' approval (server/roles.py)
      An editor saves drafts and asks to publish them; an admin publishes them (= approves) or sends them back with a note.
-     Used by the courses here, js/admin-news.js and js/admin-sims.js (window.AXflow). kind: course | sim | news */
-  const FLOW_API = { course:"/api/admin/courses", sim:"/api/admin/sims", news:"/api/admin/news" };
+     Used by the courses here, js/admin-news.js, js/admin-sims.js and js/admin-challenges.js (window.AXflow). kind: course | sim | challenge | news */
+  const FLOW_API = { course:"/api/admin/courses", sim:"/api/admin/sims", challenge:"/api/admin/challenges", news:"/api/admin/news" };
   const FLOW_NAME = { course:"course", sim:"simulator", news:"article" };
   const flow = {
     // the status of an item in a list: published, waiting for an admin, sent back, or a draft
@@ -66,7 +66,7 @@ window.Admin = (function(){
     bar(kind, id, published){
       const a = id && A().approval(kind, id), admin = A().isAdmin();
       if (!admin && published) return `<div class="notice appr-bar"><b>Published.</b> <span>Only an admin can change what is published.</span></div>`;
-      if (!a) return admin ? "" : `<div class="notice appr-bar"><span>${esc(A().t(kind === "course" ? "You work on a draft: when it is ready, ask an admin to publish it." : kind === "sim" ? "You work on a draft simulator: when it is ready, ask an admin to publish it." : "You work on a draft article: when it is ready, ask an admin to publish it."))}</span></div>`;
+      if (!a) return admin ? "" : `<div class="notice appr-bar"><span>${esc(A().t(kind === "course" ? "You work on a draft: when it is ready, ask an admin to publish it." : kind === "sim" ? "You work on a draft simulator: when it is ready, ask an admin to publish it." : kind === "challenge" ? "You work on a draft challenge: when it is ready, ask an admin to publish it." : "You work on a draft article: when it is ready, ask an admin to publish it."))}</span></div>`;
       const when = day(a.at), who = a.name || a.by;
       if (a.state === "pending") return `<div class="notice appr-bar warn">${admin
         ? `<span>${esc(A().t("{0} asked to publish this on {1}.", who, when))}</span> <span>${esc(A().t("Check it, then publish it, or send it back with a note."))}</span> <button type="button" class="ghost small" data-sendback>Send back…</button>`
@@ -128,7 +128,7 @@ window.Admin = (function(){
       const d = document.createElement("dialog");
       d.className = "cm-dialog";
       d.innerHTML = `<form method="dialog" id="sbF"><h2>Send back to the editor</h2>
-        <p class="small muted">${esc(A().t(kind === "course" ? "The course stays a draft. Tell the editor what to change:" : kind === "sim" ? "The simulator stays a draft. Tell the editor what to change:" : "The article stays a draft. Tell the editor what to change:"))}</p>
+        <p class="small muted">${esc(A().t(kind === "course" ? "The course stays a draft. Tell the editor what to change:" : kind === "sim" ? "The simulator stays a draft. Tell the editor what to change:" : kind === "challenge" ? "The challenge stays a draft. Tell the editor what to change:" : "The article stays a draft. Tell the editor what to change:"))}</p>
         <label for="sbN" class="sr-only">What to change</label><textarea id="sbN" rows="4" maxlength="1000" required></textarea>
         <div class="row" style="margin-top:.8rem;justify-content:flex-end"><button type="button" class="ghost" id="sbNo">Cancel</button><button id="sbYes">Send back</button></div></form>`;
       document.body.appendChild(d);
@@ -316,7 +316,7 @@ window.Admin = (function(){
       return `<span class="tag">Free</span>`;
     };
     // what the admins allowed: an ordinary member, read only, or an editor of some parts of this site (server/roles.py)
-    const RIGHT_NAMES = { courses:"Courses", sims:"Simulators", news:"News" };
+    const RIGHT_NAMES = { courses:"Courses", sims:"Simulators", challenges:"Challenges", news:"News" };
     const roleCell = u => {
       const r = u.access || { role:"member", rights:[] };
       const tag = r.role === "admin" ? `<span class="tag premium">Admin</span>`
@@ -1078,17 +1078,15 @@ window.Admin = (function(){
       if (!langs.length){ const m = document.getElementById("ceMsg"); m.textContent = "Give the course a title first: it is printed on the certificate."; m.className = "small bad-text"; return; }
       let at = langs.includes(lang) ? lang : langs[0];
       const dlg = document.createElement("dialog"); dlg.className = "rte-dialog cert-dialog"; dlg.setAttribute("aria-labelledby", "cpH");
-      const asked = qs => (qs || []).some(q => q.q.trim());
       const draw = () => {
         const v = c.versions[at], title = v.title.trim(), n = title.length;
-        const exam = asked(v.exam) || v.chapters.some(ch => ch.quizzes.some(qz => asked(qz.questions)));   // the score is printed when there is an exam
         const fit = n > 95 ? ["bad-text", "very long: it is printed in a much smaller font. A shorter title would read better."]
           : n > 60 ? ["warn-text", "long: it is printed in a smaller font, on up to two lines."] : ["ok-text", "it fits at full size."];
         dlg.innerHTML = `<h3 id="cpH">${publishing ? "Check the certificate before publishing" : "Certificate preview"}</h3>
           <p class="small muted" style="margin-top:0">What a learner gets after finishing this course: sample name and today's date. It prints on one A4 page, in landscape.${langs.length > 1 ? " Each language version has its own title." : ""}</p>
           ${langs.length > 1 ? `<div class="row cp-langs" role="group" aria-label="Language version">${langs.map(l => `<button type="button" class="small ${l === at ? "" : "ghost"}" data-cl="${l}" aria-pressed="${l === at}">${esc(langName(l))}</button>`).join("")}</div>` : ""}
-          <div class="cp-sheet">${AXCert.html({ name:"Alex Morgan", title, level:c.level, score:exam ? 85 : null,
-            date:new Date().toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" }), id:"AX-SAMP-LE00", link:location.origin + "/#/verify/AX-SAMP-LE00" })}</div>
+          <div class="cp-sheet">${AXCert.html({ name:"Alex Morgan", title, level:c.level,
+            date:new Date().toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" }), hours:c.hours, id:"AX-SAMP-LE00", link:location.origin + "/#/verify/AX-SAMP-LE00" })}</div>
           <p class="small ${fit[0]}" style="margin:.6rem 0"><b>Title: ${n} characters</b> — ${fit[1]}</p>
           <div class="row" style="justify-content:flex-end;gap:.5rem">
             <button type="button" class="ghost" id="cpPrint">🖨 Print a test page</button>
@@ -1189,7 +1187,7 @@ window.Admin = (function(){
   /* ================================================================ approvals: what editors ask the admins to publish
      Admins: #/approvals (waiting, sent back, answered). Editors: #/requests, their own requests and the admins' answers.
      ?k=<kind>:<id> (the link of a notification, js/notify.js) shows that request first and marks it. */
-  const RQ_KIND = { course:["🎓", "Course", "#/course/"], sim:["🖥️", "Simulator", "#/sim/"], news:["📰", "Article", "#/article/"] };
+  const RQ_KIND = { course:["🎓", "Course", "#/course/"], sim:["🖥️", "Simulator", "#/sim/"], challenge:["🏆", "Challenge", "#/challenge/"], news:["📰", "Article", "#/article/"] };
   const rqKey = () => new URLSearchParams(location.hash.split("?")[1] || "").get("k") || "";
   // the steps of a request, oldest first: asked, sent back (with the note), approved, deleted
   function rqLog(a, mine){

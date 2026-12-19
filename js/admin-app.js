@@ -4,7 +4,7 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   let cleanup = null, me = null, title = "";
   // the first page: the dashboard for admins, an editor's first part
-  const home = () => me && !me.admin && me.editor && me.editor.length ? ({ courses:"courses", sims:"sims", news:"news" })[me.editor[0]] : "dashboard";
+  const home = () => me && !me.admin && me.editor && me.editor.length ? me.editor[0] : "dashboard";
   // the admin site's language (js/i18n.js, texts in js/i18n-admin.js); the page itself is translated as it is drawn
   const T = (s, ...a) => window.I18N ? I18N.t(s, ...a) : a.reduce((o, v, i) => o.split("{" + i + "}").join(v), s);
   // another language: the texts change at once (js/i18n.js); a page without an open editor is drawn again, so that its
@@ -34,13 +34,13 @@
   }
   /* Admins have every part of this site; an editor (server/roles.py, given in Users & access) only the parts of their rights,
      and never publishes: they ask, and an admin approves (the Approvals page). nav -> the right it needs. */
-  const NAV_RIGHT = { courses:"courses", course:"courses", sims:"sims", sim:"sims", news:"news", article:"news" };
+  const NAV_RIGHT = { courses:"courses", course:"courses", sims:"sims", sim:"sims", challenges:"challenges", challenge:"challenges", news:"news", article:"news" };
   const isAdmin = () => !!(me && me.admin);
   const can = right => isAdmin() || !!(me && me.editor && me.editor.includes(right));
   const isEditor = () => !isAdmin() && !!(me && me.editor && me.editor.length);
   // "requests": an editor's own requests and the admins' answers (admins answer them in Approvals)
   const allowed = nav => nav === "requests" ? isEditor() : isAdmin() || (NAV_RIGHT[nav] && can(NAV_RIGHT[nav]));
-  // the editors' requests to publish (courses, simulators, news): waiting, sent back, and answered (history)
+  // the editors' requests to publish (courses, simulators, challenges, news): waiting, sent back, and answered (history)
   let approvals = [];
   async function loadApprovals(){
     try { const r = await api("GET", "/api/admin/approvals"); approvals = r.approvals;
@@ -68,7 +68,7 @@
     upload: async file => (await api("POST", "/api/admin/upload" + (file.type === "text/html" ? "?kind=html" : ""), null, file)).url,
     me: () => me,
     isAdmin, can, loadApprovals,
-    // the request to publish this item ({state pending|changes, note, name…}) or null; kind: course | sim | news
+    // the request to publish this item ({state pending|changes, note, name…}) or null; kind: course | sim | challenge | news
     approval: (kind, id) => approvals.find(a => a.kind === kind && a.id === id && (a.state === "pending" || a.state === "changes")) || null,
     approvals: () => approvals
   };
@@ -83,6 +83,8 @@
     [/^\/community$/, () => AdminCommunity.page()],
     [/^\/social$/, () => AdminSocial.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
+    [/^\/challenges$/, () => AdminChallenges.list()],
+    [/^\/challenge\/([\w-]+)$/, id => AdminChallenges.editor(id)],
     [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];
   let guard = null, lastHash = location.hash;
@@ -100,7 +102,7 @@
     if (part && !allowed(part)){ location.replace("#/" + home()); return; }
     const hit = routes.find(([re]) => re.test(path));
     document.querySelectorAll("[data-nav]").forEach(a => {
-      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/"));
+      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/")) || (a.dataset.nav === "challenges" && path.startsWith("/challenge/"));
       a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
     });
     if (!hit){ app.innerHTML = head("Page not found", `<a href="#/dashboard">Back to the dashboard</a>`); return; }

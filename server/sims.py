@@ -27,6 +27,7 @@ import datastore as ds
 
 SEED = os.path.join(ds.ROOT, "server", "sims_seed.json")
 SEED_DIR = os.path.join(ds.ROOT, "server", "sims_seed")
+FRAME_JS = os.path.join(ds.ROOT, "js", "sim-frame.js")   # put into every file that is shown (with_frame)
 FILE_DIR = os.path.join(ds.DATA_DIR, "sims")
 ID_RE = re.compile(r"[a-z0-9-]{2,40}")
 LANGS = ("en", "es", "fr", "de")
@@ -323,10 +324,28 @@ def page(s, lang, theme, file_lang=None):
     return with_frame(data.decode("utf-8", errors="replace"), f' data-lang="{lang}" data-theme="{theme}"')
 
 
+def _free_fonts(text):
+    """The <link>s to Google Fonts in the head (before any script) load beside the page instead of before it: until they
+    answer, the browser would show nothing at all."""
+    end = re.search(r"<script\b|</head>|<body\b", text, re.I)
+    cut = end.start() if end else 0
+
+    def free(m):
+        t = m.group(0)
+        if not re.search(r"\brel\s*=\s*[\"']?stylesheet\b", t, re.I) or re.search(r"\s(media|onload)\s*=", t, re.I):
+            return t
+        return t[:5] + ' media="print" onload="this.media=\'all\'"' + t[5:]
+    return re.sub(r"<link\b[^>]*https://fonts\.googleapis\.com/[^>]*>", free, text[:cut], flags=re.I) + text[cut:]
+
+
 def with_frame(text, attrs=""):
     """text with js/sim-frame.js at the top of its <head>. Also used for the HTML files of lessons (server.py
-    send_upload_html), which take the language and theme from their address (?lang=&theme=)."""
-    tag = f'<script src="/js/sim-frame.js"{attrs}></script>'
+    send_upload_html), which take the language and theme from their address (?lang=&theme=).
+    Made to show at once: a sandboxed page shares no browser cache, so each request it makes is made again at every visit.
+    The script is therefore written into the page, and Google's font styles no longer block it (_free_fonts)."""
+    with open(FRAME_JS, encoding="utf-8") as f:
+        tag = f"<script{attrs}>{f.read()}</script>"
+    text = _free_fonts(text)
     for rx in (r"<head\b[^>]*>", r"<html\b[^>]*>", r"<!doctype[^>]*>"):  # same rule as inject() in js/admin-sims.js
         m = re.search(rx, text, re.I)
         if m:

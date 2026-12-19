@@ -5,6 +5,7 @@
    - gives the page the visitor's language and theme: window.AUTOLAXY.lang ("en", "es", "fr", "de"), .theme ("dark",
      "light"), .on(fn) (fn({lang, theme}) when the theme changes), and <html data-ax-lang data-ax-theme> for CSS;
      <html data-theme> (when the file has it) and every .sim-panel[data-theme] get the theme too;
+   - tells the platform when it is ready to be shown, so that the title and the simulator appear together;
    - AUTOLAXY.flag(name) tells the platform what the learner did, for the badges (js/app.js SIM_FLAGS);
    - keeps localStorage and sessionStorage working, in memory (the sandbox has no storage of its own). */
 (function(){
@@ -78,6 +79,7 @@
   }
   function watch(){
     size();
+    window.parent.postMessage({ autolaxy: "ready" }, "*");   // read, and its scripts ran: it can be shown
     if (window.ResizeObserver){ var ro = new ResizeObserver(size); ro.observe(root); if (document.body) ro.observe(document.body); }
     window.addEventListener("load", size);
   }

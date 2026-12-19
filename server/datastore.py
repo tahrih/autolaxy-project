@@ -28,20 +28,42 @@ def _path(name):
     return os.path.join(DATA_DIR, name)
 
 
+_files = threading.Lock()   # held only while a data file is open or being replaced
+
+
+def _free(action):
+    """Runs a file action. Windows refuses to replace a file that is open, and to open one that is being replaced: our
+    own threads take turns (_files); another program (antivirus, backup) lets go of the file after a moment."""
+    for wait in (.01, .02, .05, .1, .2, .4, 0):
+        try:
+            with _files:
+                return action()
+        except PermissionError:
+            if not wait:
+                raise
+        time.sleep(wait)
+
+
 def read(name, default):
-    try:
+    def load():
         with open(_path(name), encoding="utf-8") as f:
-            return json.load(f)
+            return f.read()
+    try:
+        return json.loads(_free(load))
     except (OSError, ValueError):
         return default
 
 
 def write(name, obj):
-    os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
-    tmp = _path(name) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, _path(name))
+    text = json.dumps(obj, indent=1, ensure_ascii=False)
+
+    def save():
+        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
+        tmp = _path(name) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, _path(name))
+    _free(save)
 
 
 def clean_str(v, n=200):
@@ -492,13 +514,16 @@ def _clean_questions(raw, limit, where, place):
     questions = []
     for k, q in enumerate((raw or [])[:limit], 1):
         text = clean_str(q.get("q"), 300)
-        opts = [clean_str(o, 200) for o in (q.get("options") or [])[:6] if clean_str(o)]
+        slots = [clean_str(o, 200) for o in (q.get("options") or [])[:6]]
+        opts = [o for o in slots if o]
         if not text and not opts:
             continue  # an empty question slot
         try:
             a = int(q.get("a") or 0)
         except (TypeError, ValueError):
             a = -1
+        # empty answer fields are dropped: the right answer keeps its text, whatever its new place
+        a = sum(1 for o in slots[:a] if o) if 0 <= a < len(slots) and slots[a] else -1
         if not text or len(opts) < 2 or not 0 <= a < len(opts):
             raise _version_error(where, f"{place}, question {k} is incomplete: it needs the question, "
                                         "at least two answers and the correct one selected.")
@@ -961,7 +986,8 @@ def _merge_progress(o, p):
     for q, v in p.get("quizzes", {}).items():
         o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
     for q, v in p.get("tries", {}).items():  # failed tries from every device
-        o.setdefault("tries", {})[q] = sorted(set(o["tries"].get(q, [])) | set(v))[-TRIES_KEEP:]
+        mine = o.setdefault("tries", {})   # first: a course new to the server has none yet
+        mine[q] = sorted(set(mine.get(q, [])) | set(v))[-TRIES_KEEP:]
     for q, v in p.get("answers", {}).items():  # the newest submitted answers of each quiz
         if v["t"] >= o.setdefault("answers", {}).get(q, {}).get("t", 0):
             o["answers"][q] = v
@@ -1044,8 +1070,9 @@ def state_for(email):
     return s
 
 
-def save_state(email, body):
-    """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other."""
+def save_state(email, body, premium=lambda: False):
+    """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other.
+    premium(): may the member take Premium courses to the end (asked only when one was just finished)."""
     incoming = _fold_langs(_clean_state(body.get("state")))
     delta = int(_num(body.get("pointsDelta"), 0, 2000) or 0)
     with lock:
@@ -1059,7 +1086,36 @@ def save_state(email, body):
             merged["points"] = cur.get("points", 0) + delta
         merged["updated"] = int(time.time())
         write(_learner_file(email), merged)
+        if not body.get("reset"):
+            _tell_finished(email, cur, merged, premium)
     return state_for(email)
+
+
+def _tell_finished(email, before, after, premium):
+    """The last lesson of a course without exam was just done: its certificate only has to be taken (kind "cert", no
+    certificate ID yet). A course with an exam or quizzes ends with the exam: issue_certificate tells."""
+    old = _fold_langs(before).get("progress", {}) if before else {}
+    for cid, p in after["progress"].items():
+        was = (old.get(cid) or {}).get("lessons", {})
+        if p.get("certifiedAt") or not p.get("lessons") or len(was) == len(p["lessons"]):
+            continue
+        c = next((x for x in courses() if x["id"] == cid), None)
+        v = c and (c["versions"].get(p.get("lang")) or next(iter(c["versions"].values())))
+        if not v or v.get("exam") or any(ch["quizzes"] for ch in v["chapters"]):
+            continue
+        need = {f"{ci}-{li}" for ci, ch in enumerate(v["chapters"]) for li in range(len(ch["lessons"]))}
+        if need and need <= set(p["lessons"]) and not need <= set(was) and (not c["premium"] or premium()):
+            _tell_certificate(email, cid, v["title"], "")
+
+
+def _tell_certificate(email, cid, title, cert_id):
+    """The bell: the course is completed. aid = the course, cid = the certificate ID, "" = not taken yet."""
+    with lock:
+        notes = _notes()
+        mine = notes.get(_hash(email, 32), [])
+        mine[:] = [n for n in mine if not (n["kind"] == "cert" and n["aid"] == cid and not n["cid"])]   # replaced
+        _notify(notes, email, "cert", ("AUTOLAXY team", "team"), cid, title, cert_id, "")
+        write("notifications.json", notes)
 
 
 def _pkey(cid, lang):
@@ -1106,14 +1162,16 @@ def issue_certificate(email, cid, lang, score, include_drafts=False):
                           "title": v["title"], "level": c["level"], "hours": c["hours"], "score": score,
                           "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
         write("certificates.json", certs)
+        _tell_certificate(email, cid, v["title"], cert_id)
         return certs[cert_id]
 
 
 def verify_certificate(cert_id):
+    """What anyone who has the ID sees: never the exam score."""
     c = certificates().get(clean_str(cert_id, 20).upper())
     if not c:
         return None
-    return {k: c.get(k) for k in ("id", "name", "title", "level", "hours", "score", "date", "lang")}
+    return {k: c.get(k) for k in ("id", "name", "title", "level", "hours", "date", "lang")}
 
 
 def grade_exam(email, cid, lang, answers, include_drafts=False):
