@@ -1,0 +1,294 @@
+[
+ {
+  "id": "can-dec",
+  "icon": "🛰️",
+  "color": "blue",
+  "minutes": 4,
+  "pass": 70,
+  "published": true,
+  "versions": {
+   "en": {
+    "title": "CAN Communication Challenge",
+    "desc": "",
+    "questions": [
+     {
+      "q": "Two nodes send IDs 0x2A0 and 0x1F5 at the same time. Who wins?",
+      "options": [
+       "0x2A0",
+       "0x1F5",
+       "Both collide and are lost",
+       "The one that started first"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "What is the termination resistance at each end of a high-speed CAN bus?",
+      "options": [
+       "60 Ω",
+       "120 Ω",
+       "1 kΩ",
+       "10 Ω"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Which field lets a sender know at least one node received the frame?",
+      "options": [
+       "CRC",
+       "DLC",
+       "ACK",
+       "SOF"
+      ],
+      "a": 2,
+      "why": ""
+     },
+     {
+      "q": "Raw 0x0C80 with factor 0.25 equals…",
+      "options": [
+       "800",
+       "3200",
+       "640",
+       "200"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "A node in Error Passive has a TEC above…",
+      "options": [
+       "31",
+       "127",
+       "255",
+       "511"
+      ],
+      "a": 1,
+      "why": ""
+     }
+    ]
+   }
+  },
+  "created": 0,
+  "updated": 0
+ },
+ {
+  "id": "elec-quiz",
+  "icon": "⚡",
+  "color": "amber",
+  "minutes": 4,
+  "pass": 70,
+  "published": true,
+  "versions": {
+   "en": {
+    "title": "Automotive Electronics Quiz",
+    "desc": "",
+    "questions": [
+     {
+      "q": "Typical low-voltage power net of a passenger car?",
+      "options": [
+       "5 V",
+       "12 V",
+       "230 V",
+       "400 V"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Which part protects a circuit from overcurrent?",
+      "options": [
+       "Relay",
+       "Fuse",
+       "Capacitor",
+       "Diode"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "What does an ECU's watchdog do?",
+      "options": [
+       "Detects hung software and resets the MCU",
+       "Measures temperature",
+       "Encrypts messages",
+       "Controls the horn"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "Which network suits a window-lift motor best?",
+      "options": [
+       "Automotive Ethernet",
+       "LIN",
+       "FlexRay",
+       "MOST"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Why is CAN differential?",
+      "options": [
+       "To save copper",
+       "For robustness against noise",
+       "To double speed",
+       "For wireless use"
+      ],
+      "a": 1,
+      "why": ""
+     }
+    ]
+   }
+  },
+  "created": 0,
+  "updated": 0
+ },
+ {
+  "id": "adas-comp",
+  "icon": "📡",
+  "color": "violet",
+  "minutes": 4,
+  "pass": 70,
+  "published": true,
+  "versions": {
+   "en": {
+    "title": "ADAS Knowledge Competition",
+    "desc": "",
+    "questions": [
+     {
+      "q": "Which sensor measures relative speed directly using the Doppler effect?",
+      "options": [
+       "Camera",
+       "Radar",
+       "Ultrasonic",
+       "GPS"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "AEB stands for…",
+      "options": [
+       "Automatic Emergency Braking",
+       "Advanced Engine Booster",
+       "Active Electronic Body",
+       "Adaptive Energy Battery"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "At SAE Level 2, who monitors the driving environment?",
+      "options": [
+       "The system",
+       "The driver",
+       "Nobody",
+       "The OEM"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Combining camera and radar objects is called…",
+      "options": [
+       "Sensor fusion",
+       "Flashing",
+       "Arbitration",
+       "Gateway routing"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "ODD stands for…",
+      "options": [
+       "Optical Distance Detector",
+       "Operational Design Domain",
+       "On-board Diagnostic Device",
+       "Open Driving Data"
+      ],
+      "a": 1,
+      "why": ""
+     }
+    ]
+   }
+  },
+  "created": 0,
+  "updated": 0
+ },
+ {
+  "id": "ev-arch",
+  "icon": "🔋",
+  "color": "green",
+  "minutes": 4,
+  "pass": 70,
+  "published": true,
+  "versions": {
+   "en": {
+    "title": "EV Architecture Challenge",
+    "desc": "",
+    "questions": [
+     {
+      "q": "What does the BMS estimate as 'SoC'?",
+      "options": [
+       "State of Charge",
+       "System on Chip",
+       "Speed of Car",
+       "Safety of Cell"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "Recovering energy when slowing down is called…",
+      "options": [
+       "Regenerative braking",
+       "Engine braking",
+       "Trickle charging",
+       "Load shedding"
+      ],
+      "a": 0,
+      "why": ""
+     },
+     {
+      "q": "Which component converts DC battery power to AC for the motor?",
+      "options": [
+       "DC/DC converter",
+       "Inverter",
+       "On-board charger",
+       "Contactor"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Why does EV range drop in winter?",
+      "options": [
+       "Tyres are larger",
+       "Cabin/battery heating and slower chemistry",
+       "Lower speed limits",
+       "The motor gets heavier"
+      ],
+      "a": 1,
+      "why": ""
+     },
+     {
+      "q": "Aerodynamic drag power grows with speed to the power of…",
+      "options": [
+       "1",
+       "2",
+       "3",
+       "4"
+      ],
+      "a": 2,
+      "why": ""
+     }
+    ]
+   }
+  },
+  "created": 0,
+  "updated": 0
+ }
+]

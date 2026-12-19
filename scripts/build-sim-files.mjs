@@ -203,9 +203,10 @@ ${style}
   .sim-panel{box-shadow:none!important}
 </style>
 <script>
-  // light or dark like the platform (the panel itself keeps its dark instrument look)
+  // light or dark like the platform, the page and its panel (js/sim-frame.js also switches .sim-panel)
   (function(){
-    var ax = window.AUTOLAXY, set = function(t){ document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark"); };
+    var ax = window.AUTOLAXY, set = function(t){ t = t === "light" ? "light" : "dark"; document.documentElement.setAttribute("data-theme", t);
+      var p = document.getElementById("sim"); if (p) p.setAttribute("data-theme", t); };
     if (ax){ set(ax.theme); ax.on(function(e){ set(e.theme); }); }
   })();
 </script>

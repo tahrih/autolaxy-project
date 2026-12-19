@@ -76,40 +76,7 @@ AX.skillKeywords = {
   "E/E architecture":/e\/e|electrical architecture/i, "CAD":/catia|solidworks|\bcad\b|nx\b/i
 };
 
-AX.challenges = [
-  { id:"can-dec", title:"CAN Communication Challenge", month:"December 2026", minutes:4, icon:"🛰️",
-    questions:[
-      { q:"Two nodes send IDs 0x2A0 and 0x1F5 at the same time. Who wins?", options:["0x2A0","0x1F5","Both collide and are lost","The one that started first"], a:1 },
-      { q:"What is the termination resistance at each end of a high-speed CAN bus?", options:["60 Ω","120 Ω","1 kΩ","10 Ω"], a:1 },
-      { q:"Which field lets a sender know at least one node received the frame?", options:["CRC","DLC","ACK","SOF"], a:2 },
-      { q:"Raw 0x0C80 with factor 0.25 equals…", options:["800","3200","640","200"], a:0 },
-      { q:"A node in Error Passive has a TEC above…", options:["31","127","255","511"], a:1 }
-    ]},
-  { id:"elec-quiz", title:"Automotive Electronics Quiz", month:"December 2026", minutes:4, icon:"⚡",
-    questions:[
-      { q:"Typical low-voltage power net of a passenger car?", options:["5 V","12 V","230 V","400 V"], a:1 },
-      { q:"Which part protects a circuit from overcurrent?", options:["Relay","Fuse","Capacitor","Diode"], a:1 },
-      { q:"What does an ECU's watchdog do?", options:["Detects hung software and resets the MCU","Measures temperature","Encrypts messages","Controls the horn"], a:0 },
-      { q:"Which network suits a window-lift motor best?", options:["Automotive Ethernet","LIN","FlexRay","MOST"], a:1 },
-      { q:"Why is CAN differential?", options:["To save copper","For robustness against noise","To double speed","For wireless use"], a:1 }
-    ]},
-  { id:"adas-comp", title:"ADAS Knowledge Competition", month:"December 2026", minutes:4, icon:"📡",
-    questions:[
-      { q:"Which sensor measures relative speed directly using the Doppler effect?", options:["Camera","Radar","Ultrasonic","GPS"], a:1 },
-      { q:"AEB stands for…", options:["Automatic Emergency Braking","Advanced Engine Booster","Active Electronic Body","Adaptive Energy Battery"], a:0 },
-      { q:"At SAE Level 2, who monitors the driving environment?", options:["The system","The driver","Nobody","The OEM"], a:1 },
-      { q:"Combining camera and radar objects is called…", options:["Sensor fusion","Flashing","Arbitration","Gateway routing"], a:0 },
-      { q:"ODD stands for…", options:["Optical Distance Detector","Operational Design Domain","On-board Diagnostic Device","Open Driving Data"], a:1 }
-    ]},
-  { id:"ev-arch", title:"EV Architecture Challenge", month:"December 2026", minutes:4, icon:"🔋",
-    questions:[
-      { q:"What does the BMS estimate as 'SoC'?", options:["State of Charge","System on Chip","Speed of Car","Safety of Cell"], a:0 },
-      { q:"Recovering energy when slowing down is called…", options:["Regenerative braking","Engine braking","Trickle charging","Load shedding"], a:0 },
-      { q:"Which component converts DC battery power to AC for the motor?", options:["DC/DC converter","Inverter","On-board charger","Contactor"], a:1 },
-      { q:"Why does EV range drop in winter?", options:["Tyres are larger","Cabin/battery heating and slower chemistry","Lower speed limits","The motor gets heavier"], a:1 },
-      { q:"Aerodynamic drag power grows with speed to the power of…", options:["1","2","3","4"], a:2 }
-    ]}
-];
+AX.challenges = [];   // written in the admin site (server/challenges.py), filled from /api/challenges
 
 /* Fictional leaderboard opponents. */
 AX.leaders = [

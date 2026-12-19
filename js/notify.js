@@ -1,7 +1,10 @@
 /* The bell in the top bar (index.html, and the pages made by server/pages.py): replies to and likes of the member's
    comments on news articles, and the community (server/community.py: kinds f…): answers in discussions they follow,
-   upvotes, accepted answers, posts an admin approved or removed, a proposed community that opened, the team's posts
-   about new and changed courses and simulators (fann, cid = "course-new" …, community.announce)
+   upvotes, accepted answers, new posts in the communities they belong to (fpost, cid = the community; muted ones not), posts an admin approved or removed, a proposed community that opened, the team's posts
+   about new and changed courses and simulators (fann, cid = "course-new" …, community.announce), and the editors'
+   requests to publish (server/roles.py: aask to the admins (areply: asked again, with the answer to their note), who go to admin.html#/approvals; aback, aok, adel to the
+   editor, who goes to admin.html#/requests; aid = "<kind>:<id>", cid = course|sim|news). Also in the admin site's sidebar.
+   A finished course (cert, aid = the course, cid = the certificate ID, "" = not taken yet: the course page gives it).
    (GET/POST /api/notifications, datastore.notifications). Shown to signed-in members only;
    checked again every minute while the page is open and in view. window.AXNotify.refresh() after a sign-in or out. */
 (function(){
@@ -34,16 +37,38 @@
     fann: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10v4h3l6 4.5v-13l-6 4.5zM16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/></svg>`,
     fspace: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="9" r="3"/><circle cx="16.5" cy="9" r="2.5"/><path d="M2.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5m.5-4.6c.8-.3 1.6-.4 2.5-.4 2.3 0 4 1.4 4.5 5"/></svg>`,
   };
+  ICON.aask = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8.5L19 8v12.5H6zM14 3.5V8h5M9 13.5l2.2 2.2 4.3-4.4"/></svg>`;
+  ICON.aok = ICON.faccept;
+  ICON.areply = ICON.reply;
+  ICON.fpost = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14v11H9.5L5 19.5zM8.5 8.5h7m-7 3.5h4.5"/></svg>`;
+  ICON.aback = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6 4.5 11l5 5M4.5 11H14a5.5 5.5 0 0 1 0 11h-2"/></svg>`;
+  ICON.adel = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5h15M9.5 6.5V4h5v2.5m-8 0 1 14h9l1-14M10 10.5v6m4-6v6"/></svg>`;
   ICON.freply = ICON.reply;
+  ICON.cert = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9.5 12 5l9.5 4.5L12 14zM6.5 11.5V16c1.5 1.6 3.3 2.3 5.5 2.3s4-.7 5.5-2.3v-4.5M21.5 9.5V15"/></svg>`;
+  ICON.badge = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="5.5"/><path d="m8.7 13.6-1.7 7 5-2.6 5 2.6-1.7-7"/></svg>`;
   const WHAT = { reply:"replied to your comment", like:"liked your comment", freply:"answered in a discussion you follow",
     fvote:"upvoted your post", faccept:"accepted your answer", fok:"approved your post", fno:"removed your post",
-    fspace:"opened the community you proposed" };
+    fspace:"opened the community you proposed", fpost:"posted in a community you joined" };
   const ANN = { "course-new":"added a new course", "course-update":"updated a course you are taking",
     "sim-new":"added a new simulator", "sim-update":"updated a simulator" };
-  const what = n => n.kind === "fann" ? ANN[n.cid] || "posted an announcement" : WHAT[n.kind] || WHAT.reply;
+  // the editors' requests to publish (cid = what it is)
+  const ASK = {
+    aask: { course:"asks you to approve a course", sim:"asks you to approve a simulator", challenge:"asks you to approve a challenge", news:"asks you to approve an article" },
+    areply: { course:"answered your note and asks again to approve the course", sim:"answered your note and asks again to approve the simulator", challenge:"answered your note and asks again to approve the challenge", news:"answered your note and asks again to approve the article" },
+    aback: { course:"sent your course back with changes to make", sim:"sent your simulator back with changes to make", challenge:"sent your challenge back with changes to make", news:"sent your article back with changes to make" },
+    aok: { course:"approved and published your course", sim:"approved and published your simulator", challenge:"approved and published your challenge", news:"approved and published your article" },
+    adel: { course:"deleted the course you asked to publish", sim:"deleted the simulator you asked to publish", challenge:"deleted the challenge you asked to publish", news:"deleted the article you asked to publish" }
+  };
+  const what = n => n.kind === "badge" ? "You completed this challenge and earned its badge." : n.kind === "cert" ? n.cid ? "You completed this course. Your certificate is ready." : "You completed this course. You can get your certificate now."
+    : n.kind === "fann" ? ANN[n.cid] || "posted an announcement"
+    : n.kind === "fpost" && n.cid === "announcements" ? "posted in News & Announcements"
+    : ASK[n.kind] ? ASK[n.kind][n.cid] || ASK[n.kind].course : WHAT[n.kind] || WHAT.reply;
   // where a notification leads: the comment under a news article, or the post in the community
-  const href = n => n.kind === "fspace" ? `/#/space/${encodeURIComponent(n.cid)}`
-    : n.kind === "fann" ? `/#/thread/${encodeURIComponent(n.aid)}`
+  const href = n => n.kind === "badge" ? `/#/badge/${encodeURIComponent(n.aid)}` : n.kind === "cert" ? `/#/${n.cid ? "certificate" : "course"}/${encodeURIComponent(n.aid)}`
+    : n.kind === "aask" || n.kind === "areply" ? `/admin.html#/approvals?k=${encodeURIComponent(n.aid)}`
+    : ASK[n.kind] ? `/admin.html#/requests?k=${encodeURIComponent(n.aid)}`
+    : n.kind === "fspace" ? `/#/space/${encodeURIComponent(n.cid)}`
+    : n.kind === "fann" || n.kind === "fpost" ? `/#/thread/${encodeURIComponent(n.aid)}`
     : n.kind[0] === "f" ? `/#/thread/${encodeURIComponent(n.aid)}?r=${encodeURIComponent(n.cid)}`
     : `/news/${encodeURIComponent(n.aid)}#c-${encodeURIComponent(n.cid)}`;
 
@@ -57,9 +82,9 @@
     const item = n => `<li><a class="nt-item kind-${n.kind}${n.read ? "" : " new"}" href="${href(n)}" data-id="${esc(n.id)}">
         <span class="nt-ic" aria-hidden="true">${ICON[n.kind] || ""}</span>
         <span class="nt-txt">
-          <span class="nt-what"><b translate="no">${esc(n.by)}</b>${n.others ? ` <span>${esc(T(n.others === 1 ? "and 1 other" : "and {0} others", n.others))}</span>` : ""}
+          <span class="nt-what">${n.kind === "cert" || n.kind === "badge" ? `<b>${esc(T("Congratulations!"))}</b>` : n.by === "AUTOLAXY team" || n.by === "Anonymous member" ? `<b>${esc(T(n.by))}</b>` : `<b translate="no">${esc(n.by)}</b>`}${n.others ? ` <span>${esc(T(n.others === 1 ? "and 1 other" : "and {0} others", n.others))}</span>` : ""}
             <span>${esc(T(what(n)))}</span></span>
-          ${n.excerpt ? `<span class="nt-ex" translate="no">${n.kind === "fno" ? `${esc(T("Reason:"))} ` : ""}“${esc(n.excerpt)}”</span>` : ""}
+          ${n.excerpt ? `<span class="nt-ex" translate="no">${n.kind === "fno" ? `${esc(T("Reason:"))} ` : n.kind === "aback" ? `${esc(T("Note:"))} ` : ""}“${esc(n.excerpt)}”</span>` : ""}
           <span class="nt-meta"><span translate="no">${esc(n.title)}</span> · <time>${esc(ago(n.t))}</time></span>
         </span>${n.read ? "" : `<span class="nt-dot"><span class="sr-only">${esc(T("New"))}</span></span>`}</a></li>`;
     panel.innerHTML = `<div class="nt-head"><b>${esc(T("Notifications"))}</b>

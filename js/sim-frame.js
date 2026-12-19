@@ -4,6 +4,8 @@
    - tells the platform how tall the content is, so that the frame fits it (when the admin chose "fits the content");
    - gives the page the visitor's language and theme: window.AUTOLAXY.lang ("en", "es", "fr", "de"), .theme ("dark",
      "light"), .on(fn) (fn({lang, theme}) when the theme changes), and <html data-ax-lang data-ax-theme> for CSS;
+     <html data-theme> (when the file has it) and every .sim-panel[data-theme] get the theme too;
+   - tells the platform when it is ready to be shown, so that the title and the simulator appear together;
    - AUTOLAXY.flag(name) tells the platform what the learner did, for the badges (js/app.js SIM_FLAGS);
    - keeps localStorage and sessionStorage working, in memory (the sandbox has no storage of its own). */
 (function(){
@@ -11,8 +13,23 @@
   var me = document.currentScript, q = new URLSearchParams(location.search), root = document.documentElement;
   function pick(k, ok, d){ var v = (me && me.getAttribute("data-" + k)) || q.get(k); return ok.indexOf(v) >= 0 ? v : d; }
   var env = { lang: pick("lang", ["en", "es", "fr", "de"], "en"), theme: pick("theme", ["dark", "light"], "dark") }, fns = [];
-  function apply(){ root.setAttribute("data-ax-lang", env.lang); root.setAttribute("data-ax-theme", env.theme); }
+  /* The page and the simulator panels follow the platform's light/dark choice: the original files (and the ones made
+     from them) marked their panel data-theme="dark" for good, and some have no script that switches <html>. */
+  function panels(){
+    if (root.hasAttribute("data-theme")) root.setAttribute("data-theme", env.theme);   // the platform's styles (css/style.css)
+    var list = document.querySelectorAll(".sim-panel[data-theme]");
+    for (var i = 0; i < list.length; i++) list[i].setAttribute("data-theme", env.theme);
+  }
+  function apply(){ root.setAttribute("data-ax-lang", env.lang); root.setAttribute("data-ax-theme", env.theme); panels(); }
   apply();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", panels);
+  /* The original diagrams write the names in their ECU boxes in a fixed light colour: in light mode the box is light
+     too, so these names take the theme's text colour (a style rule beats an SVG fill attribute). */
+  try {
+    var css = document.createElement("style");
+    css.textContent = '.ecu-box ~ text[fill="#ECF2F5"]{fill:var(--ink,#ECF2F5)}';
+    (document.head || root).appendChild(css);
+  } catch(e){}
   window.AUTOLAXY = {
     get lang(){ return env.lang; },
     get theme(){ return env.theme; },
@@ -62,6 +79,7 @@
   }
   function watch(){
     size();
+    window.parent.postMessage({ autolaxy: "ready" }, "*");   // read, and its scripts ran: it can be shown
     if (window.ResizeObserver){ var ro = new ResizeObserver(size); ro.observe(root); if (document.body) ro.observe(document.body); }
     window.addEventListener("load", size);
   }

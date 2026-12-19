@@ -71,7 +71,7 @@ def _num(v, lo, hi):
 
 
 def _figure(cls, a):
-    """A chart, video or PDF: only its checked data is kept; the browser draws it (AXRich.render)."""
+    """A chart, video, PDF or HTML file: only its checked data is kept; the browser draws it (AXRich.render)."""
     for kind in ("chart", "video", "file"):
         if "ax-" + kind not in cls:
             continue
@@ -88,7 +88,7 @@ def _figure(cls, a):
                 if _num(d.get("start"), 1, 86399):
                     o["start"] = int(d["start"])
             elif kind == "file":
-                if not re.fullmatch(r"/uploads/[\w.-]+\.pdf", str(d.get("url") or ""), re.A):
+                if not re.fullmatch(r"/uploads/[\w.-]+\.(pdf|html)", str(d.get("url") or ""), re.A):  # a PDF, or an HTML file run in a sandbox
                     return ""
                 o = {"url": d["url"], "title": text, "size": _num(d.get("size"), 0, 1e9)}
             else:

@@ -28,20 +28,42 @@ def _path(name):
     return os.path.join(DATA_DIR, name)
 
 
+_files = threading.Lock()   # held only while a data file is open or being replaced
+
+
+def _free(action):
+    """Runs a file action. Windows refuses to replace a file that is open, and to open one that is being replaced: our
+    own threads take turns (_files); another program (antivirus, backup) lets go of the file after a moment."""
+    for wait in (.01, .02, .05, .1, .2, .4, 0):
+        try:
+            with _files:
+                return action()
+        except PermissionError:
+            if not wait:
+                raise
+        time.sleep(wait)
+
+
 def read(name, default):
-    try:
+    def load():
         with open(_path(name), encoding="utf-8") as f:
-            return json.load(f)
+            return f.read()
+    try:
+        return json.loads(_free(load))
     except (OSError, ValueError):
         return default
 
 
 def write(name, obj):
-    os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
-    tmp = _path(name) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, _path(name))
+    text = json.dumps(obj, indent=1, ensure_ascii=False)
+
+    def save():
+        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
+        tmp = _path(name) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, _path(name))
+    _free(save)
 
 
 def clean_str(v, n=200):
@@ -376,25 +398,58 @@ IMAGE_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87
 MAX_SKILLS = 6  # per course; also in js/admin.js
 MAX_BIO, MAX_DESC = 160, 3000  # card text and course-page description, per language; also in js/admin.js
 IMAGE_URL_RE = re.compile(r"/uploads/[A-Za-z0-9-]+\.(png|jpg|gif|webp)")
-MAX_IMAGE, MAX_PDF = 8 * 1024 * 1024, 25 * 1024 * 1024
+MAX_IMAGE, MAX_PDF, MAX_LESSON_HTML = 8 * 1024 * 1024, 25 * 1024 * 1024, 10 * 1024 * 1024   # HTML: also in js/richtext.js
+UPLOAD_HTML_RE = re.compile(r"/uploads/([\w.-]+\.html)", re.A)
 
 
-def save_upload(data):
-    """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name."""
-    ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
+def _html_bytes(data):
+    """An interactive HTML file of a lesson (js/richtext.js), stored as UTF-8. It has no signature like the other types:
+    it must be text with tags in it."""
+    if len(data) > MAX_LESSON_HTML:
+        raise ValueError(f"The HTML file can be at most {MAX_LESSON_HTML // (1024 * 1024)} MB.")
+    if b"\x00" in data:
+        raise ValueError("This is not an HTML file.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")   # saved by an older editor in the Windows encoding
+    if not re.search(r"<(!doctype\b|[a-z][a-z0-9-]*[\s>/])", text, re.I):
+        raise ValueError("This is not an HTML file.")
+    return text.encode("utf-8")
+
+
+def save_upload(data, html=False):
+    """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name.
+    html=True (admins' lesson editor only): an HTML file, served in a sandbox (server.py send_upload_html)."""
+    ext = None
+    if html:
+        data, ext = _html_bytes(data), "html"
+    if not ext:
+        ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
     if not ext and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         ext = "webp"
     if not ext and data.startswith(b"%PDF-"):
         ext = "pdf"
     if not ext:
-        raise ValueError("Only PNG, JPEG, GIF or WebP images and PDF files can be uploaded.")
-    if ext != "pdf" and len(data) > MAX_IMAGE:
+        if re.match(rb"\s*(\xef\xbb\xbf)?\s*<(!doctype|html|head|body)\b", data[:2000], re.I):
+            raise ValueError("HTML files can be added to a lesson with the editor's HTML button.")
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    if ext not in ("pdf", "html") and len(data) > MAX_IMAGE:
         raise ValueError("Images can be at most 8 MB.")
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     name = f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(data)
     return "/uploads/" + name
+
+
+def upload_html(name):
+    """The text of an uploaded HTML file (name as in UPLOAD_HTML_RE), or None."""
+    try:
+        with open(os.path.join(UPLOAD_DIR, name), "rb") as f:
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def _chapter_quizzes(ch):
@@ -459,13 +514,16 @@ def _clean_questions(raw, limit, where, place):
     questions = []
     for k, q in enumerate((raw or [])[:limit], 1):
         text = clean_str(q.get("q"), 300)
-        opts = [clean_str(o, 200) for o in (q.get("options") or [])[:6] if clean_str(o)]
+        slots = [clean_str(o, 200) for o in (q.get("options") or [])[:6]]
+        opts = [o for o in slots if o]
         if not text and not opts:
             continue  # an empty question slot
         try:
             a = int(q.get("a") or 0)
         except (TypeError, ValueError):
             a = -1
+        # empty answer fields are dropped: the right answer keeps its text, whatever its new place
+        a = sum(1 for o in slots[:a] if o) if 0 <= a < len(slots) and slots[a] else -1
         if not text or len(opts) < 2 or not 0 <= a < len(opts):
             raise _version_error(where, f"{place}, question {k} is incomplete: it needs the question, "
                                         "at least two answers and the correct one selected.")
@@ -928,7 +986,8 @@ def _merge_progress(o, p):
     for q, v in p.get("quizzes", {}).items():
         o["quizzes"][q] = max(v, o["quizzes"].get(q, 0))
     for q, v in p.get("tries", {}).items():  # failed tries from every device
-        o.setdefault("tries", {})[q] = sorted(set(o["tries"].get(q, [])) | set(v))[-TRIES_KEEP:]
+        mine = o.setdefault("tries", {})   # first: a course new to the server has none yet
+        mine[q] = sorted(set(mine.get(q, [])) | set(v))[-TRIES_KEEP:]
     for q, v in p.get("answers", {}).items():  # the newest submitted answers of each quiz
         if v["t"] >= o.setdefault("answers", {}).get(q, {}).get("t", 0):
             o["answers"][q] = v
@@ -1011,8 +1070,9 @@ def state_for(email):
     return s
 
 
-def save_state(email, body):
-    """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other."""
+def save_state(email, body, premium=lambda: False):
+    """body: {state, pointsDelta, reset}. Points are added as a delta so two devices never overwrite each other.
+    premium(): may the member take Premium courses to the end (asked only when one was just finished)."""
     incoming = _fold_langs(_clean_state(body.get("state")))
     delta = int(_num(body.get("pointsDelta"), 0, 2000) or 0)
     with lock:
@@ -1026,7 +1086,36 @@ def save_state(email, body):
             merged["points"] = cur.get("points", 0) + delta
         merged["updated"] = int(time.time())
         write(_learner_file(email), merged)
+        if not body.get("reset"):
+            _tell_finished(email, cur, merged, premium)
     return state_for(email)
+
+
+def _tell_finished(email, before, after, premium):
+    """The last lesson of a course without exam was just done: its certificate only has to be taken (kind "cert", no
+    certificate ID yet). A course with an exam or quizzes ends with the exam: issue_certificate tells."""
+    old = _fold_langs(before).get("progress", {}) if before else {}
+    for cid, p in after["progress"].items():
+        was = (old.get(cid) or {}).get("lessons", {})
+        if p.get("certifiedAt") or not p.get("lessons") or len(was) == len(p["lessons"]):
+            continue
+        c = next((x for x in courses() if x["id"] == cid), None)
+        v = c and (c["versions"].get(p.get("lang")) or next(iter(c["versions"].values())))
+        if not v or v.get("exam") or any(ch["quizzes"] for ch in v["chapters"]):
+            continue
+        need = {f"{ci}-{li}" for ci, ch in enumerate(v["chapters"]) for li in range(len(ch["lessons"]))}
+        if need and need <= set(p["lessons"]) and not need <= set(was) and (not c["premium"] or premium()):
+            _tell_certificate(email, cid, v["title"], "")
+
+
+def _tell_certificate(email, cid, title, cert_id):
+    """The bell: the course is completed. aid = the course, cid = the certificate ID, "" = not taken yet."""
+    with lock:
+        notes = _notes()
+        mine = notes.get(_hash(email, 32), [])
+        mine[:] = [n for n in mine if not (n["kind"] == "cert" and n["aid"] == cid and not n["cid"])]   # replaced
+        _notify(notes, email, "cert", ("AUTOLAXY team", "team"), cid, title, cert_id, "")
+        write("notifications.json", notes)
 
 
 def _pkey(cid, lang):
@@ -1073,14 +1162,16 @@ def issue_certificate(email, cid, lang, score, include_drafts=False):
                           "title": v["title"], "level": c["level"], "hours": c["hours"], "score": score,
                           "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
         write("certificates.json", certs)
+        _tell_certificate(email, cid, v["title"], cert_id)
         return certs[cert_id]
 
 
 def verify_certificate(cert_id):
+    """What anyone who has the ID sees: never the exam score."""
     c = certificates().get(clean_str(cert_id, 20).upper())
     if not c:
         return None
-    return {k: c.get(k) for k in ("id", "name", "title", "level", "hours", "score", "date", "lang")}
+    return {k: c.get(k) for k in ("id", "name", "title", "level", "hours", "date", "lang")}
 
 
 def grade_exam(email, cid, lang, answers, include_drafts=False):

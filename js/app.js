@@ -22,7 +22,7 @@
     [/^\/simulators$/, simulatorsPage], [/^\/sim\/([\w-]+)$/, simPage],
     [/^\/community$/, communityPage], [/^\/community\/new$/, composePage], [/^\/space\/([\w-]+)$/, spacePage],
     [/^\/thread\/([\w-]+)$/, threadPage], [/^\/member\/(\w+)$/, memberPage],
-    [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage],
+    [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage], [/^\/badge\/([\w-]+)$/, badgePage],
     [/^\/auth$/, authLinkPage], [/^\/confirm$/, confirmPage], [/^\/get-started$/, profilePage], [/^\/forgot$/, forgotPage], [/^\/reset$/, resetPage],
     [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
     [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
@@ -88,13 +88,15 @@
      English: the version the learner used, else its first one). The progress is shared by the versions (Store.pkey). */
   async function loadCourses(){
     let list = [], home = null, count = 6;
+    const challenges = loadChallenges();   // together: both are for members, so both are read again after a log-in or sign-out
     try {
-      const r = await api("GET", Store.isAdmin() ? "/api/admin/courses" : "/api/courses");
+      const r = await api("GET", Store.canEdit("courses") ? "/api/admin/courses" : "/api/courses");   // admins and course editors: drafts too
       list = r.courses; home = Array.isArray(r.home) ? r.home : null; count = r.homeCount || 6;
     } catch(e){ /* offline: no courses */ }
     AX.allCourses = list;
     AX.homeCourses = home;    // the courses the admin picked for the home page, in order; null = never picked
     AX.homeCount = count;     // how many courses the home page shows (1 to 8, chosen by the admin)
+    await challenges;
     localizeCourses();
     list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
   }
@@ -122,7 +124,7 @@
   }
   /* Language changed: courses, dates and every page are re-rendered in the new language. */
   window.addEventListener("ax-lang", () => {
-    localizeCourses(); route();
+    localizeCourses(); localizeChallenges(); route();
     if (st().user) api("POST", "/api/profile", { lang:I18N.lang }).catch(() => {});
   });
   // ?lang=xx in the address (the admin's Preview uses it) switches the language
@@ -168,7 +170,7 @@
       const seg = a.getAttribute("href").slice(2);
       a.classList.toggle("active", path.startsWith("/" + seg) || (seg === "academy" && /^\/(course|lesson|quiz|exam|certificate)/.test(path))
         || (seg === "simulators" && path.startsWith("/sim/")) || (seg === "news" && path.startsWith("/article")) || (seg === "community" && /^\/(thread|space|member)\//.test(path))
-        || (seg === "challenges" && path.startsWith("/challenge")));
+        || (seg === "challenges" && /^\/(challenge|badge)/.test(path)));
     });
     document.getElementById("mainNav").classList.remove("open");
     document.getElementById("menuBtn").setAttribute("aria-expanded", "false");
@@ -228,7 +230,7 @@
   /* The account button of the top bar and its menu (Profile, Dashboard, Settings, Help, Sign out: js/usermenu.js). */
   function updateChip(){
     const u = st().user, plan = AX.pricing.find(p => p.id === st().plan);
-    AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(), member:isMember(),
+    AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(), staff:Store.isStaff(), member:isMember(),
       plan: plan ? plan.name : "Free" } : null);
     if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
     confirmBar();
@@ -253,7 +255,7 @@
     if (/^\/article\//.test(path)) return "#/news";
     if (/^\/sim\//.test(path)) return "#/simulators";
     if (/^\/(thread|space|member|community)\//.test(path)) return "#/community";
-    if (/^\/challenge\//.test(path)) return "#/challenges";
+    if (/^\/(challenge|badge)\//.test(path)) return "#/challenges";
     if (/^\/verify\//.test(path)) return "#/verify";
     return "#/";
   }
@@ -326,9 +328,10 @@
   <div class="h-visual" aria-hidden="true">
     <div class="h-glow"></div>
     <img src="assets/logo.jpg" alt="" width="360" height="360">
-    <div class="h-float f1"><span class="h-fi">🛰️</span><div><b>CAN frame sent</b><small class="mono" translate="no">ID 0x1A0 · 8 bytes</small></div></div>
+    <div class="h-float f1"><span class="h-fi">🕹️</span><div><b>Hands-on simulators</b><small>No hardware needed</small></div></div>
     <div class="h-float f2"><span class="h-fi">📈</span><div><b>Course progress</b><span class="progress"><span style="width:72%"></span></span></div></div>
     <div class="h-float f3"><span class="h-fi">🎓</span><div><b>Certificate earned</b><small>Anyone can check it</small></div></div>
+    <div class="h-float f4"><span class="h-fi">🧭</span><div><b>Career roadmaps</b><small>Jobs and industry news</small></div></div>
   </div>
 </section>
 
@@ -463,33 +466,46 @@ ${featured.length ? `<section class="section">
     </a>${favBtn(c)}</div>`;
   }
 
+  /* #/academy?page=N&cat=&level=&price=&q=: 3 courses a row, ACADEMY_PER_PAGE a page. Page and filters live in the
+     address, so links, Back and reloading keep them. */
+  const ACADEMY_PER_PAGE = 12;
+  const academyHref = (f, page) => {
+    const q = new URLSearchParams();
+    ["cat", "level", "price"].forEach(k => { if (f[k]) q.set(k, f[k]); });
+    if (f.text) q.set("q", f.text);
+    if (page > 1) q.set("page", page);
+    return "#/academy" + (q.toString() ? "?" + q.toString().replace(/\+/g, "%20") : "");   // %20: takeNext refuses "+"
+  };
   function academy(){
     setTitle("Academy");
     const q = new URLSearchParams(location.hash.split("?")[1] || "");
-    const f = { cat:q.get("cat")||"", level:q.get("level")||"", price:"", text:"" };
+    const f = { cat:q.get("cat")||"", level:q.get("level")||"", price:q.get("price")||"", text:q.get("q")||"" };
+    let page = parseInt(q.get("page"), 10) || 1;
     if (!AX.courses.length){
       render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") +
         `<div class="card"><h3>New courses are on the way</h3><p class="muted">No course is published yet. Come back soon, or try the <a href="#/simulators">simulators</a> meanwhile.</p></div>`);
       return;
     }
-    const rec = Store.recommend(Store.interests());
     render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") + `
-      ${rec.length ? `<section id="rec" class="rec"><h2>Recommended for you</h2><p class="small muted">Chosen from the skills of your courses, your favorites, your CV and your target role.</p>${recCards(rec)}<h2>All courses</h2></section>` : ""}
       <div class="filters">
         <input id="fText" placeholder="Search courses" aria-label="Search courses">
         <select id="fCat" aria-label="Category"><option value="">All categories</option>${AX.categories.map(c=>`<option>${esc(c)}</option>`).join("")}</select>
         <select id="fLevel" aria-label="Level"><option value="">All levels</option>${Object.keys(AX.levels).map(l=>`<option>${l}</option>`).join("")}</select>
         <select id="fPrice" aria-label="Price"><option value="">Free and Premium</option><option value="free">Free</option><option value="premium">Premium</option></select>
       </div>
-      <div class="grid" id="list"></div>`);
+      <div class="grid c3" id="list"></div><div id="acPager"></div>`);
     const draw = () => {
-      const r = document.getElementById("rec"); if (r) r.hidden = !!(f.cat || f.level || f.price || f.text);   // someone who searches wants the results
       const list = AX.courses.filter(c => (!f.cat || c.category === f.cat) && (!f.level || c.level === f.level)
         && (!f.price || (f.price === "premium") === c.premium)
         && (!f.text || (c.title + c.bio + c.desc + c.category + c.skills.join(" ")).toLowerCase().includes(f.text.toLowerCase())));
-      document.getElementById("list").innerHTML = list.length ? list.map(c => courseCard(c)).join("") : `<p class="muted">No course matches these filters.</p>`;
+      const pages = Math.max(1, Math.ceil(list.length / ACADEMY_PER_PAGE));
+      page = Math.min(pages, Math.max(1, page));
+      const shown = list.slice((page - 1) * ACADEMY_PER_PAGE, page * ACADEMY_PER_PAGE);
+      document.getElementById("list").innerHTML = shown.length ? shown.map(c => courseCard(c)).join("") : `<p class="muted">No course matches these filters.</p>`;
+      document.getElementById("acPager").innerHTML = pager("Course pages", n => academyHref(f, n), page, pages);
     };
-    const bind = (id, key) => { const el = document.getElementById(id); el.value = f[key]; el.oninput = () => { f[key] = el.value; draw(); }; };
+    const bind = (id, key) => { const el = document.getElementById(id); el.value = f[key]; f[key] = el.value;   // an unknown value in the address = no filter
+      el.oninput = () => { f[key] = el.value; page = 1; history.replaceState(null, "", academyHref(f, 1)); draw(); }; };   // the results start on page 1
     bind("fText","text"); bind("fCat","cat"); bind("fLevel","level"); bind("fPrice","price");
     draw();
   }
@@ -519,6 +535,98 @@ ${featured.length ? `<section class="section">
     if (!canOpenChapter(c, s.ci)) return box("You finished the free preview.", "The next chapters are Premium.", go("#/pricing", "Upgrade"));
     const name = s.name ? `<span translate="no">${esc(s.name)}</span>` : `Quiz ${s.quiz}`;
     return box(n ? `<span>${s.quiz ? "Next quiz" : "Next lesson"}</span> · <span>${n} of ${steps.length} done</span>` : `<span>${s.quiz ? "First quiz" : "First lesson"}</span>`, name, go(href, n || Store.percent(c) ? "Continue" : "Start the course"));
+  }
+
+  /* The certificate of a course without exam (every lesson done). */
+  async function takeCertificate(c, buttons){
+    const p = Store.courseProgress(c.id), busy = on => buttons.forEach(b => { if (b) b.disabled = on; });
+    busy(true);
+    // signed-in members get their certificate from the server, with an ID anyone can check
+    if (st().user && !serverCfg.offline){
+      try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:c.id, lang:c.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
+      catch(err){ busy(false); toast(err.message); return; }
+    }
+    if (!p.certifiedAt){ p.certifiedAt = today(); p.exam = null; track("exam_pass", { course:c.id }); }
+    Store.save();
+    doneDialog(c, () => { location.hash = "#/certificate/" + c.id; });   // they asked for the certificate: it opens in any case
+  }
+
+  /* A course was just finished: a window asks for a review (not now is fine: the certificate page offers it again), then
+     offers the certificate. done(): called when the window closes without opening the certificate. */
+  async function doneDialog(c, done){
+    if (window.AXNotify) AXNotify.refresh();   // the bell says it too (datastore._tell_certificate)
+    const my = seq, ask = await canReview(c);
+    if (!still(my)) return;
+    const d = document.createElement("dialog"), cert = `#/certificate/${c.id}`; let to = "";
+    d.className = "cm-dialog done-dialog"; d.setAttribute("aria-labelledby", "ddH");
+    const draw = (icon, title, inner) => { d.innerHTML = `<button type="button" class="ghost dd-x" aria-label="${esc(I18N.t("Close"))}" title="${esc(I18N.t("Close"))}">×</button>
+        <div class="dd-ic" aria-hidden="true">${icon}</div><h2 id="ddH">${title}</h2>${inner}`; d.querySelector(".dd-x").onclick = () => d.close(); };
+    const last = posted => {
+      draw("🎓", "Your certificate is ready.", `<p class="dd-course" translate="no">${esc(c.title)}</p>
+        <p>${posted ? "Thank you for your review!" : ask ? "You can review this course later, from your certificate." : "Congratulations, you finished this course."}</p>
+        <div class="dd-btns"><button type="button" class="ghost" data-no>Close</button><button type="button" data-cert>View your certificate</button></div>`);
+      d.querySelector("[data-no]").onclick = () => d.close();
+      const b = d.querySelector("[data-cert]"); b.onclick = () => { to = cert; d.close(); }; b.focus();
+    };
+    if (ask){
+      draw("🎉", "You finished the course!", `<p class="dd-course" translate="no">${esc(c.title)}</p><p>Did you like it? Your review helps other learners.</p>${reviewFields("dd")}`);
+      bindReview(d.querySelector("form"), c, () => last(true));
+      d.querySelector("[data-later]").onclick = () => last(false);
+    } else last(false);
+    document.body.appendChild(d);
+    const left = () => { to = location.hash; d.close(); };   // another page was opened (Back): the window goes with it
+    window.addEventListener("hashchange", left);
+    d.addEventListener("close", () => { window.removeEventListener("hashchange", left); d.remove();
+      if (to === location.hash) return;
+      if (to) location.hash = to; else if (done) done(); });
+    d.showModal();
+  }
+  /* The review alone, from the certificate page. */
+  function reviewDialog(c, after){
+    const d = document.createElement("dialog"); d.className = "cm-dialog done-dialog"; d.setAttribute("aria-labelledby", "ddH");
+    d.innerHTML = `<h2 id="ddH">Review this course</h2><p class="dd-course" translate="no">${esc(c.title)}</p>${reviewFields("dd")}`;
+    bindReview(d.querySelector("form"), c, () => { d.close(); toast("Thank you for your review!"); after(); });
+    d.querySelector("[data-later]").onclick = () => d.close();
+    const left = () => d.close(); window.addEventListener("hashchange", left);
+    d.addEventListener("close", () => { window.removeEventListener("hashchange", left); d.remove(); });
+    document.body.appendChild(d); d.showModal();
+  }
+  /* A member who has not reviewed the course yet (false when the reviews cannot be read). */
+  async function canReview(c){
+    if (!st().user || Store.readOnly() || serverCfg.offline) return false;
+    try { return !(await api("GET", "/api/reviews?course=" + encodeURIComponent(c.id))).reviews.some(r => r.mine); } catch(e){ return false; }
+  }
+  const reviewFields = k => `<form><p class="small" id="${k}L" style="margin:0">Your rating</p>
+      <div class="stars-in" role="radiogroup" aria-labelledby="${k}L">${[5,4,3,2,1].map(n => `<input type="radio" name="${k}S" id="${k}S${n}" value="${n}" required><label for="${k}S${n}" title="${n} / 5" aria-label="${n} / 5">★</label>`).join("")}</div>
+      <label for="${k}T">Your review (optional)</label><textarea id="${k}T" maxlength="1000" rows="3"></textarea>
+      <div class="dd-btns"><button type="button" class="ghost" data-later>Later</button><button>Post my review</button></div></form>`;
+  function bindReview(f, c, posted){
+    f.onsubmit = async e => {
+      e.preventDefault(); const b = f.querySelector("button:not([type])"); b.disabled = true;
+      try { await Store.flush(); await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector(".stars-in :checked").value, text:f.querySelector("textarea").value, lang:c.lang }); posted(); }
+      catch(err){ b.disabled = false; toast(err.message); }
+    };
+  }
+
+  /* Every chapter done, no certificate yet: the invitation to the final exam (or to take the certificate), shown on the
+     page of the lesson or quiz that finished the course, so nobody has to go back to the course page. "" otherwise. */
+  function finishBox(c){
+    if (Store.courseProgress(c.id).certifiedAt || !allChaptersDone(c) || (c.premium && !Store.isPremium())) return "";
+    const n = examQuestions(c).length, exam = `#/exam/${c.id}`, name = mustConfirm();
+    const a = n ? Store.attempts(Store.courseProgress(c.id), "exam") : null;
+    const btn = name ? `<a class="btn big" href="${confirmHref(n ? exam : "#/course/" + c.id)}">Confirm my name</a>`
+      : n ? `<a class="btn big" href="${exam}"><span>Start the exam</span> <span aria-hidden="true">›</span></a>`
+      : `<button type="button" class="big" data-getcert>Get my certificate</button>`;
+    return `<section class="finish-box" tabindex="-1"><span class="fb-ic" aria-hidden="true">🎓</span>
+      <div class="fb-t"><h2>${n ? "Ready for the final exam?" : "Your certificate is ready."}</h2>
+        <p>${n ? name ? "You finished every chapter. Confirm your name to take the exam: it is printed on your certificate." : "You finished every chapter. Score 70% or more to earn your certificate."
+          : name ? "Confirm your name to get it: it is printed on your certificate." : "You completed every lesson."}</p>
+        ${n ? `<p class="small muted"><span>${n === 1 ? "1 question" : n + " questions"}</span>${a.left ? ` · <span>${leftText(a.left)}</span>` : ""}</p>` : ""}</div>${btn}</section>`;
+  }
+  function bindFinish(c, show){
+    const box = app.querySelector(".finish-box"); if (!box) return;
+    const b = box.querySelector("[data-getcert]"); if (b) b.onclick = () => takeCertificate(c, [b]);
+    if (show){ box.scrollIntoView({ block:"center" }); box.focus({ preventScroll:true }); }
   }
 
   const courseTab = {};   // the tab open on each course page (content, about, reviews), kept while the site is open
@@ -631,16 +739,7 @@ ${featured.length ? `<section class="section">
     });
     const gc = document.getElementById("getCert"), top = document.getElementById("getCertTop");
     if (top) top.onclick = () => gc && gc.click();
-    if (gc) gc.onclick = async () => {
-      gc.disabled = true; if (top) top.disabled = true;
-      // signed-in members get their certificate from the server, with an ID anyone can check
-      if (st().user && !serverCfg.offline){
-        try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:id, lang:c.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
-        catch(err){ gc.disabled = false; if (top) top.disabled = false; toast(err.message); return; }
-      }
-      if (!p.certifiedAt){ p.certifiedAt = today(); p.exam = null; track("exam_pass", { course:id }); }
-      Store.save(); location.hash = "#/certificate/" + id;
-    };
+    if (gc) gc.onclick = () => takeCertificate(c, [gc, top]);
     if (document.getElementById("reviews")) loadReviews(c);
     app.querySelectorAll(".notice [data-lang]").forEach(b => b.onclick = () => I18N.set(b.dataset.lang));
     const tr = document.getElementById("toReviews");   // the rating in the sidebar scrolls to the reviews (a #link would change the page)
@@ -665,7 +764,8 @@ ${featured.length ? `<section class="section">
     const el = document.getElementById("reviews"), mine = list.find(r => r.mine);
     const done = Object.keys(st().progress).some(k => (k === c.id || k.startsWith(c.id + "@")) && st().progress[k].certifiedAt);
     const avg = list.length ? list.reduce((n, r) => n + r.stars, 0) / list.length : 0;
-    const form = !st().user ? "" : !done ? `<p class="small muted">Finish the course to rate it.</p>` : `
+    const form = !st().user ? "" : Store.readOnly() ? `<p class="small muted">${esc(I18N.t("Your account can only read: you can learn, but not post, comment, like or review."))}</p>`
+      : !done ? `<p class="small muted">Finish the course to rate it.</p>` : `
       <form id="rvF" class="review-form">
         <p class="small" id="rvL" style="margin:0 0 .2rem">${mine ? "Change your rating" : "Your rating"}</p>
         <div class="stars-in" role="radiogroup" aria-labelledby="rvL">
@@ -744,6 +844,7 @@ ${featured.length ? `<section class="section">
       <article class="lesson-body rich" id="lessonBody">${lessonHtml(c, l)}</article>
       <div class="step-nav">${prevLink(prevStep(c, ci, "lesson", li))}
         <button id="done">${p.lessons[key] ? "✓ Completed — next" : "Mark complete and continue"}</button></div>
+      <div id="finish"></div>
       <div class="row" style="margin-top:.8rem">
         <a class="btn ghost" href="#/course/${id}">Back to course</a>
         <a class="btn ghost" href="#/ai?ask=${encodeURIComponent("Explain in more detail: " + l.title)}">🤖 Ask the AI about this</a>
@@ -771,9 +872,20 @@ ${featured.length ? `<section class="section">
       refreshNotes = k => { if (k === nkey){ clearTimeout(nt); ta.value = ""; del.hidden = true; msg.textContent = ""; } show(); };
       cleanup = () => { saveNote(); saveNote = null; refreshNotes = null; };
     }
-    document.getElementById("done").onclick = () => {
-      if (!p.lessons[key]){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); }
-      Store.save(); location.hash = next();
+    const done = document.getElementById("done");
+    // the course is finished: the exam is offered here, in place of the button that would leave for the course page
+    const finish = just => {
+      const box = p.lessons[key] && (just || next() === `#/course/${id}`) ? finishBox(c) : "";
+      if (!box) return false;
+      done.hidden = true; document.getElementById("finish").innerHTML = box; bindFinish(c, just);
+      if (just && window.AXNotify) Store.flush().then(AXNotify.refresh).catch(() => {});   // a course without exam: the bell says it is completed
+      return true;
+    };
+    finish(false);
+    done.onclick = () => {
+      const first = !p.lessons[key];
+      if (first){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); }
+      Store.save(); if (!(first && finish(true))) location.hash = next();
     };
   }
 
@@ -893,8 +1005,10 @@ ${featured.length ? `<section class="section">
             <span class="small muted">${ok ? "You start again with 3 attempts." : a.left ? leftText(a.left) : ""}</span></div>
           ${attemptLog(saved.log)}
         </div>
+        ${wasPassed && !more ? finishBox(c) : ""}
         ${reviewLessons(c, ci)}
         <h2 class="att-review-h">Your answers</h2>${quizReview(qz.questions, saved.picks)}`);
+      bindFinish(c, false);
       const btn = app.querySelector(".quiz-retry");
       btn.onclick = () => again(ok);
       if (locked) countdown(app.querySelector(".att-cd"), a.until, () => { btn.disabled = false; const n = app.querySelector(".att-lock"); if (n) n.remove(); });
@@ -918,12 +1032,15 @@ ${featured.length ? `<section class="section">
         if (firstPass) Store.rewardChapter(c, ci);
         const now = score >= 0.7 ? null : Store.attempts(p, key);
         const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;   // after the result: passing may open the next step
+        const finish = score >= 0.7 && (firstPass || !more) ? finishBox(c) : "";   // the last step of the course: on to the exam
         form.insertAdjacentHTML("beforeend", `<div class="notice ${score>=0.7?'ok':'bad'}"><b>${Math.round(score*100)}%</b> — ${score>=0.7?'Quiz passed!':'Not quite. Review the lessons and try again.'}</div>
           ${now && !now.left ? lockNotice("quiz", now.until) : ""}
-          <div class="row">${score >= 0.7 && more ? `<a class="btn" href="${next}">Continue</a>` : ""}
+          ${finish}
+          <div class="row">${score >= 0.7 && more && !finish ? `<a class="btn" href="${next}">Continue</a>` : ""}
           <a class="btn ghost" href="#/course/${id}">Back to course</a>
           <button type="button" class="ghost quiz-retry" ${now && !now.left ? "disabled" : ""}>Retry</button>
           <span class="small muted">${!now ? "You start again with 3 attempts." : now.left ? leftText(now.left) : ""}</span></div>`);
+        bindFinish(c, true);
         const btn = form.querySelector(".quiz-retry");
         btn.onclick = () => again(!now);   // passed: the retry starts a new round of attempts
         if (now && !now.left) countdown(form.querySelector(".att-cd"), now.until, () => { btn.disabled = false; form.querySelector(".att-lock").remove(); });
@@ -969,7 +1086,8 @@ ${featured.length ? `<section class="section">
           }
         }
         if (!fromServer && !pass && !p.certifiedAt) Store.failAttempt(p, "exam");
-        if (pass && !p.certifiedAt){ p.certifiedAt = cert ? cert.date : today(); p.exam = score; Store.addPoints(15, "exam passed"); track("exam_pass", { course:id }); }
+        const first = pass && !p.certifiedAt, my = seq;
+        if (first){ p.certifiedAt = cert ? cert.date : today(); p.exam = score; Store.addPoints(15, "exam passed"); track("exam_pass", { course:id }); }
         else if (pass) p.exam = Math.max(p.exam||0, score);
         if (cert) p.cert = cert.id;
         Store.save();
@@ -979,6 +1097,7 @@ ${featured.length ? `<section class="section">
           ${pass ? `<a class="btn" href="#/certificate/${id}">View your certificate</a>` : `<div class="row"><a class="btn ghost" href="#/course/${id}">Back to course</a>
             <button type="button" class="ghost exam-retry" ${now && !now.left ? "disabled" : ""}>Retry</button>
             ${now && now.left ? `<span class="small muted">${leftText(now.left)}</span>` : ""}</div>`}`);
+        if (first && still(my)) doneDialog(c);
         const btn = form.querySelector(".exam-retry");
         if (btn) btn.onclick = again;
         if (btn && now && !now.left) countdown(form.querySelector(".att-cd"), now.until, () => { btn.disabled = false; form.querySelector(".att-lock").remove(); });
@@ -1005,12 +1124,24 @@ ${featured.length ? `<section class="section">
     const link = p.cert ? location.origin + "/#/verify/" + p.cert : "";
     const hasExam = examQuestions(c).length > 0;
     // A4 landscape when printed (js/certificate.js); the <style> leaves with the page, so other pages print as usual
-    render(`<style>${AXCert.PAGE}</style>` + AXCert.html({ name, title:c.title, level:c.level, score:p.exam != null ? Math.round(p.exam*100) : null,
-        date:fmtDate(p.certifiedAt), id:certId, link, lang:c.lang || I18N.lang }) + `
-    <div class="row no-print" style="justify-content:center"><button onclick="print()">🖨 Print or save as PDF</button>
+    render(`<style>${AXCert.PAGE}</style>` + AXCert.html({ name, title:c.title, level:c.level,
+        date:fmtDate(p.certifiedAt), hours:c.hours, id:certId, link, lang:c.lang || I18N.lang }) + `
+    <div class="row no-print" style="justify-content:center"><button type="button" id="cPdf">Download PDF</button><button type="button" class="ghost" onclick="print()">🖨 Print</button>
+      <button type="button" class="ghost" id="cRev" hidden>★ <span>Review this course</span></button>
       ${link ? `<button type="button" class="ghost" id="copyLink">🔗 Copy the check link</button>` : ""}<a class="btn ghost" href="#/profile">My profile</a></div>
     ${!link && st().user && !serverCfg.offline ? `<div class="notice small no-print" style="max-width:40rem;margin:1rem auto">This certificate has no check link yet.
       ${hasExam ? `<a href="#/exam/${id}">Take the final exam again</a> to get one.` : `<button type="button" class="ghost small" id="getLink">Get a check link</button>`}</div>` : ""}`);
+    const file = AXCert.fileName(name, c.title), my = seq;
+    document.title = file;   // the name the browser suggests when the certificate is saved from its print window
+    const dl = document.getElementById("cPdf");
+    dl.onclick = async () => {
+      dl.disabled = true;
+      try { download(await AXCert.pdf(app.querySelector(".cert-wrap"), { title:file, link }), file + ".pdf"); }
+      catch(err){ toast("The PDF could not be made. Use Print instead."); }
+      finally { dl.disabled = false; }
+    };
+    const rv = document.getElementById("cRev");
+    canReview(c).then(ok => { if (ok && still(my)){ rv.hidden = false; rv.onclick = () => reviewDialog(c, () => { rv.hidden = true; }); } });
     const cl = document.getElementById("copyLink");
     if (cl) cl.onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch(e){ prompt("Copy this link:", link); } };
     const gl = document.getElementById("getLink");
@@ -1044,7 +1175,7 @@ ${featured.length ? `<section class="section">
           <p style="font-size:1.25rem;margin:.3rem 0"><b translate="no">${esc(c.name)}</b></p><p>completed the course</p>
           <h3 translate="no">${esc(c.title)}</h3>
           <div class="tags"><span class="tag ${esc(String(c.level).toLowerCase())}">${esc(c.level)}</span><span class="tag">${c.hours} h</span></div>
-          <p class="small"><span>${c.score != null ? `Final exam: ${Math.round(c.score * 100)}%` : "Completed every lesson"}</span> · <span>Issued ${fmtDate(c.date)}</span></p></div>`;
+          <p class="small">Issued ${fmtDate(c.date)}</p></div>`;
       else out.innerHTML = `<div class="notice bad" style="margin-top:0">${r.status === 429 ? esc(j.error) : "<b>No certificate has this ID.</b> Check the spelling, or ask the holder for the link."}</div>`;
     }).catch(() => { if (still(my)) out.innerHTML = `<div class="notice bad">Could not reach the server.</div>`; });
   }
@@ -1087,10 +1218,11 @@ ${featured.length ? `<section class="section">
     [...keep].sort((a, b) => a - b).forEach((n, i, all) => { if (i && n - all[i - 1] > 1) out.push(null); out.push(n); });
     return out;
   }
-  function newsPager(cat, page, pages){
+  /* ← Previous 1 2 … 9 Next → under the news and the courses; href(n) = the address of page n. */
+  function pager(label, href, page, pages){
     if (pages < 2) return "";
-    const link = (n, html) => `<a class="pg${n === page ? " on" : ""}" href="${esc(newsHref(cat, n))}"${n === page ? ` aria-current="page"` : ""}>${html}</a>`;
-    return `<nav class="pager" aria-label="News pages">
+    const link = (n, html) => `<a class="pg${n === page ? " on" : ""}" href="${esc(href(n))}"${n === page ? ` aria-current="page"` : ""}>${html}</a>`;
+    return `<nav class="pager" aria-label="${esc(I18N.t(label))}">
       ${page > 1 ? link(page - 1, `<span aria-hidden="true">←</span> <span>Previous</span>`) : ""}
       ${pageNumbers(page, pages).map(n => n === null ? `<span class="pg gap" aria-hidden="true">…</span>` : link(n, n)).join("")}
       ${page < pages ? link(page + 1, `<span>Next</span> <span aria-hidden="true">→</span>`) : ""}
@@ -1116,7 +1248,7 @@ ${featured.length ? `<section class="section">
       ${cats.length > 1 ? `<nav class="nw-tabs" aria-label="Categories">${["", ...cats].map(c =>
         `<a class="${c ? newsCC(c) : "cc-all"}${c === cat ? " on" : ""}" href="${esc(newsHref(c, 1))}"${c === cat ? ` aria-current="page"` : ""}>${c ? esc(c) : "All"}</a>`).join("")}</nav>` : ""}
       <div id="list">${!items.length ? `<p class="nw-empty">No news yet. Come back soon.</p>`
-        : cards + newsPager(cat, page, pages)}</div></div>`);
+        : cards + pager("News pages", n => newsHref(cat, n), page, pages)}</div></div>`);
   }
 
   function aiError(err){
@@ -1156,22 +1288,32 @@ ${featured.length ? `<section class="section">
       render(head(title, intro, crumbs) + `<div class="notice">This simulator has no file yet.</div>`);
       return;
     }
-    render(head(title, intro, crumbs) + (s.published ? "" : `<div class="notice small">This simulator is hidden: only admins can open it.</div>`) +
+    // the title and the simulator appear together, when the simulator is ready (js/sim-frame.js); until then, a loading sign
+    render(`<div class="sim-page wait" id="simBox" aria-busy="true"><p class="sim-load" role="status">Loading…</p><div class="sim-in">` + head(title, intro, crumbs) + (s.published ? "" : `<div class="notice small">This simulator is hidden: only admins can open it.</div>`) +
       `<iframe class="sim-embed" id="simFrame" title="${esc(simText(s, "title", false))}" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock"
-        referrerpolicy="same-origin" style="height:${s.height > 0 ? s.height : 600}px"></iframe>`);
+        referrerpolicy="same-origin" style="height:${s.height > 0 ? s.height : 600}px"></iframe></div></div>`);
     const frame = document.getElementById("simFrame"), my = seq;
+    let late = 0;
+    const show = () => {
+      clearTimeout(late); const box = document.getElementById("simBox");
+      if (!still(my) || !box || !box.classList.contains("wait")) return;
+      box.classList.remove("wait"); box.removeAttribute("aria-busy"); box.querySelector(".sim-load").remove();
+    };
     const onMsg = e => {
       const d = e.source === frame.contentWindow && e.data;
       if (!d) return;
       if (d.autolaxy === "height" && !(s.height > 0)){ const h = Math.round(+d.height); if (h > 0) frame.style.height = Math.min(Math.max(h, 150), 6000) + "px"; }
+      if (d.autolaxy === "ready") show();
       if (d.autolaxy === "flag" && SIM_FLAGS.includes(d.name) && !st().flags[d.name]){ st().flags[d.name] = true; Store.save(); }
     };
     const onTheme = () => { if (frame.contentWindow) frame.contentWindow.postMessage({ autolaxy:"theme", theme:AXTheme.get() }, "*"); };
     addEventListener("message", onMsg); addEventListener("ax-theme", onTheme);
-    cleanup = () => { removeEventListener("message", onMsg); removeEventListener("ax-theme", onTheme); };
+    cleanup = () => { clearTimeout(late); removeEventListener("message", onMsg); removeEventListener("ax-theme", onTheme); };
     (s.free ? Promise.resolve() : Store.flush().catch(() => {})).then(() => {
       if (!still(my)) return;
       frame.src = `${s.src}&lang=${encodeURIComponent(I18N.lang)}&theme=${AXTheme.get()}`;
+      frame.onload = show;              // a page without the script: an error, "log in"
+      late = setTimeout(show, 4000);    // a very slow file: the page is shown anyway, the simulator follows
       track("sim_open", { sim:id });
     });
   }
@@ -1205,9 +1347,17 @@ ${featured.length ? `<section class="section">
   const when = t => `<time datetime="${new Date(t * 1000).toISOString()}" title="${esc(new Date(t * 1000).toLocaleString(I18N.locale()))}">${esc(agoT(t))}</time>`;
   const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
   const avatar = (name, key, big) => `<span class="cm-av${big ? " big" : ""}" style="--h:${hue(key || name)}" aria-hidden="true">${esc((String(name || "?").trim()[0] || "?").toUpperCase())}</span>`;
-  // the author's name (a link to their page when they are a member), their level, and the team badge
-  const who = (p, withAv = true) => `<span class="cm-who">${withAv ? avatar(p.author, p.ah) : ""}${p.ah ? `<a href="#/member/${esc(p.ah)}" translate="no">${esc(p.author)}</a>` : `<b translate="no">${esc(p.author)}</b>`}
-    ${p.team ? `<span class="cm-badge team">Team</span>` : p.level ? `<span class="cm-badge lv-${esc(p.level.toLowerCase())}" title="${esc(I18N.t("{0} reputation points").replace("{0}", p.rep))}">${esc(p.level)}</span>` : ""}</span>`;
+  /* the author: a member's username (a link to their page) with their level; the staff (admins, editors) sign as the
+     AUTOLAXY team, without a name; a member may post as an anonymous member (server/community.py _actor). Admins also
+     get realName, to moderate. */
+  const who = (p, withAv = true) => {
+    const av = !withAv ? "" : p.team ? `<span class="cm-av team" aria-hidden="true"><img src="/assets/favicon.png" alt="" width="18" height="18"></span>`
+      : p.anon ? `<span class="cm-av anon" aria-hidden="true">?</span>` : avatar(p.author, p.ah);
+    const name = p.team ? `<b class="cm-team">AUTOLAXY team</b>` : p.anon ? `<b class="cm-anon">Anonymous member</b>`
+      : p.ah ? `<a href="#/member/${esc(p.ah)}" translate="no">${esc(p.author)}</a>` : `<b translate="no">${esc(p.author)}</b>`;
+    return `<span class="cm-who${p.team ? " team" : ""}">${av}${name}${p.realName ? `<span class="small muted cm-real" translate="no" title="${esc(I18N.t("Only the admins see who wrote it."))}">(${esc(p.realName)})</span>` : ""}
+      ${p.team || p.anon ? "" : p.level ? `<span class="cm-badge lv-${esc(p.level.toLowerCase())}" title="${esc(I18N.t("{0} reputation points").replace("{0}", p.rep))}">${esc(p.level)}</span>` : ""}</span>`;
+  };
   const statusTag = p => p.status === "pending" ? `<span class="tag cm-pending">⏳ Waiting for review</span>` : p.status === "removed" ? `<span class="tag cm-removed">Removed by an admin</span>` : "";
 
   /* A post's text: paragraphs, **bold**, `code`, ```code blocks``` and links (https://… and www.…). Posts with links
@@ -1240,6 +1390,7 @@ ${featured.length ? `<section class="section">
   const mutedNotice = () => {
     const m = cmData && cmData.me && cmData.me.muted;
     if (!m) return "";
+    if (m.readOnly) return `<div class="notice"><b>You can read the community.</b> <span>Your account can only read: you can learn, but not post, comment, like or review.</span></div>`;
     return `<div class="notice bad"><b>You cannot post in the community at the moment.</b>
       ${m.until ? `<span>${esc(I18N.t("Until {0}").replace("{0}", new Date(m.until * 1000).toLocaleString(I18N.locale(), { dateStyle:"medium", timeStyle:"short" })))}</span>` : ""}
       ${m.reason ? `<br><span class="small">Reason:</span> <span class="small" translate="no">${esc(m.reason)}</span>` : ""}</div>`;
@@ -1303,16 +1454,38 @@ ${featured.length ? `<section class="section">
     catch(err){ toast(err.message); }
     finally { btn.disabled = false; }
   }
+  /* the members of a community hear of its new posts (the bell, "fpost"); each one can mute a community they belong to */
+  const quietBtn = s => st().user && s.joined && s.status !== "pending" ? `<button type="button" class="ghost small cm-quiet${s.quiet ? " off" : ""}" data-quiet="${esc(s.id)}" aria-pressed="${!!s.quiet}"
+      title="${esc(I18N.t(s.quiet ? "You get no notification of the new posts here. Press to get them again." : "You get a notification when someone posts here. Press to mute this community."))}">${s.quiet ? "🔕 Muted" : "🔔 Notifications on"}</button>` : "";
+  async function quietSpace(id, btn){
+    const s = cmSpace(id);
+    if (!s) return;
+    btn.disabled = true;
+    try {
+      s.quiet = (await api("POST", "/api/community/quiet", { space:id, quiet:!s.quiet })).quiet;
+      toast(I18N.t(s.quiet ? "Muted: no notifications of new posts in this community." : "You will be notified of new posts in this community."));
+      return true;
+    } catch(err){ toast(err.message); }
+    finally { btn.disabled = false; }
+  }
   const joinBtn = s => s.status !== "active" ? "" : s.builtin ? (st().user ? `<span class="tag free cm-member" title="${esc(I18N.t("Every member belongs to News & Announcements."))}">✓ You are a member</span>` : "") : `<button type="button" class="${s.joined ? "ghost " : ""}small cm-join" data-join="${esc(s.id)}" aria-pressed="${s.joined}">${s.joined ? "✓ Joined" : "＋ Join"}</button>`;
   // a community in the list of the community page: one line, the whole of it opens the community
   const spaceChip = s => `<a class="cm-schip cc${s.color % 10}" href="#/space/${esc(s.id)}">
       <span class="cm-space-ic" aria-hidden="true">${esc(s.icon)}</span>
       <span class="cm-schip-txt"><b>${spaceName(s)}</b><small>${s.status === "pending" ? esc(I18N.t("Waiting for approval")) : esc(I18N.t(s.threads === 1 ? "1 post" : "{0} posts").replace("{0}", s.threads))}</small></span>
+      ${!canRead(s) ? `<span class="cm-joined cm-muted" title="${esc(I18N.t("Only members read its posts"))}" aria-label="${esc(I18N.t("Only members read its posts"))}">🔒</span>` : ""}
+      ${s.joined && s.quiet ? `<span class="cm-joined cm-muted" title="${esc(I18N.t("Muted"))}" aria-label="${esc(I18N.t("Muted"))}">🔕</span>` : ""}
       ${s.joined ? `<span class="cm-joined" title="${esc(I18N.t("You are a member"))}" aria-label="${esc(I18N.t("You are a member"))}">✓</span>` : ""}</a>`;
 
+  /* Only the members who joined a community post and answer in it (admins everywhere); its posts are read by its members,
+     and by everyone else only when the admins leave it open (server/community.py _readable, _may_post_in). */
+  const canRead = s => !!(s && (s.builtin || s.open || s.joined || (cmData && cmData.admin)));
+  const postsIn = s => !!(s && s.status === "active" && (cmData.admin || (s.post !== "admins" && (s.joined || s.builtin))));
+  const joinFirst = (s, what) => `<div class="notice cm-joinfirst"><span>${esc(I18N.t(what))}</span> ${joinBtn(s)}</div>`;
   /* the box at the top of the list: start a post from where you are reading (the title goes on to the full form) */
   const quickBox = space => !st().user ? needUser("post") : cmData.me && cmData.me.muted ? mutedNotice()
-    : space && (space.status !== "active" || (space.post === "admins" && !cmData.admin)) ? ""
+    : space && space.status === "active" && space.post !== "admins" && !postsIn(space) ? joinFirst(space, "Join this community to post in it.")
+    : space && !postsIn(space) ? ""
     : `<form class="cm-quick" id="cmQuick">${avatar(st().user.name, cmData.me && cmData.me.h)}
         <label for="cmQuickT" class="sr-only">Title of your post</label>
         <input id="cmQuickT" maxlength="140" autocomplete="off" placeholder="${esc(I18N.t("Ask a question or share something…"))}">
@@ -1395,10 +1568,10 @@ ${featured.length ? `<section class="section">
         <h3 class="cm-title"><a href="#/thread/${esc(t.id)}" translate="no">${esc(au ? au.title : t.title)}</a></h3>
         ${au ? `<p class="cm-ex" translate="no">${esc(au.items.length ? au.items.slice(0, 3).map(it => it.text).join(" · ") + (au.items.length > 3 ? " …" : "") : au.desc || au.line)}</p>` : t.excerpt ? `<p class="cm-ex" translate="no">${esc(t.excerpt)}</p>` : ""}
         <div class="cm-card-foot">${who(t)}<span class="muted small">${when(t.t)}</span>
-          ${t.tags.length ? `<span class="cm-tags" translate="no">${t.tags.map(g => `<span>#${esc(g)}</span>`).join("")}</span>` : ""}</div>
-      </div>
-      <div class="cm-card-stats"><span><b>${t.votes}</b> <small>${t.votes === 1 ? "vote" : "votes"}</small></span>
-        <span class="${t.answered ? "ok" : ""}"><b>${t.replies}</b> <small>${t.replies === 1 ? "answer" : "answers"}</small></span></div></article>`;
+          ${t.tags.length ? `<span class="cm-tags" translate="no">${t.tags.map(g => `<span>#${esc(g)}</span>`).join("")}</span>` : ""}
+          <span class="cm-card-stats"><span><b>${t.votes}</b> <small>${t.votes === 1 ? "vote" : "votes"}</small></span>
+            <span class="${t.answered ? "ok" : ""}"><b>${t.replies}</b> <small>${t.replies === 1 ? "answer" : "answers"}</small></span></span></div>
+      </div></article>`;
   }
 
   function communityPage(){
@@ -1437,11 +1610,15 @@ ${featured.length ? `<section class="section">
           <header class="cm-banner cc${sp.color % 10}"><span class="cm-banner-ic" aria-hidden="true">${esc(sp.icon)}</span>
             <div class="cm-banner-txt"><h1>${spaceName(sp)}</h1><p translate="no">${esc(spaceText(sp, "desc"))}</p>
               <p class="small">${esc(I18N.t(sp.threads === 1 ? "1 post" : "{0} posts").replace("{0}", sp.threads))} · ${esc(I18N.t(sp.members === 1 ? "1 member" : "{0} members").replace("{0}", sp.members))}
-                ${sp.post === "admins" ? ` · <span>Only the AUTOLAXY team posts here</span>` : sp.post === "members" ? ` · <span>Join to post</span>` : ""}</p></div>
-            <div class="cm-banner-act">${sp.status === "pending" ? `<span class="tag cm-pending">Waiting for approval</span>` : sp.status === "archived" ? `<span class="tag">Closed</span>` : joinBtn(sp)}</div></header>
+                ${sp.post === "admins" ? ` · <span>Only the AUTOLAXY team posts here</span>` : !sp.joined && !sp.builtin ? ` · <span>Join to post</span>` : ""}
+                ${sp.open ? "" : ` · 🔒 <span>Only members read its posts</span>`}</p></div>
+            <div class="cm-banner-act">${sp.status === "pending" ? `<span class="tag cm-pending">Waiting for approval</span>` : sp.status === "archived" ? `<span class="tag">Closed</span>` : joinBtn(sp)}${quietBtn(sp)}</div></header>
           ${sp.status === "archived" ? `<div class="notice">This community is closed. You can still read its posts.</div>` : ""}
-          <div class="split cm-split"><section aria-label="Discussions">${quickBox(sp)}<div id="cmFeed"></div></section><aside class="cm-side">${cmSide(sp)}</aside></div>`);
+          <div class="split cm-split"><section aria-label="Discussions">${canRead(sp) ? `${quickBox(sp)}<div id="cmFeed"></div>`
+            : `<div class="card cm-locked"><div><h2>🔒 <span>Members only</span></h2><p>Only the members of this community can read its posts. Join it to read them.</p>${st().user ? joinBtn(sp) : needUser("post")}</div></div>`}</section><aside class="cm-side">${cmSide(sp)}</aside></div>`);
         document.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { if (await joinSpace(b.dataset.join, b) !== undefined && still(my)) draw(); });
+        document.querySelectorAll("[data-quiet]").forEach(b => b.onclick = async () => { if (await quietSpace(b.dataset.quiet, b) && still(my)) draw(); });
+        if (!canRead(sp)) return;
         bindQuick(sp);
         cmFeed(document.getElementById("cmFeed"), { space:id }, my);
       };
@@ -1462,17 +1639,29 @@ ${featured.length ? `<section class="section">
       const open = cmData.spaces.filter(s => s.status === "active" && (s.post !== "admins" || cmData.admin));
       const kinds = CM_KINDS.filter(k => k[0] !== "announcement" || cmData.admin);
       const first = /\?\s*$/.test(title0) ? "question" : "discussion";
-      body.innerHTML = `<form class="card cm-compose" id="cmF">
+      // only the communities they joined (the one asked for, if they joined it; otherwise the first of theirs)
+      const wantS = open.find(s => s.id === want), pick = (wantS && postsIn(wantS) ? wantS : open.find(postsIn) || {}).id;
+      if (!pick){
+        body.innerHTML = `${wantS ? joinFirst(wantS, "Join this community to post in it.") : ""}<div class="notice"><span>${esc(I18N.t("You can post in the communities you joined. Join one first."))}</span> <a href="#/community">${esc(I18N.t("See the communities"))}</a></div>`;
+        body.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { await joinSpace(b.dataset.join, b); composePage(); });
+        return;
+      }
+      body.innerHTML = `${wantS && !postsIn(wantS) ? joinFirst(wantS, "Join this community to post in it.") : ""}<form class="card cm-compose" id="cmF">
           <label for="cfTitle">Title</label><input id="cfTitle" required minlength="5" maxlength="140" value="${esc(title0)}" placeholder="${esc(I18N.t("e.g. Why does my CAN bus show error frames?"))}">
           <label for="cfBody">Details</label><textarea id="cfBody" required minlength="5" maxlength="8000" rows="8"></textarea>
           <p class="small muted cm-fmt">Write **bold**, \`code\`, and code blocks between \`\`\` lines.</p>
           ${linkNote()}
           <div class="cm-where">
             <div><label for="cfSpace">Community</label>
-              <select id="cfSpace" required>${open.map(s => `<option value="${esc(s.id)}" ${s.id === want ? "selected" : ""}>${esc(s.icon)} ${esc(spaceText(s, "name"))}${s.post === "members" && !s.joined && !cmData.admin ? " — " + esc(I18N.t("join to post")) : ""}</option>`).join("")}</select></div>
+              <select id="cfSpace" required>${open.map(s => `<option value="${esc(s.id)}" ${s.id === pick ? "selected" : ""} ${postsIn(s) ? "" : "disabled"}>${esc(s.icon)} ${esc(spaceText(s, "name"))}${postsIn(s) ? "" : " — " + esc(I18N.t("join to post"))}</option>`).join("")}</select></div>
             <fieldset class="cm-kindpick"><legend>Type of post</legend>${kinds.map(([k, ic, t]) =>
               `<label class="cm-kopt"><input type="radio" name="kind" value="${k}" ${k === first ? "checked" : ""}><span><span aria-hidden="true">${ic}</span> ${t}</span></label>`).join("")}</fieldset>
           </div>
+          ${Store.isStaff() ? `<p class="notice small cm-asnote"><span aria-hidden="true">🛡️</span> <span>You post as the AUTOLAXY team: your name is not shown.</span></p>`
+            : `<fieldset class="cm-kindpick cm-aspick"><legend>Post as</legend>
+              <label class="cm-kopt"><input type="radio" name="as" value="me" checked><span>${avatar(st().user.username || st().user.name, cmData.me && cmData.me.h)} <b translate="no">${esc(st().user.username || st().user.name)}</b></span></label>
+              <label class="cm-kopt"><input type="radio" name="as" value="anon"><span><span class="cm-av anon" aria-hidden="true">?</span> <span>Anonymous member</span></span></label></fieldset>
+            <p class="small muted cm-asnote" id="cfAsNote" hidden>Your username is not shown on this post, nor on your answers in it. The admins can still see who wrote it, and the community rules apply.</p>`}
           <details class="cm-more"><summary>Add tags</summary>
             <label for="cfTags" class="sr-only">Tags</label><input id="cfTags" maxlength="140" placeholder="can, diagnostics, python">
             <p class="small muted">Up to 5, separated by commas. They help others find your post.</p></details>
@@ -1480,8 +1669,10 @@ ${featured.length ? `<section class="section">
           <div class="row cm-send"><button id="cfSend">Publish (+5 points)</button><button type="button" class="ghost" id="cfPrevBtn" aria-pressed="false">Preview</button><a class="btn ghost" href="#/community">Cancel</a></div>
           <details class="cm-more small"><summary>Be kind and stay on topic. Read the community rules.</summary>${rulesList()}</details>
         </form>`;
+      body.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { await joinSpace(b.dataset.join, b); composePage(); });
       const f = document.getElementById("cmF"), prev = document.getElementById("cfPrev"), pb = document.getElementById("cfPrevBtn");
-      const note = f.querySelector(".cm-linknote");
+      const note = f.querySelector(".cm-linknote"), asNote = document.getElementById("cfAsNote");
+      f.querySelectorAll("[name=as]").forEach(r => r.onchange = () => { asNote.hidden = f.querySelector("[name=as]:checked").value !== "anon"; });
       const checkLinks = () => { if (note) note.hidden = !hasLink(f.cfTitle.value + " " + f.cfBody.value); };
       f.cfTitle.addEventListener("input", checkLinks); f.cfBody.addEventListener("input", checkLinks); checkLinks();
       (title0 ? f.cfBody : f.cfTitle).focus();
@@ -1492,7 +1683,8 @@ ${featured.length ? `<section class="section">
         e.preventDefault(); const b = document.getElementById("cfSend"); b.disabled = true;
         const kind = f.querySelector("[name=kind]:checked").value;
         try {
-          const r = await api("POST", "/api/community/post", { space:f.cfSpace.value, kind, title:f.cfTitle.value.trim(), body:f.cfBody.value.trim(), tags:f.cfTags.value });
+          const anon = !!(f.querySelector("[name=as]:checked") && f.querySelector("[name=as]:checked").value === "anon");
+          const r = await api("POST", "/api/community/post", { space:f.cfSpace.value, kind, title:f.cfTitle.value.trim(), body:f.cfBody.value.trim(), tags:f.cfTags.value, anon });
           track("post", { cat:f.cfSpace.value });
           if (r.status === "published"){ countPost(); Store.addPoints(5, "discussion started"); }
           else toast(I18N.t("Your post is waiting for review. You will get a notification when an admin has checked it."));
@@ -1541,13 +1733,24 @@ ${featured.length ? `<section class="section">
     el.scrollIntoView({ block:"center" }); el.classList.add("cm-flash"); setTimeout(() => el.classList.remove("cm-flash"), 2600);
   }
   function drawThread(t){
+    if (t.membersOnly){   // a community only its members read: its banner and the way in
+      const sp = t.space;
+      setTitle(spaceText(sp, "name"));
+      render(`<div class="page-head cm-head"><div class="crumbs"><a href="#/community">Community</a> › <a href="#/space/${esc(sp.id)}">${spaceName(sp)}</a></div></div>
+        <div class="card cm-locked"><span class="cm-space-ic cc${sp.color % 10}" aria-hidden="true">${esc(sp.icon)}</span>
+          <div><h2>🔒 <span>Members only</span></h2><p>Only the members of this community can read its posts. Join it to read them.</p>${st().user ? joinBtn(sp) : needUser("post")}</div></div>`);
+      app.querySelectorAll("[data-join]").forEach(b => b.onclick = async () => { await joinSpace(b.dataset.join, b); threadPage(t.id); });
+      return;
+    }
     const au = autoText(t);
     setTitle(au ? au.title : t.title);
     const s = st(), admin = Store.isAdmin(), sp = t.space, [, ic, kind] = cmKind(t.kind);
     const muted = cmData && cmData.me && cmData.me.muted, live = t.status === "published";
+    // News & Announcements (community.ANN): the team's own posts, nothing to report there (the server refuses it too)
+    const canReport = !(sp && (sp.builtin || sp.id === "announcements"));
     const voteBtn = p => `<div class="votes cm-votes"><button type="button" class="${p.voted ? "on" : ""}" data-v="${p.id === t.id ? "" : esc(p.id)}" aria-label="Upvote" aria-pressed="${p.voted}" ${p.mine || p.status !== "published" ? "disabled" : ""}>▲</button><b>${p.votes}</b></div>`;
     const tools = (p, isReply) => `<div class="cm-tools">
-        ${!p.mine && live && p.status === "published" ? (p.reported ? `<span class="small muted">⚑ Reported</span>` : `<button type="button" class="ghost small" data-rep="${isReply ? esc(p.id) : ""}">⚑ Report</button>`) : ""}
+        ${!p.mine && live && canReport && p.status === "published" ? (p.reported ? `<span class="small muted">⚑ Reported</span>` : `<button type="button" class="ghost small" data-rep="${isReply ? esc(p.id) : ""}">⚑ Report</button>`) : ""}
         ${(p.mine && p.status !== "removed") || admin ? `<button type="button" class="ghost small" data-edit="${isReply ? esc(p.id) : ""}">Edit</button>` : ""}
         ${p.mine || admin ? `<button type="button" class="ghost small danger-text" data-del="${isReply ? esc(p.id) : ""}">Delete</button>` : ""}
         ${isReply && t.mine && t.kind === "question" && p.status === "published" && !p.mine ? `<button type="button" class="ghost small" data-acc="${esc(p.id)}">${p.accepted ? "Undo accept" : "✓ Accept this answer"}</button>` : ""}</div>`;
@@ -1564,7 +1767,7 @@ ${featured.length ? `<section class="section">
     const shown = t.replies.filter(r => r.status === "published").length;
     const replyBox = !s.user ? needUser("answer") : muted ? mutedNotice() : !live ? `<p class="small muted">You can answer once this post is published.</p>`
       : t.locked && !admin ? `<div class="notice">🔒 This discussion is closed: no new answers.</div>`
-      : sp.post === "members" && !sp.joined && !admin ? `<div class="notice">Join this community to post in it. ${joinBtn(sp)}</div>`
+      : !sp.joined && !sp.builtin && !admin ? joinFirst(sp, "Join this community to answer in it.")
       : `<form id="rep"><label for="rBody" class="sr-only">Your answer</label><textarea id="rBody" required maxlength="4000" rows="5" placeholder="${esc(I18N.t("Share what you know. Be kind and specific."))}"></textarea>
           ${linkNote()}<button style="margin-top:.6rem">Post answer (+10 points)</button></form>`;
     render(`<div class="page-head cm-head"><div class="crumbs"><a href="#/community">Community</a> › <a href="#/space/${esc(sp.id)}">${spaceName(sp)}</a></div></div>
@@ -1942,16 +2145,35 @@ ${featured.length ? `<section class="section">
 
   /* ---------- challenges ---------- */
   function myChallengeTotal(){ return Object.values(st().challenges).reduce((a,b) => a + b, 0); }
+  /* Written in the admin site (server/challenges.py), one version per language like the courses: the visitor's, else
+     English, else the first. Passing one (its pass mark) gives its badge, once; the server grades and gives it. */
+  async function loadChallenges(){
+    try { AX.allChallenges = (await api("GET", "/api/challenges")).challenges || []; } catch(e){ AX.allChallenges = []; }
+    localizeChallenges();
+  }
+  function localizeChallenges(){
+    AX.challenges = (AX.allChallenges || []).map(c => {
+      const vs = c.versions, lang = vs[I18N.lang] ? I18N.lang : vs.en ? "en" : Object.keys(vs)[0], { versions, ...shared } = c;
+      return { ...shared, ...vs[lang], lang };
+    });
+  }
+  const earnedBadge = id => (st().earned || []).find(b => b.id === id);
+  const badgeTitle = b => b.titles[I18N.lang] || b.titles.en || Object.values(b.titles)[0] || "";
+  /* The badges won with challenges, as medals that open the whole badge (dashboard, profile). */
+  const medalRow = () => `<ul class="medals">${(st().earned || []).map(b => `<li><a href="#/badge/${esc(b.id)}">${AXBadge.medal(b)}<span translate="no">${esc(badgeTitle(b))}</span></a></li>`).join("")}</ul>`;
+
   function challengesPage(){
     setTitle("Challenges");
-    const me = st().user ? st().user.name : "You";
+    const me = st().user ? st().user.name : "You", qs = n => n === 1 ? "1 question" : `${n} questions`;
     const board = [...AX.leaders.map(([n,s]) => ({ n, s })), { n:me, s:myChallengeTotal(), me:true }].sort((a,b) => b.s - a.s);
-    render(head("Challenges & Certifications", "Monthly competitions. Answer fast and accurately to climb the leaderboard and earn badges.") + `
-      <div class="split"><div><div class="grid">${AX.challenges.map(c => {
-        const best = st().challenges[c.id];
-        return `<a class="card" href="#/challenge/${c.id}"><span class="icon">${c.icon}</span><h3>${c.title}</h3>
-          <div class="tags"><span class="tag">${c.month}</span><span class="tag">${c.questions.length} questions</span><span class="tag">${c.minutes} min</span></div>
-          <p>${best !== undefined ? `Your best: <b>${best} pts</b>` : "Not attempted yet"}</p></a>`; }).join("")}</div></div>
+    render(head("Challenges & Certifications", "Answer fast and accurately to climb the leaderboard and earn a badge for every challenge you pass.") + `
+      <div class="split"><div>${AX.challenges.length ? `<div class="grid">${AX.challenges.map(c => {
+        const best = st().challenges[c.id], won = earnedBadge(c.id);
+        return `<a class="card ch-card" href="#/challenge/${esc(c.id)}"><span class="ch-medal${won ? "" : " off"}">${AXBadge.medal(c)}</span><h3 translate="no">${esc(c.title)}</h3>
+          ${c.desc ? `<p class="small" translate="no">${esc(c.desc)}</p>` : ""}
+          <div class="tags">${c.published ? "" : `<span class="tag" style="color:var(--amber)">Draft</span>`}${c.lang !== I18N.lang ? `<span class="tag" translate="no">${c.lang.toUpperCase()}</span>` : ""}<span class="tag">${qs(c.questions.length)}</span><span class="tag">${c.minutes} min</span></div>
+          <p class="ch-state">${won ? `<b class="ok-text">✓ <span>Badge earned</span></b>` : best !== undefined ? "Badge not earned yet" : "Not attempted yet"}${best !== undefined ? ` <span class="small muted">· <span>Your best:</span> <b>${best} pts</b></span>` : ""}</p></a>`; }).join("")}</div>`
+        : `<p class="muted">There is no challenge at the moment.</p>`}</div>
       <aside class="card sidebar"><h3>🏆 Leaderboard — December 2026</h3>
         <table class="lb small"><tr><th>#</th><th>Player</th><th>Points</th></tr>
         ${board.map((r, i) => `<tr class="${r.me?'me':''}"><td>${i+1}</td><td>${esc(r.n)}${r.me?" (you)":""}</td><td>${r.s}</td></tr>`).join("")}</table>
@@ -1960,19 +2182,46 @@ ${featured.length ? `<section class="section">
 
   function challengePage(id){
     const c = AX.challenges.find(x => x.id === id); if (!c) return notFound();
+    const n = c.questions.length, won = earnedBadge(id);
     setTitle(c.title);
-    render(head(`${c.icon} ${c.title}`, `${c.questions.length} questions · ${c.minutes} minutes. 20 points per correct answer plus a time bonus.`, `<a href="#/challenges">Challenges</a>`) + `
-      <div id="cz"><button id="start">Start challenge</button></div>`);
-    document.getElementById("start").onclick = () => {
+    render(head(`${esc(c.icon)} <span translate="no">${esc(c.title)}</span>`, `<span>${n === 1 ? "1 question" : `${n} questions`}</span> · <span>${c.minutes} min</span> · <span>20 points per correct answer plus a time bonus.</span>`, `<a href="#/challenges">Challenges</a>`) + `
+      <div id="cz"><div class="card ch-start"><span class="ch-medal${won ? "" : " off"}">${AXBadge.medal(c)}</span>
+        <div>${c.desc ? `<p translate="no">${esc(c.desc)}</p>` : ""}
+          <p><b>${won ? "You already have this badge." : "Win this badge"}</b><br><span class="small muted">${won ? `<a href="#/badge/${esc(id)}">See my badge</a>` : `Answer ${c.pass}% or more correctly to earn it.`}</span></p>
+          ${n ? `<button type="button" id="start">Start challenge</button>` : `<p class="muted">This challenge has no question yet.</p>`}</div></div></div>`);
+    if (n) document.getElementById("start").onclick = () => {
       let left = c.minutes * 60, finished = false;
-      const box = document.getElementById("cz");
-      box.innerHTML = `<p class="mono" id="timer" style="font-size:1.4rem;color:var(--amber)"></p><div style="max-width:48rem">${quizForm(c.questions, (score, form) => {
+      const my = seq, box = document.getElementById("cz");
+      box.innerHTML = `<p class="mono" id="timer" style="font-size:1.4rem;color:var(--amber)"></p><div style="max-width:48rem">${quizForm(c.questions, async (score, form, picks) => {
         finished = true; clearInterval(iv);
-        const correct = Math.round(score * c.questions.length), pts = correct*20 + (correct ? Math.round(left/4) : 0);
+        const correct = Math.round(score * n), pts = correct*20 + (correct ? Math.round(left/4) : 0);
         const best = st().challenges[id];
         if (best === undefined || pts > best){ st().challenges[id] = pts; Store.save(); if (best === undefined) Store.addPoints(15, "challenge completed"); }
         track("challenge", { id, score:pts });
-        form.insertAdjacentHTML("beforeend", `<div class="notice ok"><b>${correct}/${c.questions.length} correct · ${pts} points</b>${best !== undefined && pts <= best ? ` (your best is ${best})` : " — new personal best!"}</div><a class="btn" href="#/challenges">See the leaderboard</a>`);
+        form.insertAdjacentHTML("beforeend", `<div class="notice ok"><b>${correct}/${n} correct · ${pts} points</b>${best !== undefined && pts <= best ? ` (your best is ${best})` : " — new personal best!"}</div><div id="chOut" role="status"></div>`);
+        const out = document.getElementById("chOut"), links = first => `<div class="row">${first}<a class="btn ghost" href="#/challenges">See the leaderboard</a></div>`;
+        const show = r => {
+          if (!still(my)) return;
+          out.innerHTML = r.new ? `<div class="card ch-win">${AXBadge.medal(c)}<div><h2>You earned the badge!</h2><p translate="no"><b>${esc(c.title)}</b></p>
+              <p class="small muted">Download it, print it, or find it on your dashboard.</p>${links(`<a class="btn" href="#/badge/${esc(id)}">See my badge</a>`)}</div></div>`
+            : r.pass ? links(earnedBadge(id) ? `<a class="btn" href="#/badge/${esc(id)}">See my badge</a>` : "")
+            : `<p>${`You need ${c.pass}% to earn the badge.`}</p>${links(`<button type="button" data-again>Try again</button>`)}`;
+          const again = out.querySelector("[data-again]"); if (again) again.onclick = () => { challengePage(id); window.scrollTo(0, 0); };
+          if (r.new) out.scrollIntoView({ block:"center", behavior:"smooth" });
+        };
+        // the server grades the same answers and gives the badge (server/challenges.py grade)
+        const send = async () => {
+          try {
+            const r = await api("POST", "/api/challenge", { id, lang:c.lang, picks });
+            st().earned = r.earned; Store.save(); show(r);
+            if (r.new && window.AXNotify) AXNotify.refresh();
+          } catch(err){
+            if (!still(my)) return;
+            out.innerHTML = `<div class="notice bad"><span>${esc(I18N.t(err.status ? err.message : "Your result could not be sent: check your connection."))}</span> <button type="button" class="ghost small" data-send>Send again</button></div>`;
+            out.querySelector("[data-send]").onclick = send;
+          }
+        };
+        send();
       }, "Finish")}</div>`;
       const tick = () => {
         const el = document.getElementById("timer"); if (!el){ clearInterval(iv); return; }
@@ -1987,6 +2236,35 @@ ${featured.length ? `<section class="section">
       const iv = setInterval(tick, 1000); tick();
       cleanup = () => clearInterval(iv);
     };
+  }
+
+  /* ---------- a challenge's badge (#/badge/:id): a small portrait sheet to keep, share or print (js/badge.js) ---------- */
+  function badgePage(id){
+    const b = earnedBadge(id), c = AX.challenges.find(x => x.id === id);
+    setTitle("Badge");
+    if (!b){
+      if (!c) return notFound();
+      render(head("Badge", "", `<a href="#/challenges">Challenges</a>`) + `<div class="card ch-start"><span class="ch-medal off">${AXBadge.medal(c)}</span>
+        <div><p><b translate="no">${esc(c.title)}</b></p><p>You have not earned this badge yet.</p><a class="btn" href="#/challenge/${esc(id)}">Take the challenge</a></div></div>`);
+      return;
+    }
+    const title = badgeTitle(b), name = st().user.name, date = fmtDate(new Date(b.t * 1000).toISOString().slice(0, 10)), my = seq;
+    render(`<style>${AXBadge.PAGE}</style><div class="bdg-sheet" id="bdg" role="img" aria-label="${esc(`${I18N.t("CHALLENGE BADGE")}: ${title}, ${name}, ${date}`)}"></div>
+      <div class="row no-print" style="justify-content:center"><button type="button" data-save="pdf" disabled>Download PDF</button><button type="button" class="ghost" data-save="png" disabled>Download picture</button>
+        <button type="button" class="ghost" id="bPrint" disabled>🖨 Print</button><a class="btn ghost" href="#/dashboard">My dashboard</a></div>`);
+    const file = AXCert.fileName(name, title, "Badge"); document.title = file;   // the name suggested when printing to PDF
+    AXBadge.draw({ ...b, title, name, date }).then(cv => {
+      if (!still(my)) return;
+      document.getElementById("bdg").appendChild(cv);
+      app.querySelectorAll("[data-save], #bPrint").forEach(x => x.disabled = false);
+      document.getElementById("bPrint").onclick = () => print();
+      app.querySelectorAll("[data-save]").forEach(x => x.onclick = async () => {
+        x.disabled = true;
+        try { const pdf = x.dataset.save === "pdf"; download(pdf ? await AXBadge.pdf(cv, file) : await AXBadge.png(cv), file + (pdf ? ".pdf" : ".png")); }
+        catch(err){ toast("The file could not be made. Use Print instead."); }
+        finally { x.disabled = false; }
+      });
+    }).catch(() => { if (still(my)) toast("The badge could not be drawn. Please reload the page."); });
   }
 
   /* ---------- pricing ----------
@@ -2153,8 +2431,8 @@ ${featured.length ? `<section class="section">
         `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted">${spaceName(cmSpace(t.space))} · <span>${t.replies === 1 ? "1 answer" : t.replies + " answers"}</span></span>${t.excerpt ? `<p class="small" translate="no">${snippet(t.excerpt, words)}</p>` : ""}</a>`));
       add("Jobs", AX.jobs.filter(j => has(both(j.title, j.spec, j.type) + " " + [j.company, j.city, j.country, I18N.t(j.country), ...j.skills].join(" "))).map(j =>
         `<a class="search-hit" href="#/jobs"><b translate="no">${marked(j.title, words)}</b><span class="small muted" translate="no">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</span></a>`));
-      add("Challenges", AX.challenges.filter(c => has(both(c.title))).map(c =>
-        `<a class="search-hit" href="#/challenge/${c.id}"><b><span aria-hidden="true">${c.icon}</span> ${c.title}</b></a>`));
+      add("Challenges", AX.challenges.filter(c => c.published && has(both(c.title + " " + c.desc))).map(c =>
+        `<a class="search-hit" href="#/challenge/${esc(c.id)}"><b><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${esc(c.title)}</span></b></a>`));
       const total = groups.reduce((n, g) => n + g[1].length, 0);
       out.innerHTML = !total ? `<p class="muted">No results. Try another word.</p>`
         : `<p class="small muted">${total === 1 ? "1 result" : total + " results"}</p>` + groups.map(([title, items]) => `<section class="search-group">
@@ -2291,7 +2569,7 @@ ${featured.length ? `<section class="section">
     const certs = Store.completedCourses(), badges = Store.badges(), skills = Store.mySkills();
     const roles = ["Student", "Graduate", "Professional", "Automotive enthusiast"];
     if (u.role && !roles.includes(u.role)) roles.push(u.role);
-    const got = badges.filter(b => b.got).length, nm = nameParts(u), gaps = profileGaps(u);
+    const won = s.earned || [], got = badges.filter(b => b.got).length + won.length, nm = nameParts(u), gaps = profileGaps(u);
     render((gaps.length ? `<div class="notice bad" id="pfGaps"><p><b>Complete your profile</b></p>
         <p><span>Every field of your profile is required. Still missing:</span> ${gaps.map(g => `<b>${esc(I18N.t(g))}</b>`).join(", ")}</p></div>`
       : mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : "") + `
@@ -2327,13 +2605,13 @@ ${featured.length ? `<section class="section">
       <div class="stats pf-stats">
         <div class="card"><div class="stat">${s.points}</div><div class="muted small">Reputation points</div></div>
         <div class="card"><div class="stat">${certs.length}</div><div class="muted small">Certificates</div></div>
-        <div class="card"><div class="stat">${got}<small>/${badges.length}</small></div><div class="muted small">Badges</div></div>
+        <div class="card"><div class="stat">${got}<small>/${badges.length + won.length}</small></div><div class="muted small">Badges</div></div>
         <div class="card"><div class="stat">${skills.length}</div><div class="muted small">Skills</div></div>
       </div>
       <div class="grid pf-grid">
         <div class="card"><h3>Certificates</h3>${certList(certs)}</div>
         <div class="card"><h3>My skills</h3>${skills.map(x => `<span class="skill-chip" translate="no">${esc(x)}</span>`).join("") || `<p class="small">Complete courses or run the <a href="#/ai">CV Analyzer</a>.</p>`}</div>
-        <div class="card" style="grid-column:1/-1"><h3>Badges</h3><div class="pf-badges">${badges.map(b => `<span class="badge ${b.got ? "" : "locked"}" title="${b.got ? "Earned" : "Not earned yet"}">${b.icon} ${b.name}</span>`).join("")}</div></div>
+        <div class="card" style="grid-column:1/-1"><h3>Badges</h3>${won.length ? medalRow() : ""}<div class="pf-badges">${badges.map(b => `<span class="badge ${b.got ? "" : "locked"}" title="${b.got ? "Earned" : "Not earned yet"}">${b.icon} ${b.name}</span>`).join("")}</div></div>
       </div>`);
     const form = document.getElementById("pfForm"), edit = document.getElementById("pfEdit");
     const showForm = on => { form.hidden = !on; edit.setAttribute("aria-expanded", String(on)); if (on){ form.scrollIntoView({ block:"nearest" }); form.pFirst.focus(); } };
@@ -2420,7 +2698,7 @@ ${featured.length ? `<section class="section">
   const methodName = m => METHODS[m] || esc(m || "");
   const mustConfirm = () => { const u = st().user; return !!(u && u.role && !u.confirmed && !serverCfg.offline); };
   /* The page where the member confirms their name, and the page to come back to afterwards (the one they were on). */
-  const confirmHref = () => "#/confirm?back=" + encodeURIComponent(location.hash && !/^#\/(confirm|profile\?edit)/.test(location.hash) ? location.hash : "#/profile");
+  const confirmHref = back => "#/confirm?back=" + encodeURIComponent(back || (location.hash && !/^#\/(confirm|profile\?edit)/.test(location.hash) ? location.hash : "#/profile"));
   function confirmBox(why){
     const u = st().user;
     return `<div class="notice confirm-box" id="cfBox"><p><b>Confirm your name</b></p><p>${why}</p>
@@ -2478,7 +2756,7 @@ ${featured.length ? `<section class="section">
       <div class="cf-layout">
         <section class="cf-preview" aria-label="${esc(I18N.t("Certificate preview"))}">
           <p class="small muted cf-cap">Preview: your name on a certificate</p>
-          ${AXCert.html({ name:u.name, title:I18N.t("Your course title"), level:"", score:null, date:fmtDate(new Date().toISOString().slice(0, 10)), id:"AX-XXXX-XXXX", link:"" })}
+          ${AXCert.html({ name:u.name, title:I18N.t("Your course title"), level:"", date:fmtDate(new Date().toISOString().slice(0, 10)), id:"AX-XXXX-XXXX", link:"" })}
         </section>
         <form class="card cf-form" id="cnF" novalidate>
           <dl class="cf-parts"><div><dt>First name</dt><dd translate="no">${esc(nm.first) || "—"}</dd></div><div><dt>Last name</dt><dd translate="no">${esc(nm.last) || "—"}</dd></div></dl>
@@ -2528,11 +2806,13 @@ ${featured.length ? `<section class="section">
     const t = qp.get("th") || "", type = qp.get("type") || "email";
     oauthBack = null;
     if (back && back.error) return void (location.hash = "#/profile?error=" + (back.error === "access_denied" ? "cancelled" : "provider"));
+    // no link to use (Back to this page after the log-in, or the address typed again): the home page instead
+    if (!t && !back) return void location.replace("#/");
     history.replaceState(null, "", "#/auth");   // the link works once: keep it out of the address bar and the history
     render(head("Log in to AUTOLAXY") + `<div class="card cf-card" id="alCard"><p class="muted">Logging you in…</p></div>`);
     const fail = err => { if (still(my)) document.getElementById("alCard").innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div>
       <a class="btn" href="#/profile">Ask for a new link</a>`; };
-    if (!window.AXSupa || !AXSupa.init(serverCfg.supabase) || (!t && !back)) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
+    if (!window.AXSupa || !AXSupa.init(serverCfg.supabase)) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
     const session = back ? AXSupa.exchange(back.code).catch(() => { location.hash = "#/profile?error=provider"; return new Promise(() => {}); })
       : AXSupa.verifyLink(t, type);
     session.then(finishSignIn).catch(fail);
@@ -2588,9 +2868,9 @@ ${featured.length ? `<section class="section">
         <div class="card"><h3>Favorite courses</h3>${favs.length ? `<ul class="fav-list">${favs.map(c => `<li><a href="#/course/${c.id}" translate="no">${esc(c.title)}</a> ${favBtn(c)}</li>`).join("")}</ul>`
           : `<p class="small">Use ♡ on a course to find it here.</p>`}</div>
         <div class="card"><h3>Certificates</h3>${certList(certs)}</div>
-        <div class="card"><h3>Challenges</h3>${done.length ? `<ul class="db-ch">${done.map(c => `<li><a href="#/challenge/${c.id}"><span aria-hidden="true">${c.icon}</span> ${c.title}</a>
+        <div class="card"><h3>Challenges</h3>${done.length ? `<ul class="db-ch">${done.map(c => `<li><a href="#/challenge/${esc(c.id)}"><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${esc(c.title)}</span></a>
             <span class="small muted">Your best: <b>${s.challenges[c.id]} pts</b></span></li>`).join("")}</ul>` : `<p class="small">No challenge taken yet. <a href="#/challenges">See the challenges</a>.</p>`}</div>
-        <div class="card"><h3>Badges</h3>${(b => `<p class="db-badges">${b.filter(x => x.got).map(x => `<span class="badge" title="${x.name}">${x.icon}</span>`).join("") || `<span class="small">None yet.</span>`}</p>
+        <div class="card"><h3>Badges</h3>${(s.earned || []).length ? medalRow() : `<p class="small"><span>Pass a challenge to earn its badge.</span> <a href="#/challenges">See the challenges</a></p>`}${(b => `<p class="db-badges">${b.filter(x => x.got).map(x => `<span class="badge" title="${x.name}">${x.icon}</span>`).join("") || `<span class="small">None yet.</span>`}</p>
           <p class="small muted"><span>${b.filter(x => x.got).length}/${b.length}</span> · <a href="#/profile">See all on your profile</a></p>`)(Store.badges())}</div>
         <div class="card" style="grid-column:1/-1"><h3>Bookmarks & notes</h3><div id="savedBox">${savedLessons()}</div></div>
       </div>
@@ -2600,12 +2880,40 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- settings: account, plan, preferences and data ---------- */
+  /* Changing the password (settings): first the member proves it is them by opening a link sent to their e-mail address
+     (Supabase's Reset Password e-mail, #/reset), then chooses the new one there (resetPage); the other devices are signed
+     out (bridge newPassword). Also for accounts made with Google or GitHub: they get a password too. */
+  const PW_ASK = "ax_pwchange";   // {email, t}: the link was asked from the settings of this browser
+  function bindPassword(email){
+    const btn = document.getElementById("pwLink"), msg = document.getElementById("pwMsg");
+    if (!btn) return;
+    let timer = null;
+    const wait = s => {
+      btn.disabled = true;
+      const tick = () => { if (!document.body.contains(btn)){ clearInterval(timer); return; }
+        if (s <= 0){ clearInterval(timer); btn.disabled = false; btn.textContent = I18N.t("Send the link again"); return; }
+        btn.textContent = I18N.t("Send again in {0} s").replace("{0}", s--); };
+      tick(); timer = setInterval(tick, 1000);
+    };
+    btn.onclick = async () => {
+      if (!window.AXSupa || !AXSupa.init(serverCfg.supabase)){ toast(I18N.t("Sign-in is not set up yet.")); return; }
+      btn.disabled = true;
+      try {
+        await AXSupa.resetPassword(email);
+        localStorage.setItem(PW_ASK, JSON.stringify({ email:email.toLowerCase(), t:Date.now() }));
+        msg.className = "notice ok pw-sent";
+        msg.textContent = I18N.t("We sent a link to {0}. Open it (on this device if you can) to choose your new password. Not there? Look in your spam folder.").replace("{0}", email);
+        wait(60);   // Supabase sends one e-mail a minute
+      } catch(err){ btn.disabled = false; toast(err.message); }
+    };
+  }
+
   function settingsPage(){
     setTitle("Settings");
     if (needMember()) return;
     const s = st(), u = s.user, plan = AX.pricing.find(p => p.id === s.plan) || AX.pricing[0];
     const via = methodName(u.provider);
-    const secs = [["setAccount", "Account"], ["setPlan", "Plan & access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
+    const secs = [["setAccount", "Account"], ["setPw", "Password"], ["setPlan", "Plan & access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
     const theme = AXTheme.choice();
     render(head("Settings", "Your account, preferences and data.") + `
       <div class="set-layout">
@@ -2618,6 +2926,13 @@ ${featured.length ? `<section class="section">
             ${mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : ""}
             <p class="small muted">${u.confirmed ? "Your role, level and country are shown on your profile. Your name is confirmed and can no longer be changed." : "Your name, role, level and country are shown on your profile."}</p>
             <div class="row"><a class="btn ghost" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a><button type="button" class="ghost" id="out">Sign out</button></div>
+          </section>
+          <section class="card set-sec" id="setPw"><h2>Password</h2>
+            <p class="small">To change your password, first confirm that it is you: we send a link to your e-mail address. Open it, then choose your new password.</p>
+            <p class="pw-to"><span aria-hidden="true">✉️</span> <b translate="no">${esc(u.email)}</b></p>
+            <button type="button" id="pwLink">Send me the link</button>
+            <p class="small muted" style="margin-top:.6rem">If you log in with Google or GitHub, this gives you a password too: then you can also log in with your e-mail address or username.</p>
+            <p id="pwMsg" role="status"></p>
           </section>
           <section class="card set-sec" id="setPlan"><h2>Plan & access</h2>
             ${Store.hasFullAccess() ? `<p>${planTag()}</p><p class="small muted">${accessText()}</p>`
@@ -2655,6 +2970,7 @@ ${featured.length ? `<section class="section">
       const f = el.querySelector("h2"); f.tabIndex = -1; f.focus({ preventScroll:true });
     });
     document.getElementById("stLang").onchange = e => I18N.set(e.target.value);   // the page is drawn again in the new language
+    bindPassword(u.email);
     app.querySelectorAll("[data-th]").forEach(b => b.onclick = () => {
       AXTheme.set(b.dataset.th);
       app.querySelectorAll("[data-th]").forEach(x => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-checked", String(on)); });
@@ -2674,11 +2990,33 @@ ${featured.length ? `<section class="section">
     document.getElementById("delF").onsubmit = async e => {
       e.preventDefault(); const email = u.email;
       if (document.getElementById("delE").value.trim().toLowerCase() !== email.toLowerCase()){ toast(I18N.t("The e-mail address does not match.")); return; }
-      try { await api("POST", "/api/account/delete", { confirm:email }); }
-      catch(err){ toast(err.message); return; }
-      Store.forget(email); chatHistory = []; await Store.useAccount(null); await loadCourses(); updateChip();
-      location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
+      confirmDelete(email);
     };
+    /* The last step: a window that says what is lost, with Cancel first (and focused); only its red button deletes. */
+    function confirmDelete(email){
+      const d = document.createElement("dialog");
+      d.className = "cm-dialog del-dialog";
+      d.setAttribute("aria-labelledby", "delT");
+      d.innerHTML = `<form method="dialog"><h2 id="delT">Delete your account?</h2>
+        <p class="small">${esc(I18N.t("Your account {0} will be deleted for good.", email))}</p>
+        <ul class="small"><li>Your profile, course progress, points and badges</li><li>Your certificates: they can no longer be checked</li><li>Your reviews, notes and bookmarks</li></ul>
+        <p class="small"><b>This cannot be undone.</b></p>
+        <div class="row" style="margin-top:.9rem;justify-content:flex-end"><button type="button" class="ghost" id="delNo" autofocus>Cancel</button><button type="button" class="danger" id="delYes">Yes, delete my account</button></div></form>`;
+      document.body.appendChild(d);
+      d.addEventListener("close", () => d.remove());
+      d.querySelector("#delNo").onclick = () => d.close();
+      d.querySelector("#delYes").onclick = async () => {
+        const yes = d.querySelector("#delYes"), no = d.querySelector("#delNo");
+        yes.disabled = no.disabled = true; yes.textContent = I18N.t("Deleting…");
+        try { await api("POST", "/api/account/delete", { confirm:email }); }
+        catch(err){ yes.disabled = no.disabled = false; yes.textContent = I18N.t("Yes, delete my account"); toast(err.message); return; }
+        d.close();
+        Store.forget(email); chatHistory = []; await Store.useAccount(null); await loadCourses(); updateChip();
+        location.hash = "#/"; toast(I18N.t("Your account has been deleted."));
+      };
+      d.addEventListener("cancel", e => { if (d.querySelector("#delYes").disabled) e.preventDefault(); });   // no Escape while deleting
+      d.showModal();
+    }
     document.getElementById("out").onclick = signOut;
     bindCoupon(settingsPage);
   }
@@ -2694,6 +3032,7 @@ ${featured.length ? `<section class="section">
       ["Where do I find my notes and bookmarks?", "On your dashboard, in one folder per course. You can also download the notes of a course as a PDF.", ["Open my dashboard", "#/dashboard"]]]],
     ["Points and certificates", [
       ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam, 15 for each challenge you complete, and in the community 5 for each post and 10 for each answer that is published at once."],
+      ["How do I earn a badge?", "Pass a challenge: its page says how many right answers you need. The badge then shows on your dashboard and profile, and you can download it or print it. You can take a challenge as often as you like.", ["See the challenges", "#/challenges"]],
       ["How do I get a certificate?", "Confirm your name first, on the site (Profile, then Check and confirm my name): it is printed on your certificates. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
       ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],
     ["Community", [
@@ -2833,13 +3172,15 @@ ${featured.length ? `<section class="section">
   }
 
   /* After Supabase said who it is: the server opens the platform's session (AXSupa.bridge), then the profile. */
-  async function finishSignIn(session, me){   // me: already signed in by the server (log-in by username)
+  async function finishSignIn(session, me, dest){   // me: already signed in by the server (log-in by username)
     me = me || await AXSupa.bridge(session);
     await useMe(me); await loadCourses(); updateChip();
     const next = isMember() && takeNext();   // the members-only page that sent them to log in
-    if (next){ location.hash = next; return; }
-    if (!sessionStorage.getItem("ax_auth")) sessionStorage.setItem("ax_auth", "login");
-    if (location.hash === "#/profile") profilePage(); else location.hash = "#/profile";
+    const to = dest || next || "#/profile";   // dest: a password changed from the settings goes back there
+    // the log-in page (or the link's page) leaves the history: Back from where they land goes to the home page
+    if (AUTH_PAGES.test(curPath())) history.replaceState(null, "", location.pathname + "#/");
+    if (!next && !sessionStorage.getItem("ax_auth")) sessionStorage.setItem("ax_auth", "login");
+    if (location.hash === to) route(); else location.hash = to;   // already there (the log-in drawn in place): draw it anew
   }
 
   /* ---------- passwords ----------
@@ -2941,8 +3282,12 @@ ${featured.length ? `<section class="section">
         const session = await AXSupa.recover(th, f.rsPw.value);
         resetPage.th = "";
         sessionStorage.setItem("ax_auth", "login");
-        await finishSignIn(session);
-        toast("Your new password is saved.");
+        // asked from the settings (PW_ASK, this browser, within 2 hours): back there
+        let ask = null; try { ask = JSON.parse(localStorage.getItem(PW_ASK) || "null"); } catch(e){}
+        localStorage.removeItem(PW_ASK);
+        const fromSettings = !!(ask && session && session.user && ask.email === String(session.user.email || "").toLowerCase() && Date.now() - ask.t < 72e5);
+        await finishSignIn(session, null, fromSettings ? "#/settings" : "");
+        toast(I18N.t("Your new password is saved. Your other devices are signed out."));
       } catch(err){
         b.disabled = false;
         toast(err.message);

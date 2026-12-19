@@ -3,12 +3,29 @@
 window.Admin = (function(){
   const A = () => window.AXapp;
   const esc = s => A().esc(s);
-  const num = n => Number(n || 0).toLocaleString("en-GB");
-  const day = t => t ? new Date(t * 1000).toLocaleDateString("en-GB", { day:"numeric", month:"short", year:"numeric" }) : "—";
+  const loc = () => window.I18N ? I18N.locale() : "en-GB";   // numbers and dates in the admin's language (js/i18n.js)
+  const num = n => Number(n || 0).toLocaleString(loc());
+  const day = t => t ? new Date(t * 1000).toLocaleDateString(loc(), { day:"numeric", month:"short", year:"numeric" }) : "—";
+  const when = t => t ? new Date(t * 1000).toLocaleString(loc(), { day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit" }) : "—";   // date and time
   const ago = t => {
     if (!t) return "never";
     const d = Math.floor((Date.now()/1000 - t) / 86400);
     return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : day(t);
+  };
+  /* A member's country is saved as its English name (js/app.js countrySelect): shown here in the admin's language. */
+  let countryCodes = null;
+  const country = name => {
+    try {
+      if (!countryCodes){
+        countryCodes = new Map(); const en = new Intl.DisplayNames(["en"], { type:"region" }), A_ = 65;
+        for (let i = 0; i < 26; i++) for (let j = 0; j < 26; j++){
+          const c = String.fromCharCode(A_ + i, A_ + j), n = en.of(c);
+          if (n && n !== c) countryCodes.set(n.toLowerCase(), c);
+        }
+      }
+      const c = countryCodes.get(String(name).trim().toLowerCase());
+      return c ? new Intl.DisplayNames([window.I18N ? I18N.lang : "en"], { type:"region" }).of(c) : name;
+    } catch(e){ return name; }
   };
   let range = 30;
 
@@ -18,13 +35,115 @@ window.Admin = (function(){
       courses:["Courses", "Create and publish your own courses."],
       learning:["Learner progress", "How far members get in each course, and where they stop."],
       coupons:["Coupons", "Codes that give members full access for a while."],
-      messages:["Messages", "What visitors sent with the contact form."],
+      messages:["Contact messages", "What visitors sent with the contact form."],
+      approvals:["Approvals", "Courses, simulators, challenges and articles that editors ask you to publish."],
+      requests:["My requests", "What you asked the admins to publish, and their answers."],
       pages:["Pages", "About, contact, legal texts and your own pages. Visitors find them in the top menu or at the bottom of every page."] }[tab];
+    if (tab === "courses" && !A().isAdmin()) t[1] = "Write courses: an admin publishes them.";   // an editor (server/roles.py)
     A().setTitle(t[0]);
     A().render(A().head(t[0], t[1]) + `<div id="adm">${inner || `<p class="muted">Loading…</p>`}</div>`);
     return document.getElementById("adm");
   }
   const fail = (el, e) => { el.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; };
+
+  /* ================================================================ editors' work and the admins' approval (server/roles.py)
+     An editor saves drafts and asks to publish them; an admin publishes them (= approves) or sends them back with a note.
+     Used by the courses here, js/admin-news.js, js/admin-sims.js and js/admin-challenges.js (window.AXflow). kind: course | sim | challenge | news */
+  const FLOW_API = { course:"/api/admin/courses", sim:"/api/admin/sims", challenge:"/api/admin/challenges", news:"/api/admin/news" };
+  const FLOW_NAME = { course:"course", sim:"simulator", news:"article" };
+  const flow = {
+    // the status of an item in a list: published, waiting for an admin, sent back, or a draft
+    tag(kind, id, published){
+      if (published) return `<span class="tag free">● Published</span>`;
+      const a = A().approval(kind, id);
+      if (a && a.state === "pending") return `<span class="tag warn" title="${esc(A().t("Asked by {0}", a.name || a.by))}">⏳ Waiting for approval</span>`;
+      if (a && a.state === "changes") return `<span class="tag bad" title="${esc(a.note)}">↩ Sent back</span>`;
+      return `<span class="tag">○ Draft</span>`;
+    },
+    // can the person change this item? (an editor: drafts only)
+    canChange: published => A().isAdmin() || !published,
+    // the banner of an editor page: who asked, the admins' note; the buttons are bound by bindBar
+    bar(kind, id, published){
+      const a = id && A().approval(kind, id), admin = A().isAdmin();
+      if (!admin && published) return `<div class="notice appr-bar"><b>Published.</b> <span>Only an admin can change what is published.</span></div>`;
+      if (!a) return admin ? "" : `<div class="notice appr-bar"><span>${esc(A().t(kind === "course" ? "You work on a draft: when it is ready, ask an admin to publish it." : kind === "sim" ? "You work on a draft simulator: when it is ready, ask an admin to publish it." : kind === "challenge" ? "You work on a draft challenge: when it is ready, ask an admin to publish it." : "You work on a draft article: when it is ready, ask an admin to publish it."))}</span></div>`;
+      const when = day(a.at), who = a.name || a.by;
+      if (a.state === "pending") return `<div class="notice appr-bar warn">${admin
+        ? `<span>${esc(A().t("{0} asked to publish this on {1}.", who, when))}</span> <span>${esc(A().t("Check it, then publish it, or send it back with a note."))}</span> <button type="button" class="ghost small" data-sendback>Send back…</button>`
+        : `<span>${esc(A().t("Waiting for an admin since {0}.", when))}</span> <span>You can still change it.</span>`}${flow.thread(a, admin)}</div>`;
+      return `<div class="notice appr-bar bad"><b>${esc(A().t("Sent back by an admin on {0}:", day(a.nat)))}</b> <span translate="no" style="white-space:pre-wrap">${esc(a.note || "")}</span>
+        ${admin ? "" : `<br><span class="small">Change it, then ask again.</span>`}</div>`;
+    },
+    // after a send-back: the admin's note and the editor's answer, side by side (what the admin decides on)
+    thread(a, admin){
+      if (!a || !a.reply) return "";
+      return `<div class="rq-thread"><div><div class="small"><b>Note sent back:</b></div><div class="rq-note" translate="no">${esc(a.note || "")}</div></div>
+        <div><div class="small"><b>${esc(admin ? A().t("{0} answered on {1}:", a.name || a.by, when(a.rat)) : A().t("Your answer:"))}</b></div>
+        <div class="rq-note rq-reply" translate="no">${esc(a.reply)}</div></div></div>`;
+    },
+    bindBar(box, kind, id, after){
+      const b = box && box.querySelector("[data-sendback]");
+      if (b) b.onclick = () => flow.sendBack(kind, id, after);
+    },
+    // an editor asks the admins to publish the item (saved first by the page); after a send-back, with an answer to the note
+    async ask(kind, id){
+      await A().loadApprovals();
+      const a = A().approval(kind, id);
+      let reply = "";
+      if (a && a.state === "changes"){ reply = await flow.answer(a); if (reply === null) return false; }
+      try { await A().api("POST", FLOW_API[kind], { submit:id, reply }); await A().loadApprovals(); toast(A().t("Sent to the admins: they publish it or tell you what to change."));
+        return true; }
+      catch(e){ toast(e.message); return false; }
+    },
+    // the editor answers the admin's note before asking again: what they changed, or why not. The text, or null (cancelled).
+    answer(a){
+      return new Promise(done => {
+        const d = document.createElement("dialog");
+        d.className = "cm-dialog rp-dialog";
+        d.setAttribute("aria-labelledby", "rpH");
+        d.innerHTML = `<form method="dialog" id="rpF"><h2 id="rpH">Answer the admin</h2>
+          <p class="small muted">${esc(A().t("{0} sent it back on {1} with this note:", a.nname || A().t("An admin"), when(a.nat)))}</p>
+          <div class="rq-note" translate="no">${esc(a.note || "")}</div>
+          <label for="rpN" style="margin-top:.9rem">Your answer</label>
+          <p class="small muted" style="margin:.1rem 0 .4rem">Say what you changed, or why you did not change something. The admins read it before they decide.</p>
+          <div class="rp-quick"><button type="button" class="rp-chip" data-fill>All the changes are made.</button></div>
+          <textarea id="rpN" rows="4" maxlength="1000" required></textarea>
+          <div class="row" style="margin-top:.8rem;justify-content:flex-end"><button type="button" class="ghost" id="rpNo">Cancel</button><button id="rpYes">Send and ask again</button></div></form>`;
+        document.body.appendChild(d);
+        let out = null;
+        const box = d.querySelector("#rpN");
+        d.addEventListener("close", () => { d.remove(); done(out); });
+        d.querySelector("#rpNo").onclick = () => d.close();
+        d.querySelector("[data-fill]").onclick = () => { box.value = A().t("All the changes are made.") + (box.value.trim() ? "\n" + box.value : ""); box.focus(); };
+        d.querySelector("#rpF").onsubmit = e => {
+          e.preventDefault();
+          if (!box.value.trim()){ box.focus(); return; }
+          out = box.value.trim(); d.close();
+        };
+        d.showModal(); box.focus();
+      });
+    },
+    // an admin sends it back with a note (what to change)
+    sendBack(kind, id, after){
+      const d = document.createElement("dialog");
+      d.className = "cm-dialog";
+      d.innerHTML = `<form method="dialog" id="sbF"><h2>Send back to the editor</h2>
+        <p class="small muted">${esc(A().t(kind === "course" ? "The course stays a draft. Tell the editor what to change:" : kind === "sim" ? "The simulator stays a draft. Tell the editor what to change:" : kind === "challenge" ? "The challenge stays a draft. Tell the editor what to change:" : "The article stays a draft. Tell the editor what to change:"))}</p>
+        <label for="sbN" class="sr-only">What to change</label><textarea id="sbN" rows="4" maxlength="1000" required></textarea>
+        <div class="row" style="margin-top:.8rem;justify-content:flex-end"><button type="button" class="ghost" id="sbNo">Cancel</button><button id="sbYes">Send back</button></div></form>`;
+      document.body.appendChild(d);
+      d.addEventListener("close", () => d.remove());
+      d.querySelector("#sbNo").onclick = () => d.close();
+      d.querySelector("#sbF").onsubmit = async e => {
+        e.preventDefault();
+        try { await A().api("POST", "/api/admin/approvals", { kind, id, note:d.querySelector("#sbN").value.trim() }); await A().loadApprovals();
+          d.close(); toast(A().t("Sent back to the editor")); if (after) after(); }
+        catch(err){ toast(err.message); }
+      };
+      d.showModal(); d.querySelector("#sbN").focus();
+    }
+  };
+  window.AXflow = flow;
 
   /* ================================================================ dashboard */
   /* Shared hover tooltip for all charts. */
@@ -63,7 +182,7 @@ window.Admin = (function(){
       let grid = "";
       for (let v = 0; v <= max; v += step)
         grid += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" class="${v ? "viz-grid" : "viz-base"}"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end" class="viz-tick">${num(v)}</text>`;
-      const lab = i => { const d = new Date(series[i].date + "T00:00:00"); return d.toLocaleDateString("en-GB", { day:"numeric", month:"short" }); };
+      const lab = i => { const d = new Date(series[i].date + "T00:00:00"); return d.toLocaleDateString(loc(), { day:"numeric", month:"short" }); };
       const xi = n > 2 ? [0, Math.floor((n - 1) / 2), n - 1] : n === 2 ? [0, 1] : [0];
       const xl = xi.map((i, k) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 && xi.length > 1 ? "start" : k === xi.length - 1 && xi.length > 1 ? "end" : "middle"}" class="viz-tick">${lab(i)}</text>`).join("");
       const last = pts[n - 1];
@@ -80,7 +199,7 @@ window.Admin = (function(){
         const d = series[i];
         xh.style.display = ""; xh.querySelector("line").setAttribute("x1", x(i)); xh.querySelector("line").setAttribute("x2", x(i));
         xh.querySelector("circle").setAttribute("cx", x(i)); xh.querySelector("circle").setAttribute("cy", y(d.visitors));
-        showTip(`<b>${esc(new Date(d.date + "T00:00:00").toLocaleDateString("en-GB", { weekday:"short", day:"numeric", month:"short" }))}</b><br>${num(d.visitors)} visitors<br>${num(d.views)} page views`, e.clientX, e.clientY);
+        showTip(`<b>${esc(new Date(d.date + "T00:00:00").toLocaleDateString(loc(), { weekday:"short", day:"numeric", month:"short" }))}</b><br>${num(d.visitors)} visitors<br>${num(d.views)} page views`, e.clientX, e.clientY);
       };
       hit.onmouseleave = () => { xh.style.display = "none"; hideTip(); };
     };
@@ -93,8 +212,8 @@ window.Admin = (function(){
     const body = !rows.length ? `<p class="muted small">No data for this period yet.</p>` : (() => {
       const max = Math.max(...rows.map(r => r.count));
       return `<div class="bars">${rows.map(r => `
-        <div class="bar-row" tabindex="0" data-tip="${esc(`<b>${esc(r.label)}</b><br>${num(r.count)} ${opts.unit || ""}${r.extra ? "<br>" + esc(r.extra) : ""}`)}">
-          <span class="bar-label" title="${esc(r.label)}">${esc(r.label)}</span>
+        <div class="bar-row" tabindex="0" data-tip="${esc(`<b${opts.own ? ' translate="no"' : ""}>${esc(r.label)}</b><br><span>${num(r.count)} ${opts.unit || ""}</span>${r.extra ? "<br><span>" + esc(r.extra) + "</span>" : ""}`)}">
+          <span class="bar-label" title="${esc(r.label)}"${opts.own ? ' translate="no"' : ""}>${esc(r.label)}</span>
           <span class="bar-track"><span class="bar" style="width:max(2px, calc(${(r.count / max * 100).toFixed(1)}% - 3rem))"></span><span class="bar-val">${num(r.count)}</span></span>
         </div>`).join("")}</div>`;
     })();
@@ -112,7 +231,7 @@ window.Admin = (function(){
       }
     }
     return `<div class="card"><div class="muted small">${label}</div><div class="stat" style="margin:.35rem 0">${num(value)}</div>
-      <div class="small muted">${delta}${delta && sub ? " · " : ""}${sub || ""}</div></div>`;
+      <div class="small muted">${delta}${delta && sub ? " · " : ""}${sub ? `<span>${sub}</span>` : ""}</div></div>`;
   }
 
   async function dashboard(){
@@ -158,9 +277,9 @@ window.Admin = (function(){
       </div>
       <h2 style="margin-top:1.6rem">What visitors are interested in</h2>
       <div class="grid two">
-        ${bars("Courses opened", d.courses.map(r => ({ label:courseName(r.key), count:r.count, extra:`${num(r.visitors)} different visitors` })), { unit:"opens" })}
-        ${bars("Simulators used", d.sims.map(r => ({ label:simName(r.key), count:r.count })), { unit:"sessions" })}
-        ${bars("News articles shared", (d.shared || []).map(r => ({ label:r.title || r.key, count:r.count })), { unit:"shares", sub:"Share buttons on the article pages" })}
+        ${bars("Courses opened", d.courses.map(r => ({ label:courseName(r.key), count:r.count, extra:`${num(r.visitors)} different visitors` })), { unit:"opens", own:true })}
+        ${bars("Simulators used", d.sims.map(r => ({ label:simName(r.key), count:r.count })), { unit:"sessions", own:true })}
+        ${bars("News articles shared", (d.shared || []).map(r => ({ label:r.title || r.key, count:r.count })), { unit:"shares", sub:"Share buttons on the article pages", own:true })}
         ${bars("Shared on", (d.shareNets || []).map(r => ({ label:({ linkedin:"LinkedIn", x:"X", facebook:"Facebook", whatsapp:"WhatsApp", email:"E-mail", copy:"Link copied", more:"Device share menu" })[r.key] || r.key, count:r.count })), { unit:"shares" })}
         ${bars("Most visited pages", d.pages.map(r => ({ label:pageName(r.key), count:r.count })), { unit:"views" })}
         ${bars("Job searches by field", d.jobSpecs.map(r => ({ label:r.key, count:r.count })), { unit:"searches", sub:"Specialisation chosen in the job filters" })}
@@ -193,35 +312,109 @@ window.Admin = (function(){
     const accessCell = u => {
       if (u.source === "admin") return `<span class="tag premium">⭐ Admin</span>`;
       if (u.source === "list") return `<span class="tag premium">⭐ Full access</span>`;
-      if (u.source === "coupon") return `<span class="tag premium">⭐ Coupon</span><div class="small muted">${u.until ? "until " + day(u.until) : "no end date"}</div>`;
+      if (u.source === "coupon") return `<span class="tag premium">⭐ Coupon</span><div class="small muted">${u.until ? A().t("until {0}", day(u.until)) : "no end date"}</div>`;
       return `<span class="tag">Free</span>`;
+    };
+    // what the admins allowed: an ordinary member, read only, or an editor of some parts of this site (server/roles.py)
+    const RIGHT_NAMES = { courses:"Courses", sims:"Simulators", challenges:"Challenges", news:"News" };
+    const roleCell = u => {
+      const r = u.access || { role:"member", rights:[] };
+      const tag = r.role === "admin" ? `<span class="tag premium">Admin</span>`
+        : r.role === "reader" ? `<span class="tag warn">📖 Read only</span>`
+        : r.role === "editor" ? `<span class="tag free">✏️ Editor</span><div class="small muted">${r.rights.map(x => `<span>${RIGHT_NAMES[x]}</span>`).join(" · ")}</div>`
+        : `<span class="small muted">Member</span>`;
+      return tag + (r.role === "admin" ? "" : `<div><button type="button" class="linklike small" data-role="${esc(u.email)}">Change…</button></div>`);
+    };
+    const roleDialog = u => {
+      const r = u.access || { role:"member", rights:[] }, d = document.createElement("dialog");
+      d.className = "cm-dialog role-dialog";
+      d.setAttribute("aria-labelledby", "rlH");
+      const opt = (v, title, what) => `<label class="role-opt"><input type="radio" name="rl" value="${v}" ${r.role === v ? "checked" : ""}>
+        <span><b>${title}</b><span class="small muted">${what}</span></span></label>`;
+      d.innerHTML = `<form method="dialog" id="rlF"><h2 id="rlH">What this member can do</h2>
+        <p class="small"><b translate="no">${esc(u.name || "")}</b> <span class="muted" translate="no">${esc(u.email)}</span></p>
+        <fieldset class="role-opts"><legend class="sr-only">Role</legend>
+          ${opt("member", "Member", "Learns, takes part in the community, comments and reviews.")}
+          ${opt("reader", "📖 Read only", "Learns, uses the simulators and keeps private notes, but cannot post, comment, like or review.")}
+          ${opt("editor", "✏️ Editor", "Also works in the admin site on the parts ticked below. Never publishes: an admin approves their work first.")}
+          <div class="role-rights">${Object.entries(RIGHT_NAMES).map(([k, n]) =>
+            `<label class="check"><input type="checkbox" name="rr" value="${k}" ${r.rights.includes(k) ? "checked" : ""}> <span>${n}</span></label>`).join("")}</div>
+        </fieldset>
+        <p class="small bad-text" id="rlErr" role="alert"></p>
+        <div class="row" style="margin-top:.6rem;justify-content:flex-end"><button type="button" class="ghost" id="rlNo">Cancel</button><button id="rlYes">Save</button></div></form>`;
+      document.body.appendChild(d);
+      d.addEventListener("close", () => d.remove());
+      const sync = () => { const ed = d.querySelector("[name=rl]:checked").value === "editor";
+        d.querySelectorAll("[name=rr]").forEach(x => x.disabled = !ed); d.querySelector(".role-rights").classList.toggle("off", !ed); };
+      d.querySelectorAll("[name=rl]").forEach(x => x.onchange = sync); sync();
+      d.querySelector("#rlNo").onclick = () => d.close();
+      d.querySelector("#rlF").onsubmit = async e => {
+        e.preventDefault();
+        const role = d.querySelector("[name=rl]:checked").value, rights = [...d.querySelectorAll("[name=rr]:checked")].map(x => x.value);
+        try { data = await A().api("POST", "/api/admin/roles", { email:u.email, role, rights }); d.close(); toast(A().t("Saved")); draw(); }
+        catch(err){ d.querySelector("#rlErr").textContent = err.message; }
+      };
+      d.showModal();
+    };
+    // an admin deletes a member's account for good: the same clean-up as when members delete their own (server.py delete_member)
+    const delDialog = u => {
+      const d = document.createElement("dialog");
+      d.className = "cm-dialog del-dialog";
+      d.setAttribute("aria-labelledby", "udH");
+      d.innerHTML = `<form method="dialog" id="udF"><h2 id="udH">Delete this account?</h2>
+        <p class="small"><b translate="no">${esc(u.name || "")}</b> <span class="muted" translate="no">${esc(u.email)}</span></p>
+        <ul class="small"><li>Their profile, course progress, points, badges and notes</li><li>Their certificates: they can no longer be checked</li>
+          <li>Their reviews; their full access and their role</li><li>Their community posts and news comments stay, shown as written by a deleted member</li></ul>
+        <p class="small"><b>This cannot be undone.</b> <span>They can sign up again later as a new member.</span></p>
+        <label for="udE" class="small">Type their e-mail address to confirm</label><input id="udE" type="email" autocomplete="off" required>
+        <p class="small bad-text" id="udErr" role="alert"></p>
+        <div class="row" style="margin-top:.6rem;justify-content:flex-end"><button type="button" class="ghost" id="udNo" autofocus>Cancel</button><button class="danger" id="udYes">Delete the account</button></div></form>`;
+      document.body.appendChild(d);
+      d.addEventListener("close", () => d.remove());
+      d.querySelector("#udNo").onclick = () => d.close();
+      d.querySelector("#udF").onsubmit = async e => {
+        e.preventDefault();
+        const err = d.querySelector("#udErr"), yes = d.querySelector("#udYes");
+        if (d.querySelector("#udE").value.trim().toLowerCase() !== u.email.toLowerCase()){ err.textContent = A().t("The e-mail address does not match."); return; }
+        yes.disabled = true;
+        try {
+          const r = await A().api("DELETE", "/api/admin/users?email=" + encodeURIComponent(u.email));
+          data = r; d.close(); draw();
+          toast(A().t("The account of {0} was deleted.", u.email));
+          if (!r.supabase) alert(A().t("The account was deleted on AUTOLAXY, but its sign-in could not be removed from Supabase (service_role_key missing or Supabase unreachable). Remove the user in the Supabase dashboard too: Authentication › Users."));
+        } catch(ex){ yes.disabled = false; err.textContent = ex.message; }
+      };
+      d.showModal();
     };
     const action = u => u.source === "admin" ? `<span class="small muted">set in config</span>`
       : u.source === "list" ? `<button class="ghost small" data-off="${esc(u.email)}">Remove full access</button>`
       : `<button class="small" data-on="${esc(u.email)}">${u.source === "coupon" ? "Make permanent" : "Give full access"}</button>`;
     const draw = () => {
-      const list = data.users.filter(u => !q || (u.email + " " + (u.name || "") + " " + (u.country || "") + " " + (u.role || "")).toLowerCase().includes(q));
+      const list = data.users.filter(u => !q || [u.email, u.name, u.country, u.country && country(u.country), u.role, u.role && A().t(u.role)].join(" ").toLowerCase().includes(q));
       const full = data.users.filter(u => u.fullAccess).length;
       document.getElementById("uCount").textContent = `${num(data.users.length)} accounts · ${num(full)} with full access`;
       document.getElementById("uList").innerHTML = list.length ? `<div class="table-wrap"><table>
-        <tr><th>Person</th><th>Signed in with</th><th>Profile</th><th>Last visit</th><th class="num">Visits</th><th>Access</th><th></th></tr>
+        <tr><th>Person</th><th>Signed in with</th><th>Profile</th><th>Last visit</th><th class="num">Visits</th><th>Access</th><th>Role</th><th></th></tr>
         ${list.map(u => `<tr>
           <td><div class="row" style="gap:.5rem;flex-wrap:nowrap">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="28" height="28" referrerpolicy="no-referrer" style="border-radius:50%">` : `<span class="avatar-ph">${esc((u.name || u.email)[0].toUpperCase())}</span>`}
-            <span><b>${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="The member checked and confirmed their name">✓ name confirmed</span>` : u.role ? ` <span class="small muted" title="Has not confirmed their name yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted">${esc(u.email)}</span></span></div></td>
+            <span><b translate="no">${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="The member checked and confirmed their name">✓ name confirmed</span>` : u.role ? ` <span class="small muted" title="Has not confirmed their name yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted" translate="no">${esc(u.email)}</span></span></div></td>
           <td>${u.provider ? esc(({ google:"Google", github:"GitHub", email:"E-mail", linkedin:"LinkedIn" })[u.provider] || u.provider) : `<span class="muted small">not signed in yet</span>`}</td>
-          <td class="small">${[u.role, u.level, u.country].filter(Boolean).map(esc).join(" · ") || `<span class="muted">—</span>`}</td>
-          <td class="small">${ago(u.last_seen)}${u.first_seen ? `<div class="muted">joined ${day(u.first_seen)}</div>` : ""}</td>
+          <td class="small">${[u.role, u.level].filter(Boolean).map(x => `<span>${esc(x)}</span>`).concat(u.country ? [`<span translate="no">${esc(country(u.country))}</span>`] : []).join(" · ") || `<span class="muted">—</span>`}</td>
+          <td class="small"><span>${ago(u.last_seen)}</span>${u.first_seen ? `<div class="muted">${A().t("joined {0}", day(u.first_seen))}</div>` : ""}</td>
           <td class="num">${u.visits ? num(u.visits) : "—"}</td>
           <td>${accessCell(u)}</td>
-          <td style="text-align:right">${action(u)}</td></tr>`).join("")}</table></div>`
+          <td>${roleCell(u)}</td>
+          <td style="text-align:right">${action(u)}${u.source === "admin" || !u.provider ? "" : `<div><button type="button" class="linklike small danger-text" data-udel="${esc(u.email)}">Delete account…</button></div>`}</td></tr>`).join("")}</table></div>`
         : `<p class="muted">${data.users.length ? "No account matches the search." : "No one has signed in yet."}</p>`;
       el.querySelectorAll("[data-on]").forEach(b => b.onclick = () => change("POST", b.dataset.on));
-      el.querySelectorAll("[data-off]").forEach(b => b.onclick = () => { if (confirm(`Remove full access for ${b.dataset.off}?`)) change("DELETE", b.dataset.off); });
+      el.querySelectorAll("[data-off]").forEach(b => b.onclick = () => { if (confirm(A().t("Remove full access for {0}?", b.dataset.off))) change("DELETE", b.dataset.off); });
+      el.querySelectorAll("[data-role]").forEach(b => b.onclick = () => roleDialog(data.users.find(u => u.email === b.dataset.role)));
+      el.querySelectorAll("[data-udel]").forEach(b => b.onclick = () => delDialog(data.users.find(u => u.email === b.dataset.udel)));
     };
     const change = async (method, email) => {
       try {
         data = method === "POST" ? await A().api("POST", "/api/admin/access", { email }) : await A().api("DELETE", "/api/admin/access?email=" + encodeURIComponent(email));
-        toast(method === "POST" ? `${email} now has full access` : `Full access removed for ${email}`); draw();
+        toast(A().t(method === "POST" ? "{0} now has full access" : "Full access removed for {0}", email)); draw();
       } catch(e){ toast(e.message); }
     };
     try { data = await A().api("GET", "/api/admin/users"); } catch(e){ return fail(el, e); }
@@ -231,8 +424,8 @@ window.Admin = (function(){
           <p class="small muted">Works before the person has signed up: they are unlocked as soon as they sign in with this e-mail address (Google, GitHub or e-mail link).</p>
           <div class="row"><input id="addE" type="email" required placeholder="name@gmail.com" style="flex:1;min-width:12rem" aria-label="E-mail to give full access"><button>Give full access</button></div>
           <p class="small" id="addMsg"></p></form>
-        <div class="card"><h3>Admins</h3><p class="small muted">Admins always have full access and see this area. They are set in <span class="mono">server/config.json</span>.</p>
-          ${data.admins.map(a => `<span class="skill-chip">${esc(a)}</span>`).join("")}</div>
+        <div class="card"><h3>Admins</h3><p class="small muted">Admins always have full access and see this area.</p>
+          ${data.admins.map(a => `<span class="skill-chip" translate="no">${esc(a)}</span>`).join("")}</div>
       </div>
       <div class="row" style="justify-content:space-between;margin:1.2rem 0 .6rem">
         <input id="uQ" placeholder="Search name, e-mail, country or role" aria-label="Search accounts" style="max-width:22rem">
@@ -242,7 +435,7 @@ window.Admin = (function(){
     document.getElementById("uQ").oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
     document.getElementById("addF").onsubmit = async e => {
       e.preventDefault(); const inp = document.getElementById("addE"), m = document.getElementById("addMsg");
-      try { data = await A().api("POST", "/api/admin/access", { email:inp.value }); m.textContent = `${inp.value} now has full access.`; m.style.color = "var(--green)"; inp.value = ""; draw(); }
+      try { data = await A().api("POST", "/api/admin/access", { email:inp.value }); m.textContent = A().t("{0} now has full access", inp.value) + "."; m.style.color = "var(--green)"; inp.value = ""; draw(); }
       catch(err){ m.textContent = err.message; m.style.color = "var(--red)"; }
     };
     draw();
@@ -264,24 +457,28 @@ window.Admin = (function(){
       return { ...c, title:vs[l].title, chapters:vs[l].chapters || [], langs:LANGS.map(x => x[0]).filter(x => vs[x]) }; });
     const lessons = c => c.chapters.reduce((n, ch) => n + ch.lessons.length, 0);
     const quizzes = c => c.chapters.reduce((n, ch) => n + (ch.quizzes || []).length, 0);
+    const admin = A().isAdmin();   // an editor: no home page settings; drafts only; asks an admin to publish (AXflow)
+    const asked = c => { const a = A().approval("course", c.id); return a && a.state === "pending"; };
     el.innerHTML = `
       <div class="row" style="justify-content:space-between;margin-bottom:1rem">
-        <p class="muted" style="margin:0">Courses you create here appear in the Academy once published, for learners whose language has a version of the course. Drafts are only visible to admins.</p>
+        <p class="muted" style="margin:0">${admin ? "Courses you create here appear in the Academy once published, for learners whose language has a version of the course. Drafts are only visible to admins."
+          : "You write courses as drafts. When one is ready, ask an admin to publish it: it appears in the Academy once they approve it."}</p>
         <a class="btn" href="#/course/new">＋ New course</a>
       </div>
-      ${list.length ? `<div class="card home-pick" id="homePick"></div>` : ""}
+      ${list.length && admin ? `<div class="card home-pick" id="homePick"></div>` : ""}
       <div class="card" style="padding:.4rem">${list.length ? `<div class="table-wrap"><table>
-        <tr><th>Course</th><th>Home page</th><th>Status</th><th>Languages</th><th>Level</th><th>Access</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
+        <tr><th>Course</th>${admin ? "<th>Home page</th>" : ""}<th>Status</th><th>Languages</th><th>Level</th><th>Access</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
         ${list.map(c => `<tr>
-          <td><b>${esc(c.icon)} ${esc(c.title)}</b><div class="small muted">${esc(c.category)}</div></td>
-          <td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>
-          <td>${c.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Draft</span>`}</td>
+          <td><b translate="no">${esc(c.icon)} ${esc(c.title)}</b><div class="small muted" translate="no">${esc(c.category)}</div></td>
+          ${admin ? `<td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>` : ""}
+          <td>${flow.tag("course", c.id, c.published)}</td>
           <td>${c.langs.map(l => `<span class="tag" title="${esc(langName(l))}">${l.toUpperCase()}</span>`).join(" ")}</td>
           <td>${esc(c.level)}</td><td>${c.premium ? "Premium" : "Free"}</td>
           <td class="num">${c.chapters.length}</td><td class="num">${lessons(c)}</td><td class="num">${quizzes(c)}</td><td class="small">${day(c.updated)}</td>
           <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/course/${esc(c.id)}" target="_blank" rel="noopener">View ↗</a>
-            <a class="btn small" href="#/course/${esc(c.id)}">Edit</a>
-            <button class="ghost small" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button></td></tr>`).join("")}</table></div>`
+            <a class="btn small" href="#/course/${esc(c.id)}">${flow.canChange(c.published) ? "Edit" : "Open"}</a>
+            ${!admin && !c.published && !asked(c) ? `<button class="small" data-ask="${esc(c.id)}">Ask to publish</button>` : ""}
+            ${flow.canChange(c.published) ? `<button class="ghost small" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">You have not created a course yet. <a href="#/course/new">Create the first one</a>.</p>`}</div>`;
     /* The courses of the home page: ticked in the table, ordered here (top = first on the home page). Saved at once. */
     const byId = id => list.find(c => c.id === id);
@@ -347,6 +544,7 @@ window.Admin = (function(){
       home = x.checked ? [...home, x.dataset.home].slice(0, count) : home.filter(id => id !== x.dataset.home); saveHome();
     });
     drawHome();
+    el.querySelectorAll("[data-ask]").forEach(b => b.onclick = async () => { b.disabled = true; if (await flow.ask("course", b.dataset.ask)) courses(); else b.disabled = false; });
     el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
       if (!confirm(`Delete the course “${b.dataset.t}”? Learners lose access to it. This cannot be undone.`)) return;
       try { await A().api("DELETE", "/api/admin/courses?id=" + encodeURIComponent(b.dataset.del)); await A().loadCourses(); toast("Course deleted"); courses(); }
@@ -365,21 +563,21 @@ window.Admin = (function(){
     if (!d.courses.length){ el.innerHTML = `<div class="card"><p class="muted">No course yet. <a href="#/course/new">Create the first one</a>.</p></div>`; return; }
     const key = c => c.id + "@" + c.lang;
     if (!learnSel || !d.courses.some(c => key(c) === learnSel)) learnSel = key(d.courses.slice().sort((a, b) => b.started - a.started)[0]);
-    const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+    const pct = (a, b) => b ? (a / b).toLocaleString(loc(), { style:"percent" }) : "—";
     const draw = () => {
       const c = d.courses.find(x => key(x) === learnSel);
       const max = Math.max(1, ...c.items.map(i => i.done));
       el.innerHTML = `
         <div class="row" style="justify-content:space-between;margin-bottom:1rem">
           <label class="row" style="margin:0;gap:.5rem">Course <select id="lnSel" style="width:auto;max-width:32rem">${d.courses.map(x =>
-            `<option value="${esc(key(x))}" ${key(x) === learnSel ? "selected" : ""}>${esc(x.icon)} ${esc(x.title)} · ${esc(langName(x.lang))}${x.published ? "" : " (draft)"}</option>`).join("")}</select></label>
-          <span class="small muted">${num(d.learners)} ${d.learners === 1 ? "member has" : "members have"} saved progress. A lesson counts once marked complete; a quiz once passed (70%).</span>
+            `<option translate="no" value="${esc(key(x))}" ${key(x) === learnSel ? "selected" : ""}>${esc(x.icon)} ${esc(x.title)} · ${esc(langIn(x.lang))}${x.published ? "" : " " + esc(A().t("(draft)"))}</option>`).join("")}</select></label>
+          <span class="small muted"><span>${A().t(d.learners === 1 ? "{0} member has saved progress." : "{0} members have saved progress.", num(d.learners))}</span> <span>A lesson counts once marked complete; a quiz once passed (70%).</span></span>
         </div>
         <div class="stats">
-          ${tile("Learners who started", c.started, undefined, `${num(c.active)} active in the last 30 days`)}
-          ${tile("Finished (certificate)", c.finished, undefined, `${pct(c.finished, c.started)} of those who started`)}
-          ${tile("Certificates issued", c.certificates, undefined, c.examAvg != null ? `average exam score ${Math.round(c.examAvg * 100)}%` : "no exam scores yet")}
-          ${tile("Rating", c.rating ? c.rating.avg : 0, undefined, c.rating ? `${num(c.rating.count)} ${c.rating.count === 1 ? "review" : "reviews"} (all languages)` : "no reviews yet")}
+          ${tile("Learners who started", c.started, undefined, A().t("{0} active in the last 30 days", num(c.active)))}
+          ${tile("Finished (certificate)", c.finished, undefined, A().t("{0} of those who started", pct(c.finished, c.started)))}
+          ${tile("Certificates issued", c.certificates, undefined, c.examAvg != null ? A().t("average exam score {0}", c.examAvg.toLocaleString(loc(), { style:"percent" })) : "no exam scores yet")}
+          ${tile("Rating", c.rating ? c.rating.avg : 0, undefined, c.rating ? A().t(c.rating.count === 1 ? "{0} review (all languages)" : "{0} reviews (all languages)", num(c.rating.count)) : "no reviews yet")}
         </div>
         <div class="card viz-card" style="margin-top:1rem">
           <h3>Where learners get to</h3>
@@ -387,8 +585,8 @@ window.Admin = (function(){
           ${c.items.length ? `<div class="table-wrap"><table class="learn-table">
             <tr><th>Step</th><th style="width:40%">Completed by</th><th class="num">Quiz attempts</th><th class="num">Pass rate</th><th class="num">Stopped here</th></tr>
             ${c.items.map((it, i) => `<tr${it.stopped && it.stopped === Math.max(...c.items.map(x => x.stopped)) ? ` class="hot"` : ""}>
-              <td><span class="small muted">Ch. ${it.chapter} · ${it.kind === "quiz" ? "📝 quiz" : "lesson"}</span><br>${esc(it.title)}</td>
-              <td><div class="bar-track" title="${num(it.done)} of ${num(c.started)} learners"><span class="bar" style="width:max(2px, calc(${(it.done / max * 100).toFixed(1)}% - 3rem))"></span><span class="bar-val">${num(it.done)} <span class="muted small">(${pct(it.done, c.started)})</span></span></div></td>
+              <td><span class="small muted">${A().t(it.kind === "quiz" ? "Chapter {0} · 📝 quiz" : "Chapter {0} · lesson", it.chapter)}</span><br><span translate="no">${esc(it.title)}</span></td>
+              <td><div class="bar-track" title="${esc(A().t("{0} of {1} learners", num(it.done), num(c.started)))}"><span class="bar" style="width:max(2px, calc(${(it.done / max * 100).toFixed(1)}% - 3rem))"></span><span class="bar-val">${num(it.done)} <span class="muted small">(${pct(it.done, c.started)})</span></span></div></td>
               <td class="num">${it.kind === "quiz" ? num(it.attempted) : ""}</td>
               <td class="num">${it.kind === "quiz" ? pct(it.done, it.attempted) : ""}</td>
               <td class="num">${it.stopped ? num(it.stopped) : `<span class="muted">0</span>`}</td></tr>`).join("")}</table></div>`
@@ -411,6 +609,8 @@ window.Admin = (function(){
   /* Languages a course can be written in. Learners only see the versions that exist: nothing is machine-translated. */
   const LANGS = [["en", "English", "🇬🇧"], ["es", "Español", "🇪🇸"], ["fr", "Français", "🇫🇷"], ["de", "Deutsch", "🇩🇪"]];
   const langName = l => (LANGS.find(x => x[0] === l) || [l, l])[1];
+  // a language named in the admin's language ("alemán", "German"…), for messages and statistics
+  const langIn = l => { try { return new Intl.DisplayNames([window.I18N ? I18N.lang : "en"], { type:"language" }).of(l) || l; } catch(e){ return langName(l); } };
   const ICONS = ["📘","🚗","🏎️","🚙","🚚","🛻","🏍️","⚡","🔋","🔌","🔧","🛠️","⚙️","🧰","🔩","🧪","🖥️","💻","📡","🛰️","📶","🌐","🔒","🛡️","🦺","🧠","🤖","👁️","📷","🎯","🧭","🗺️","🚦","🛞","⛽","🌱","📊","📈","🧮","🎓","📝","💡","🏭","🧩","🚀"];
 
   async function editor(id){
@@ -537,6 +737,7 @@ window.Admin = (function(){
           <button type="button" id="cePub"></button>
         </div>
         <div id="ceMsg" class="small" role="status"></div>
+        <div id="ceAppr" class="appr-box"></div>
       </div>
       <div class="ce-langs" id="ceLangs" role="tablist" aria-label="Course language"></div>
       <div class="ce-grid">
@@ -546,10 +747,19 @@ window.Admin = (function(){
 
     function status(){
       document.getElementById("ceTitle").textContent = `${c.icon || ""} ${V.title || "New course"}`.trim();
-      document.getElementById("ceStatus").innerHTML = `${c.published ? `<span class="tag free">● Published</span>` : `<span class="tag">○ Draft</span>`}
+      document.getElementById("ceStatus").innerHTML = `${flow.tag("course", origId, c.published)}
         ${dirty ? `<span class="unsaved">Unsaved changes</span>` : `<span class="muted">All changes saved</span>`}`;
-      document.getElementById("cePub").textContent = c.published ? "Move to drafts" : "Publish";
-      document.getElementById("cePub").className = c.published ? "ghost" : "";
+      const pub = document.getElementById("cePub"), admin = A().isAdmin(), a = origId && A().approval("course", origId);
+      // an editor never publishes: "Ask to publish" (saves the draft first); a published course is not theirs to change
+      pub.textContent = admin ? (c.published ? "Move to drafts" : a && a.state === "pending" ? "Approve and publish" : "Publish")
+        : a && a.state === "pending" && !dirty ? "Waiting for approval" : a ? "Ask again" : "Ask to publish";
+      pub.className = c.published ? "ghost" : "";
+      pub.hidden = !admin && c.published;
+      pub.disabled = !admin && !!a && a.state === "pending" && !dirty;
+      document.getElementById("ceSave").hidden = !flow.canChange(c.published);
+      const box = document.getElementById("ceAppr");
+      box.innerHTML = flow.bar("course", origId, c.published);
+      flow.bindBar(box, "course", origId, status);
     }
 
     /* Language tabs: one version of the course per language. A language without a version is not offered to learners. */
@@ -850,9 +1060,9 @@ window.Admin = (function(){
           if (shape(V) !== before && sel.t !== "exam") sel = V.chapters[sel.ci] ? { t:"chapter", ci:sel.ci } : { t:"details" }; }  // empty slots were dropped
         dirty = false;
         history.replaceState(null, "", "#/course/" + origId);
-        await A().loadCourses();
+        await Promise.all([A().loadCourses(), A().loadApprovals()]);
         const langsNow = Object.keys(c.versions).map(langName).join(", ");
-        m.textContent = (r.course.published ? `Saved. The course is live in the Academy (${langsNow}) with all its chapters.` : `Saved as a draft (${langsNow}). Only admins can see it.`)
+        m.textContent = (r.course.published ? `Saved. The course is live in the Academy (${langsNow}) with all its chapters.` : A().isAdmin() ? `Saved as a draft (${langsNow}). Only admins can see it.` : `Saved as a draft (${langsNow}).`)
           + (r.announced ? " Announced in News & Announcements." : "");
         m.className = "small ok-text";
         render();
@@ -868,17 +1078,15 @@ window.Admin = (function(){
       if (!langs.length){ const m = document.getElementById("ceMsg"); m.textContent = "Give the course a title first: it is printed on the certificate."; m.className = "small bad-text"; return; }
       let at = langs.includes(lang) ? lang : langs[0];
       const dlg = document.createElement("dialog"); dlg.className = "rte-dialog cert-dialog"; dlg.setAttribute("aria-labelledby", "cpH");
-      const asked = qs => (qs || []).some(q => q.q.trim());
       const draw = () => {
         const v = c.versions[at], title = v.title.trim(), n = title.length;
-        const exam = asked(v.exam) || v.chapters.some(ch => ch.quizzes.some(qz => asked(qz.questions)));   // the score is printed when there is an exam
         const fit = n > 95 ? ["bad-text", "very long: it is printed in a much smaller font. A shorter title would read better."]
           : n > 60 ? ["warn-text", "long: it is printed in a smaller font, on up to two lines."] : ["ok-text", "it fits at full size."];
         dlg.innerHTML = `<h3 id="cpH">${publishing ? "Check the certificate before publishing" : "Certificate preview"}</h3>
           <p class="small muted" style="margin-top:0">What a learner gets after finishing this course: sample name and today's date. It prints on one A4 page, in landscape.${langs.length > 1 ? " Each language version has its own title." : ""}</p>
           ${langs.length > 1 ? `<div class="row cp-langs" role="group" aria-label="Language version">${langs.map(l => `<button type="button" class="small ${l === at ? "" : "ghost"}" data-cl="${l}" aria-pressed="${l === at}">${esc(langName(l))}</button>`).join("")}</div>` : ""}
-          <div class="cp-sheet">${AXCert.html({ name:"Alex Morgan", title, level:c.level, score:exam ? 85 : null,
-            date:new Date().toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" }), id:"AX-SAMP-LE00", link:location.origin + "/#/verify/AX-SAMP-LE00" })}</div>
+          <div class="cp-sheet">${AXCert.html({ name:"Alex Morgan", title, level:c.level,
+            date:new Date().toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" }), hours:c.hours, id:"AX-SAMP-LE00", link:location.origin + "/#/verify/AX-SAMP-LE00" })}</div>
           <p class="small ${fit[0]}" style="margin:.6rem 0"><b>Title: ${n} characters</b> — ${fit[1]}</p>
           <div class="row" style="justify-content:flex-end;gap:.5rem">
             <button type="button" class="ghost" id="cpPrint">🖨 Print a test page</button>
@@ -896,12 +1104,17 @@ window.Admin = (function(){
     }
     document.getElementById("ceCert").onclick = () => certPreview(false);
     document.getElementById("ceSave").onclick = () => save(c.published);
-    document.getElementById("cePub").onclick = () => {
+    document.getElementById("cePub").onclick = async () => {
+      if (!A().isAdmin()){   // an editor: save the draft, then ask an admin to publish it
+        if (await save(false) && await flow.ask("course", origId)) status();
+        return;
+      }
       if (c.published){ if (confirm("Move this course to drafts? Learners will no longer see it.")) save(false); return; }
       certPreview(true);   // publishing: the certificate is checked first
     };
     // Preview opens the course on the platform in the language being edited
     document.getElementById("cePreview").onclick = async () => {
+      if (!flow.canChange(c.published)){ window.open(`/#/course/${origId}?lang=${lang}`, "_blank", "noopener"); return; }   // nothing to save
       const w = window.open("about:blank", "_blank");
       if (await save(c.published) && c.versions[lang]){ if (w) w.location = `/#/course/${origId}?lang=${lang}`; }
       else if (w) w.close();
@@ -923,31 +1136,31 @@ window.Admin = (function(){
       document.getElementById("cpList").innerHTML = list.length ? `<div class="table-wrap"><table>
         <tr><th>Code</th><th>Gives</th><th class="num">Used</th><th>Valid until</th><th>Status</th><th>Note</th><th></th></tr>
         ${list.map(c => { const [s, i] = status(c); return `<tr>
-          <td><span class="mono"><b>${esc(c.code)}</b></span> <button type="button" class="ghost small" data-copy="${esc(c.code)}" aria-label="Copy ${esc(c.code)}">Copy</button></td>
-          <td>${c.days ? `${num(c.days)} days of full access` : "Full access, no end date"}</td>
+          <td><span class="mono"><b>${esc(c.code)}</b></span> <button type="button" class="ghost small" data-copy="${esc(c.code)}" aria-label="${esc(A().t("Copy {0}", c.code))}">Copy</button></td>
+          <td>${c.days ? A().t(c.days === 1 ? "{0} day of full access" : "{0} days of full access", num(c.days)) : "Full access, no end date"}</td>
           <td class="num">${c.uses.length ? `<button type="button" class="linklike" data-who="${esc(c.code)}">${num(c.uses.length)}</button>` : "0"}${c.max_uses ? ` / ${num(c.max_uses)}` : ""}</td>
-          <td>${c.expires ? esc(c.expires) : `<span class="muted">no limit</span>`}</td>
-          <td><span class="tag ${s === "Active" ? "free" : ""}">${i} ${s}</span></td>
-          <td class="small">${esc(c.note)}</td>
+          <td>${c.expires ? esc(new Date(c.expires + "T00:00").toLocaleDateString(loc(), { day:"numeric", month:"short", year:"numeric" })) : `<span class="muted">no limit</span>`}</td>
+          <td><span class="tag ${s === "Active" ? "free" : ""}">${i} <span>${s}</span></span></td>
+          <td class="small" translate="no">${esc(c.note)}</td>
           <td style="text-align:right;white-space:nowrap"><button type="button" class="ghost small" data-tog="${esc(c.code)}" data-on="${c.active ? 0 : 1}">${c.active ? "Pause" : "Resume"}</button>
             <button type="button" class="ghost small" data-del="${esc(c.code)}">Delete</button></td></tr>
-          <tr id="who-${esc(c.code)}" hidden><td colspan="7" class="small">${c.uses.map(u => `${esc(u.email)} <span class="muted">· ${day(u.at)}</span>`).join("<br>")}</td></tr>`; }).join("")}</table></div>`
+          <tr id="who-${esc(c.code)}" hidden><td colspan="7" class="small" translate="no">${c.uses.map(u => `${esc(u.email)} <span class="muted">· ${day(u.at)}</span>`).join("<br>")}</td></tr>`; }).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">No coupons yet. Create one with the form above.</p>`;
-      el.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Copied " + b.dataset.copy), () => toast(b.dataset.copy)));
+      el.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast(A().t("Copied {0}", b.dataset.copy)), () => toast(b.dataset.copy)));
       el.querySelectorAll("[data-who]").forEach(b => b.onclick = () => { const r = document.getElementById("who-" + b.dataset.who); r.hidden = !r.hidden; });
       el.querySelectorAll("[data-tog]").forEach(b => b.onclick = async () => {
         try { list = (await A().api("POST", "/api/admin/coupons", { code:b.dataset.tog, toggle:b.dataset.on === "1" })).coupons; draw(); } catch(e){ toast(e.message); }
       });
       el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-        if (!confirm(`Delete coupon ${b.dataset.del}? People who already redeemed it keep their access until it ends.`)) return;
-        try { list = (await A().api("DELETE", "/api/admin/coupons?code=" + encodeURIComponent(b.dataset.del))).coupons; toast("Coupon deleted"); draw(); } catch(e){ toast(e.message); }
+        if (!confirm(A().t("Delete coupon {0}? People who already redeemed it keep their access until it ends.", b.dataset.del))) return;
+        try { list = (await A().api("DELETE", "/api/admin/coupons?code=" + encodeURIComponent(b.dataset.del))).coupons; toast(A().t("Coupon deleted")); draw(); } catch(e){ toast(e.message); }
       });
     };
     el.innerHTML = `
       <form class="card" id="cpNew" style="max-width:52rem"><h3>Create a coupon</h3>
         <p class="small muted">A signed-in member types the code on the Pricing or Profile page and gets full access — every course, simulator and unlimited AI — for the time you choose.</p>
         <div class="form-grid">
-          <label>Code<span class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="cCode" required maxlength="24" pattern="[A-Za-z0-9\\-]{3,24}" style="text-transform:uppercase" placeholder="e.g. STUDENT2027"><button type="button" class="ghost small" id="cGen">Generate</button></span></label>
+          <label>Code<span class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="cCode" required maxlength="24" pattern="[A-Za-z0-9\\-]{3,24}" style="text-transform:uppercase;flex:1;min-width:0;width:auto" placeholder="e.g. STUDENT2027"><button type="button" class="ghost small" id="cGen" style="flex:0 0 auto">Generate</button></span></label>
           <label>Full access for (days)<input id="cDays" type="number" min="1" max="3650" value="30"></label>
           <label class="check" style="align-self:end"><input type="checkbox" id="cForever"> No end date</label>
           <label>Maximum uses <span class="muted small">(0 = unlimited)</span><input id="cMax" type="number" min="0" max="100000" value="0"></label>
@@ -965,16 +1178,111 @@ window.Admin = (function(){
       try {
         list = (await A().api("POST", "/api/admin/coupons", { code:f.cCode.value, days:+f.cDays.value, forever:f.cForever.checked,
           max_uses:+f.cMax.value, expires:f.cExp.value, note:f.cNote.value })).coupons;
-        m.textContent = `Coupon ${f.cCode.value.toUpperCase()} created.`; m.style.color = "var(--green)"; f.cCode.value = ""; f.cNote.value = ""; draw();
+        m.textContent = A().t("Coupon {0} created.", f.cCode.value.toUpperCase()); m.style.color = "var(--green)"; f.cCode.value = ""; f.cNote.value = ""; draw();
       } catch(err){ m.textContent = err.message; m.style.color = "var(--red)"; }
     };
     draw();
   }
 
+  /* ================================================================ approvals: what editors ask the admins to publish
+     Admins: #/approvals (waiting, sent back, answered). Editors: #/requests, their own requests and the admins' answers.
+     ?k=<kind>:<id> (the link of a notification, js/notify.js) shows that request first and marks it. */
+  const RQ_KIND = { course:["🎓", "Course", "#/course/"], sim:["🖥️", "Simulator", "#/sim/"], challenge:["🏆", "Challenge", "#/challenge/"], news:["📰", "Article", "#/article/"] };
+  const rqKey = () => new URLSearchParams(location.hash.split("?")[1] || "").get("k") || "";
+  // the steps of a request, oldest first: asked, sent back (with the note), approved, deleted
+  function rqLog(a, mine){
+    const who = l => l.name && l.name !== "—" ? l.name : A().t("An admin");
+    const line = l => {
+      const txt = l.what === "asked" && l.note ? (mine ? A().t("You answered and asked again") : A().t("{0} answered and asked again", who(l)))
+        : l.what === "asked" ? (mine ? A().t("You asked to publish it") : A().t("{0} asked to publish it", who(l)))
+        : l.what === "back" ? A().t("{0} sent it back", who(l))
+        : l.what === "approved" ? A().t("{0} approved and published it", who(l))
+        : A().t("{0} deleted it", who(l));
+      return `<li class="rq-step is-${esc(l.what)}"><span class="small muted">${esc(when(l.t))}</span> <span class="rq-what">${esc(txt)}</span>${l.note
+        ? `<div class="rq-note${l.what === "asked" ? " rq-reply" : ""}" translate="no">${esc(l.note)}</div>` : ""}</li>`;
+    };
+    return (a.log || []).length ? `<details class="rq-log"><summary class="small">${esc(A().t("History ({0})", a.log.length))}</summary><ol>${a.log.map(line).join("")}</ol></details>` : "";
+  }
+  const rqState = a => a.state === "pending" ? `<span class="tag warn">⏳ Waiting for approval</span>`
+    : a.state === "changes" ? `<span class="tag bad">↩ Sent back</span>`
+    : a.state === "approved" ? `<span class="tag free">✓ Approved</span>` : `<span class="tag">🗑 Deleted</span>`;
+  // the marked request (a notification's link): in view, its history open
+  function rqMark(el){
+    const k = rqKey();
+    const hit = k && [...el.querySelectorAll("[data-k]")].find(r => r.dataset.k === k);
+    if (!hit) return;
+    hit.classList.add("rq-hit");
+    const d = hit.querySelector("details"); if (d) d.open = true;
+    setTimeout(() => hit.scrollIntoView({ block:"center", behavior:"smooth" }), 50);
+  }
+
+  async function approvals(){
+    const el = shell("approvals");
+    let list;
+    try { list = await A().loadApprovals(); } catch(e){ return fail(el, e); }
+    const draw = () => {
+      const wait = list.filter(a => a.state === "pending"), back = list.filter(a => a.state === "changes"),
+        done = list.filter(a => a.state === "approved" || a.state === "deleted").slice(0, 40);
+      const row = a => `<tr data-k="${esc(a.kind + ":" + a.id)}">
+          <td><span class="small muted">${RQ_KIND[a.kind][0]} <span>${RQ_KIND[a.kind][1]}</span></span><br><b translate="no">${esc(a.icon)} ${esc(a.title)}</b>${rqLog(a, false)}</td>
+          <td><b translate="no">${esc(a.name || "—")}</b><div class="small muted" translate="no">${esc(a.by)}</div></td>
+          <td class="small">${esc(when(a.at))}</td>
+          <td class="small">${rqState(a)}${a.state === "pending" && a.reply ? flow.thread(a, true) : a.state === "changes" ? `<div class="rq-note" translate="no">${esc(a.note)}</div>`
+            : a.state !== "pending" ? `<div class="muted"><span translate="no">${esc(a.nname || "—")}</span> · <span>${esc(when(a.nat))}</span></div>` : ""}</td>
+          <td style="text-align:right;white-space:nowrap">${a.gone ? "" : `<a class="btn small${a.state === "pending" ? "" : " ghost"}" href="${RQ_KIND[a.kind][2]}${esc(a.id)}">${a.state === "pending" ? "Open to check" : "Open"}</a>`}
+            ${a.state === "pending" ? `<button type="button" class="ghost small" data-back="${esc(a.kind)}" data-id="${esc(a.id)}">Send back…</button>` : ""}</td></tr>`;
+      const table = (rows, third) => `<div class="table-wrap"><table><tr><th>What</th><th>Editor</th><th>${third}</th><th>Status</th><th></th></tr>${rows.map(row).join("")}</table></div>`;
+      el.innerHTML = `
+        <div class="card"><h3>Waiting for you</h3>
+          <p class="small muted">Open each one and check it. Publishing it is your approval; or send it back with what to change.</p>
+          ${wait.length ? table(wait, "Asked on") : `<p class="muted" style="margin:0">Nothing waits for your approval.</p>`}</div>
+        ${back.length ? `<div class="card" style="margin-top:1rem"><h3>Sent back to the editors</h3>
+          <p class="small muted">The editor was told. When they ask again, it comes back to “Waiting for you”.</p>${table(back, "Asked on")}</div>` : ""}
+        ${done.length ? `<div class="card" style="margin-top:1rem"><h3>Answered requests</h3>${table(done, "Asked on")}</div>` : ""}
+        <p class="small muted" style="margin-top:1rem"><span>Editors are given in Users & access: they work on drafts only, and only in the parts you allow them.</span> <span>You get a notification (the bell) when one of them asks.</span></p>`;
+      el.querySelectorAll("[data-back]").forEach(b => b.onclick = () => flow.sendBack(b.dataset.back, b.dataset.id, async () => { list = await A().loadApprovals(); draw(); }));
+      rqMark(el);
+    };
+    draw();
+  }
+
+  // an editor: what they asked, and what the admins answered (the sent-back ones first: they have something to do)
+  async function requests(){
+    const el = shell("requests");
+    let list;
+    try { list = (await A().loadApprovals()).filter(a => a.mine); } catch(e){ return fail(el, e); }
+    const back = list.filter(a => a.state === "changes"), wait = list.filter(a => a.state === "pending"),
+      done = list.filter(a => a.state === "approved" || a.state === "deleted");
+    const item = a => {
+      const k = RQ_KIND[a.kind], admin = a.nname || A().t("An admin");
+      const say = a.state === "changes" ? A().t("Sent back by {0} on {1}.", admin, when(a.nat))
+        : a.state === "pending" ? A().t("Asked on {0}. An admin checks it, then publishes it or sends it back.", when(a.at))
+        : a.state === "approved" ? A().t("Approved and published by {0} on {1}.", admin, when(a.nat))
+        : A().t("Deleted by {0} on {1}.", admin, when(a.nat));
+      const open = a.gone ? "" : a.state === "changes" ? `<a class="btn ghost small" href="${k[2]}${esc(a.id)}">Open to change</a><button type="button" class="small" data-answer="${esc(a.kind)}" data-id="${esc(a.id)}">Answer and ask again…</button>`
+        : `<a class="btn ghost small" href="${k[2]}${esc(a.id)}">Open</a>`;
+      return `<article class="rq-item is-${esc(a.state)}" data-k="${esc(a.kind + ":" + a.id)}">
+        <div class="rq-top"><div><span class="small muted">${k[0]} <span>${k[1]}</span></span>
+          <h4 translate="no">${esc(a.icon)} ${esc(a.title)}</h4></div><div class="row">${rqState(a)}${open}</div></div>
+        <p class="small" style="margin:.3rem 0 0">${esc(say)}</p>
+        ${a.state === "changes" ? `<div class="rq-note" translate="no">${esc(a.note)}</div>
+          <p class="small muted" style="margin:.4rem 0 0">Make the changes in the editor, then answer the note. You can also explain why you did not change something.</p>` : ""}
+        ${a.state === "pending" ? flow.thread(a, false) : ""}
+        ${rqLog(a, true)}</article>`;
+    };
+    const part = (title, sub, rows) => rows.length ? `<section class="card rq-part"><h3>${title} <span class="tag">${rows.length}</span></h3>${sub ? `<p class="small muted">${sub}</p>` : ""}${rows.map(item).join("")}</section>` : "";
+    el.innerHTML = list.length ? part("Sent back to you", "An admin asks you to change something before publishing it.", back)
+        + part("Waiting for an admin", "", wait) + part("Answered requests", "", done)
+        + `<p class="small muted" style="margin-top:1rem">You get a notification (the bell) when an admin answers.</p>`
+      : `<div class="card"><p class="muted" style="margin:0">You have not asked to publish anything yet. Write a draft, then press “Ask to publish” in its editor.</p></div>`;
+    el.querySelectorAll("[data-answer]").forEach(b => b.onclick = async () => { if (await flow.ask(b.dataset.answer, b.dataset.id)) requests(); });
+    rqMark(el);
+  }
+
   /* ================================================================ contact messages */
   function unread(list){
     const n = list.filter(m => !m.read).length, el = document.getElementById("msgNew");
-    if (el){ el.hidden = !n; el.textContent = n; el.title = n + " unread"; }
+    if (el){ el.hidden = !n; el.textContent = n; el.title = A().t("{0} unread", n); }
   }
   async function messages(){
     const el = shell("messages");
@@ -983,19 +1291,19 @@ window.Admin = (function(){
     const draw = () => {
       unread(list);
       el.innerHTML = list.length ? list.map(m => `<article class="card msg-card ${m.read ? "" : "new"}">
-        <div class="row" style="justify-content:space-between"><div><b>${esc(m.name)}</b> <a href="mailto:${esc(m.email)}">${esc(m.email)}</a> ${m.read ? "" : `<span class="tag free">New</span>`}
-          <div class="small muted">${esc(m.topic)} · ${esc(langName(m.lang))} · ${day(m.t)}</div></div>
+        <div class="row" style="justify-content:space-between"><div><b translate="no">${esc(m.name)}</b> <a href="mailto:${esc(m.email)}" translate="no">${esc(m.email)}</a> ${m.read ? "" : `<span class="tag free">Unread</span>`}
+          <div class="small muted"><span>${esc(m.topic)}</span> · <span translate="no">${esc(langIn(m.lang))}</span> · <span>${day(m.t)}</span></div></div>
           <div class="row"><a class="btn small" href="mailto:${esc(m.email)}?subject=${encodeURIComponent("Re: " + m.topic + " (AUTOLAXY)")}">Reply by e-mail</a>
             <button type="button" class="ghost small" data-read="${esc(m.id)}" data-v="${m.read ? 0 : 1}">${m.read ? "Mark as unread" : "Mark as read"}</button>
             <button type="button" class="ghost small" data-del="${esc(m.id)}">Delete</button></div></div>
-        <p style="white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);margin-bottom:0">${esc(m.text)}</p></article>`).join("")
-        : `<div class="card"><p class="muted" style="margin:0">No messages yet. They arrive here when someone uses the <a href="/contact.html" target="_blank" rel="noopener">contact page</a>.</p></div>`;
+        <p style="white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);margin-bottom:0" translate="no">${esc(m.text)}</p></article>`).join("")
+        : `<div class="card"><p class="muted" style="margin:0 0 .6rem">No messages yet. They arrive here when a visitor uses the contact form.</p><a class="btn ghost small" href="/contact.html" target="_blank" rel="noopener">Open the contact page ↗</a></div>`;
       el.querySelectorAll("[data-read]").forEach(b => b.onclick = async () => {
         try { list = (await A().api("POST", "/api/admin/messages", { id:b.dataset.read, read:b.dataset.v === "1" })).messages; draw(); } catch(e){ toast(e.message); }
       });
       el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-        if (!confirm("Delete this message? This cannot be undone.")) return;
-        try { list = (await A().api("DELETE", "/api/admin/messages?id=" + encodeURIComponent(b.dataset.del))).messages; toast("Message deleted"); draw(); } catch(e){ toast(e.message); }
+        if (!confirm(A().t("Delete this message? This cannot be undone."))) return;
+        try { list = (await A().api("DELETE", "/api/admin/messages?id=" + encodeURIComponent(b.dataset.del))).messages; toast(A().t("Message deleted")); draw(); } catch(e){ toast(e.message); }
       });
     };
     draw();
@@ -1309,7 +1617,7 @@ window.Admin = (function(){
   }
 
   return {
-    page(tab){ ({ dashboard, users, courses, learning, coupons, messages, pages })[tab](); },
+    page(tab){ ({ dashboard, users, courses, learning, coupons, messages, pages, approvals, requests })[tab](); },
     editor, pageEditor, unread
   };
 })();

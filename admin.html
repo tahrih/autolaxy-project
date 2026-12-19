@@ -1,52 +1,62 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-i18n-noreserve>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Admin — AUTOLAXY</title>
-<link rel="icon" href="assets/logo.jpg">
+<link rel="icon" href="/assets/favicon.ico?v=189" sizes="any"><link rel="icon" type="image/png" href="/assets/favicon.png?v=189"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=189">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=144">
-<link rel="stylesheet" href="css/admin.css?v=144">
-<script src="js/theme.js?v=144"></script>
+<link rel="stylesheet" href="css/style.css?v=189">
+<link rel="stylesheet" href="css/admin.css?v=189">
+<script src="js/theme.js?v=189"></script>
+<script src="js/i18n-strings.js?v=189"></script>
+<script src="js/i18n-admin.js?v=189"></script>
+<script src="js/i18n.js?v=189"></script>
 </head>
 <body class="admin-body">
 <div class="adm-layout">
   <aside class="adm-side" aria-label="Admin navigation">
-    <a class="adm-brand" href="#/dashboard"><img src="assets/logo.jpg" alt="" width="34" height="34"><span>AUTOLAXY<small>Admin</small></span></a>
+    <div class="adm-top"><a class="adm-brand" href="#/dashboard"><img src="assets/logo.jpg" alt="" width="34" height="34"><span>AUTOLAXY<small>Admin</small></span></a>
+      <span class="nt-wrap" id="ntWrap" hidden><button type="button" class="theme-btn nt-btn" id="ntBtn" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-controls="ntPanel"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 1.8H4.4z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/></svg><span class="nt-badge" id="ntBadge" hidden></span></button><div class="nt-panel" id="ntPanel" role="region" aria-label="Notifications" hidden></div></span></div>
     <nav class="adm-nav" id="admNav">
       <a href="#/dashboard" data-nav="dashboard"><span aria-hidden="true">📊</span> Dashboard</a>
+      <a href="#/approvals" data-nav="approvals"><span aria-hidden="true">✅</span> Approvals <span class="tag warn" id="apNew" hidden></span></a>
+      <a href="#/requests" data-nav="requests" hidden><span aria-hidden="true">📨</span> My requests <span class="tag bad" id="rqNew" hidden></span></a>
       <a href="#/users" data-nav="users"><span aria-hidden="true">👥</span> Users &amp; access</a>
       <a href="#/courses" data-nav="courses"><span aria-hidden="true">🎓</span> Courses</a>
       <a href="#/news" data-nav="news"><span aria-hidden="true">📰</span> News</a>
       <a href="#/community" data-nav="community"><span aria-hidden="true">🌍</span> Community <span class="tag warn" id="cmNew" hidden></span></a>
       <a href="#/sims" data-nav="sims"><span aria-hidden="true">🖥️</span> Simulators</a>
+      <a href="#/challenges" data-nav="challenges"><span aria-hidden="true">🏆</span> Challenges</a>
       <a href="#/learning" data-nav="learning"><span aria-hidden="true">📈</span> Learner progress</a>
       <a href="#/coupons" data-nav="coupons"><span aria-hidden="true">🏷️</span> Coupons</a>
       <a href="#/pages" data-nav="pages"><span aria-hidden="true">📄</span> Pages</a>
       <a href="#/social" data-nav="social"><span aria-hidden="true">🔗</span> Social media</a>
-      <a href="#/messages" data-nav="messages"><span aria-hidden="true">✉️</span> Messages <span class="tag free" id="msgNew" hidden></span></a>
+      <a href="#/messages" data-nav="messages"><span aria-hidden="true">✉️</span> Contact messages <span class="tag free" id="msgNew" hidden></span></a>
     </nav>
     <div class="adm-side-foot">
-      <div class="row" style="gap:.4rem"><a href="/" target="_blank" rel="noopener" class="btn ghost small">Open the platform ↗</a><button type="button" class="theme-btn" data-theme-toggle></button></div>
-      <div class="small muted" id="admWho"></div>
-      <button class="ghost small" id="admOut" hidden>Sign out</button>
+      <div class="adm-prefs"><a href="/" target="_blank" rel="noopener" class="btn ghost small adm-open" title="Open the platform in a new tab">Platform ↗</a><span class="lang-menu up" data-lang-sel></span><button type="button" class="theme-btn" data-theme-toggle></button></div>
+      <div class="small muted" id="admWho" translate="no"></div>
+      <button type="button" class="adm-out" id="admOut" hidden><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4.5h4.2a1.8 1.8 0 0 1 1.8 1.8v11.4a1.8 1.8 0 0 1-1.8 1.8H14"/><path d="M10 8 6 12l4 4M6 12h9.5"/></svg><span>Sign out</span></button>
     </div>
   </aside>
   <main class="adm-main" id="app"></main>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="js/data.js?v=144"></script>
-<script src="js/richtext.js?v=144"></script>
-<script src="js/certificate.js?v=144"></script>
-<script src="js/admin.js?v=144"></script>
-<script src="js/admin-news.js?v=144"></script>
-<script src="js/admin-sims.js?v=144"></script>
-<script src="js/admin-community.js?v=144"></script>
-<script src="js/admin-social.js?v=144"></script>
-<script src="js/admin-app.js?v=144"></script>
+<script src="js/data.js?v=189"></script>
+<script src="js/richtext.js?v=189"></script>
+<script src="js/certificate.js?v=189"></script>
+<script src="js/badge.js?v=189"></script>
+<script src="js/admin.js?v=189"></script>
+<script src="js/admin-news.js?v=189"></script>
+<script src="js/admin-sims.js?v=189"></script>
+<script src="js/admin-challenges.js?v=189"></script>
+<script src="js/admin-community.js?v=189"></script>
+<script src="js/admin-social.js?v=189"></script>
+<script src="js/admin-app.js?v=189"></script>
+<script src="js/notify.js?v=189"></script>
 </body>
 </html>

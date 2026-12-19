@@ -28,6 +28,13 @@
 [data-theme="light"] .sim-panel{box-shadow:0 8px 30px var(--shadow)}
 /* Simulators (HTML files, js/app.js simPage): a sandboxed frame without a box, part of the page; it fits its content. */
 .sim-embed{display:block;width:100%;border:0;background:transparent}
+.sim-page{position:relative}
+.sim-page.wait .sim-in{opacity:0;pointer-events:none}   /* not display or visibility: the simulator must run to be ready */
+.sim-load{position:absolute;inset:8rem 0 auto;margin:0;text-align:center;color:var(--muted);opacity:0;animation:sim-show .2s .25s forwards}   /* only when it takes longer than a blink */
+.sim-load::before{content:"";display:block;width:2.2rem;height:2.2rem;margin:0 auto .7rem;border-radius:50%;border:3px solid var(--line);border-top-color:var(--teal);animation:sim-turn .8s linear infinite}
+@keyframes sim-show{to{opacity:1}}
+@keyframes sim-turn{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.sim-load::before{animation:none}}
 /* Simulator cards with a picture: the picture fills the top of the card. */
 .sim-card.has-img{padding-top:0;overflow:hidden}
 .sim-card-img{display:block;width:calc(100% + 2.4rem);max-width:none;margin:0 -1.2rem .9rem;aspect-ratio:16/9;object-fit:cover;background:var(--bg2)}
@@ -74,6 +81,7 @@ main:focus,main:focus-visible{outline:none}
 a{color:var(--teal)}
 a:hover{color:var(--accent-hover)}
 img{max-width:100%}
+button[hidden],.btn[hidden]{display:none!important}   /* the buttons' own display would win over the attribute */
 h1,h2,h3,h4{line-height:1.15;margin:0 0 .5rem;font-stretch:92%}
 h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.02em}
 h2{font-size:clamp(1.4rem,3vw,1.9rem);font-weight:750}
@@ -196,6 +204,9 @@ main.wrap{position:relative}
 .crumbs{font-size:.88rem;color:var(--muted);margin-bottom:.5rem}
 .crumbs a{color:var(--muted)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(17rem,1fr));gap:1rem}
+.grid.c3{grid-template-columns:repeat(3,minmax(0,1fr))}   /* the Academy: 3 courses a row */
+@media (max-width:860px){.grid.c3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.grid.c3{grid-template-columns:minmax(0,1fr)}}
 .grid.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1.2rem;position:relative}
 a.card{display:block;text-decoration:none;color:inherit;transition:transform .15s,border-color .15s}
@@ -227,6 +238,10 @@ a.card:hover{transform:translateY(-2px);border-color:var(--teal);color:inherit}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem}
 .notice{border-left:4px solid var(--amber);background:rgba(242,181,58,.08);padding:.8rem 1rem;border-radius:var(--radius-sm);margin:1rem 0}
 .notice.ok{border-color:var(--green);background:rgba(30,219,134,.08)}
+/* settings › password (js/app.js bindPassword) */
+.pw-to{display:flex;align-items:center;gap:.45rem;margin:.3rem 0 .8rem;overflow-wrap:anywhere}
+#pwMsg:empty{display:none}
+#pwMsg.pw-sent{margin:.8rem 0 0;font-size:.9rem}
 .notice.bad{border-color:var(--red);background:rgba(240,103,90,.08)}
 .lock{position:absolute;top:.8rem;right:.8rem;font-size:.8rem}
 table{border-collapse:collapse;width:100%;font-size:.9rem}
@@ -257,7 +272,6 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
 /* recommended courses */
 .rec h2{margin:0 0 .2rem}
 .rec .grid{margin:.8rem 0 1.8rem}
-.rec[hidden]{display:none}
 .c-common .skill-chip{font-size:.76rem;margin:.1rem}
 /* favorite courses: the heart is next to the link of the card, not inside it */
 .course-box{position:relative}
@@ -343,6 +357,14 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
 .att-n{color:var(--ink)}
 .att-lock + .row{margin-bottom:1rem}
 /* under a lesson: back to the step before (left), mark complete and go on (right) */
+/* every chapter done: the invitation to the final exam, on the page of the last lesson or quiz */
+.finish-box{display:flex;flex-wrap:wrap;align-items:center;gap:1rem 1.2rem;margin:1.2rem 0;padding:1.4rem 1.5rem;border:2px solid var(--teal);border-radius:var(--radius);background:linear-gradient(var(--teal-soft),var(--teal-soft)),var(--card)}
+.finish-box:focus{outline:none}
+.fb-ic{font-size:2.6rem;line-height:1}
+.fb-t{flex:1 1 16rem;min-width:0}
+.fb-t h2{margin:0 0 .25rem;font-size:1.4rem}
+.fb-t p{margin:0}.fb-t p + p{margin-top:.25rem}
+@media (max-width:640px){.finish-box .big{width:100%;justify-content:center}}
 .step-nav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.8rem;margin-top:1.2rem}
 .step-nav #done{margin-left:auto}
 .prev-step{display:inline-flex;align-items:center;gap:.45rem;max-width:100%;min-width:0}
@@ -375,26 +397,31 @@ th{color:var(--muted);font-weight:700;font-size:.8rem;text-transform:uppercase;l
   border:.35cqw solid #127A66;box-shadow:inset 0 0 0 .6cqw #FCFDFC,inset 0 0 0 .75cqw #1DB89A}
 .cert p{margin:0;color:inherit}
 .cert-head{display:flex;align-items:center;gap:1.2cqw;text-align:left}
-.cert-logo{width:5.2cqw;height:5.2cqw;border-radius:.9cqw}
+.cert-logo{width:7cqw;height:7cqw;margin:-1.2cqw 0}   /* the symbol alone; the margin takes back the empty space above and below it */
 .cert-brand{font-size:2.2cqw;font-weight:800;letter-spacing:.12em;color:#127A66;line-height:1}
 .cert-motto{font-size:1cqw;color:#55646F;letter-spacing:.04em;margin-top:.3cqw!important}
 .cert-kicker{margin-top:2.2cqw!important;font-size:1.45cqw;font-weight:700;letter-spacing:.38em;color:#127A66}
 .cert-body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1cqw;width:100%}
 .cert-line{font-size:1.45cqw;color:#3A4653}
-.cert-line b{color:#127A66}
+.cert-line b{font-weight:700;color:#1C232D;white-space:nowrap}
 .cert-name{font-size:3.9cqw;font-weight:800;line-height:1.1;padding:0 3cqw .5cqw;border-bottom:.18cqw solid #1C232D;max-width:100%;overflow-wrap:anywhere}
 .cert-title{font-size:3.3cqw;font-weight:800;line-height:1.12;color:#127A66;margin:.2cqw 0;letter-spacing:-.01em;max-width:100%;overflow-wrap:anywhere}
 .cert-title.l{font-size:2.6cqw}
 .cert-title.xl{font-size:2cqw}
 .cert-foot{width:100%;display:grid;grid-template-columns:1fr auto 1fr;align-items:end;gap:2cqw;font-size:1cqw;color:#55646F}
 .cert-sign{display:flex;flex-direction:column;align-items:center;gap:.6cqw;justify-self:start;min-width:18cqw;font-weight:700;color:#1C232D;font-size:1.15cqw}
+.cert-sig{display:block;width:12.5cqw;height:auto;margin-bottom:-1.5cqw}   /* /assets/signature.svg, its tail just over the line */
+/* the logo with its name, and the signature, cannot be selected, copied, dragged, or saved with a right-click or a long press (a screenshot always
+   can: the certificate ID and the check page are what proves a certificate) */
+.cert-head,.cert-sign{-webkit-user-select:none;user-select:none}
+.cert-logo,.cert-sig{pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none;-webkit-touch-callout:none}
 .cert-rule{display:block;width:100%;height:.12cqw;background:#1C232D}
 .cert-seal{width:7.5cqw;height:7.5cqw;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:3.2cqw;font-weight:800;
   background:radial-gradient(circle at 35% 30%,#2fe0bd,#127A66 70%);box-shadow:0 0 0 .45cqw #FCFDFC,0 0 0 .65cqw #1DB89A}
 .cert-id{justify-self:end;text-align:right;line-height:1.5}
 .cert-id b{color:#1C232D;font-family:var(--mono,monospace)}
 @media print{
-  .topbar,.sitefoot,.no-print{display:none!important}
+  .topbar,.sitefoot,.no-print,.cf-bar,.toast{display:none!important}
   body{background:#fff}
   /* the sheet fills the A4 landscape page exactly (the @page size is set by the certificate page) */
   .cert-wrap{width:297mm;max-width:none;height:209mm;aspect-ratio:auto;margin:0;box-shadow:none;border-radius:0;break-inside:avoid}
@@ -467,7 +494,15 @@ figure.ax-video figcaption b{color:var(--ink)}
 .axf-btns{display:flex;flex-wrap:wrap;gap:.4rem}
 .axf-btns .small{padding:.4rem .7rem;font-size:.85rem}
 figure.ax-file iframe{display:block;width:100%;height:var(--h,min(80vh,46rem));margin-top:.6rem;border:1px solid var(--line);border-radius:var(--radius);background:#fff}
-@media print{figure.ax-video,figure.ax-file iframe,.axf-btns{display:none}}
+/* interactive HTML files in lessons (js/richtext.js drawHtml): no frame of their own, like the simulators; the height is
+   the one chosen in the editor (--h) or the content's (set on the frame by js/richtext.js) */
+figure.ax-file iframe.axh-frame{margin-top:0;height:var(--h,24rem);border:0;border-radius:0;background:transparent}
+figure.ax-html figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.4rem;font-size:.9rem;color:var(--muted)}
+figure.ax-html figcaption b{color:var(--ink);margin-right:auto}
+.axh-btns{display:flex;flex-wrap:wrap;gap:.4rem;margin-left:auto}
+.axh-btns .small{padding:.35rem .7rem;font-size:.85rem}
+.axh-frame:fullscreen{background:var(--bg)}
+@media print{figure.ax-video,figure.ax-file iframe,.axf-btns,.axh-btns{display:none}}
 
 /* ---------- admin area ---------- */
 .admin-tabs a{padding:.55rem 1rem;font-weight:700;font-size:.93rem;color:var(--muted);text-decoration:none;border-bottom:3px solid transparent;border-radius:8px 8px 0 0}
@@ -491,7 +526,7 @@ label.check{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);f
 .chapter-edit{margin:1rem 0;border-left:3px solid var(--teal)}
 .sub-edit{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:.7rem .9rem;margin:.6rem 0}
 .sub-edit input,.sub-edit textarea{background:var(--card)}
-.opts{border:0;padding:0;margin:.4rem 0}.opts .row{margin:.3rem 0}
+.opts{border:0;padding:0;margin:.4rem 0;min-width:0}.opts .row input:not([type=radio]){flex:1 1 0;width:auto;min-width:0}.opts .row{margin:.3rem 0}
 .lesson-body.preview{margin-top:.6rem;font-size:.98rem}
 .save-bar{position:sticky;bottom:.6rem;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;margin-top:1rem;box-shadow:0 -6px 24px var(--shadow)}
 /* charts: one series per chart in teal on the card surface; recessive hairline grid */
@@ -779,6 +814,7 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 .h-float.f1{top:6%;left:-2%}
 .h-float.f2{bottom:12%;left:-6%;animation-delay:-2s}
 .h-float.f3{top:42%;right:-4%;animation-delay:-4s}
+.h-float.f4{bottom:-2%;right:4%;animation-delay:-3s}
 @keyframes h-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
 
 .h-stats{display:grid;grid-template-columns:repeat(4,1fr);background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin:1rem 0 0}
@@ -865,7 +901,7 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
   .h-bento,.h-sims{grid-template-columns:repeat(2,1fr)}
   .h-tile.span2{grid-column:auto}
   .h-bento .h-tile:last-child{grid-column:span 2}
-  .h-float.f1{left:0}.h-float.f2{left:0}.h-float.f3{right:0}
+  .h-float.f1{left:0}.h-float.f2{left:0}.h-float.f3{right:0}.h-float.f4{right:0}
 }
 @media (max-width:800px){
   .h-hero{grid-template-columns:1fr;padding-top:2rem}
@@ -880,6 +916,7 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
   .h-bento,.h-sims{grid-template-columns:1fr}
   .h-bento .h-tile.wide,.h-bento .h-tile:last-child{grid-column:auto}
   .h-float{min-width:0;font-size:.75rem}
+  .h-float.f4{display:none}   /* three cards are enough on a phone */
   .h-trust{flex-direction:column}
   .h-final{padding:2rem 1.1rem}
 }
@@ -1084,7 +1121,8 @@ mark{background:var(--teal-soft);color:var(--teal);font-weight:700;border-radius
 .nt-item.new:hover{background:var(--bg2)}
 .nt-ic{width:2rem;height:2rem;display:grid;place-items:center;border-radius:50%;background:var(--teal-soft);color:var(--teal)}
 .nt-item.kind-like .nt-ic{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
-.nt-ic svg{width:1rem;height:1rem;fill:currentColor}
+.nt-ic svg{width:1.1rem;height:1.1rem;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}   /* line icons… */
+.nt-item:is(.kind-reply,.kind-freply,.kind-areply,.kind-like,.kind-fvote) .nt-ic svg{width:1rem;height:1rem;fill:currentColor;stroke:none}   /* …and solid ones */
 .nt-txt{display:flex;flex-direction:column;gap:.2rem;min-width:0}
 .nt-what span{color:var(--muted)}
 .nt-ex{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1299,7 +1337,8 @@ a.db-tile:hover{border-color:var(--teal)}
 .cm-explore{margin:.4rem 0 1.6rem}
 .cm-space-ic{display:grid;place-items:center;flex:0 0 2.2rem;height:2.2rem;border-radius:10px;font-size:1.15rem;background:color-mix(in srgb,var(--cc) 16%,transparent)}
 .cm-join{padding:.25rem .7rem;font-size:.82rem}
-.cm-split{align-items:start}
+.cm-split{align-items:start;grid-template-columns:minmax(0,1fr) 17rem}   /* the posts get the width */
+@media (max-width:900px){.cm-split{grid-template-columns:minmax(0,1fr)}}
 .cm-side{display:grid;gap:1rem}
 .cm-side .card h3{margin:0 0 .6rem;font-size:1rem}
 .cm-side .card h4{margin:.8rem 0 .2rem;font-size:.9rem}
@@ -1330,9 +1369,9 @@ a.db-tile:hover{border-color:var(--teal)}
 .cm-title a{color:var(--ink);text-decoration:none}
 .cm-title a::after{content:"";position:absolute;inset:0;border-radius:var(--radius)}   /* the whole card opens the post */
 .cm-title a:hover{color:var(--teal)}
-.cm-ex{margin:0 0 .5rem;color:var(--muted);font-size:.9rem;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.cm-ex{margin:.15rem 0 .6rem;color:var(--muted);font-size:.93rem;line-height:1.55;white-space:pre-line;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;line-clamp:5;overflow:hidden;overflow-wrap:anywhere}   /* a good part of the post: up to 5 lines, its paragraphs kept */
 .cm-card-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .8rem;font-size:.85rem}
-.cm-card-stats{display:flex;flex-direction:column;gap:.5rem;align-items:flex-end;justify-content:center;text-align:right;color:var(--muted);flex:0 0 auto}
+.cm-card-stats{display:flex;gap:1rem;align-items:baseline;margin-left:auto;color:var(--muted);flex:0 0 auto;font-size:.85rem}
 .cm-card-stats span{display:flex;align-items:baseline;gap:.3rem}
 .cm-card-stats b{color:var(--ink);font-size:1.05rem}
 .cm-card-stats .ok b,.cm-card-stats .ok{color:var(--green)}
@@ -1340,7 +1379,9 @@ a.db-tile:hover{border-color:var(--teal)}
 .cm-tags span{font-size:.78rem;color:var(--blue);font-weight:600}
 div.cm-tags{margin:.2rem 0 .4rem 4rem}
 .cm-empty{text-align:center;padding:2rem 1rem;border:1px dashed var(--line);border-radius:var(--radius)}
-@media (max-width:600px){.cm-card{flex-direction:column;gap:.5rem}.cm-card-stats{flex-direction:row;justify-content:flex-start;gap:1rem}div.cm-tags{margin-left:0}}
+@media (max-width:600px){.cm-card-stats{margin-left:0}div.cm-tags{margin-left:0}}
+.cm-quiet{padding:.25rem .7rem;font-size:.82rem;margin-left:.4rem}
+.cm-quiet.off{color:var(--muted)}
 /* people */
 .cm-who{position:relative;z-index:1;display:inline-flex;align-items:center;gap:.4rem;min-width:0}
 .cm-who a,.cm-who b{color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1353,6 +1394,15 @@ div.cm-tags{margin:.2rem 0 .4rem 4rem}
 .cm-badge.lv-expert{color:var(--violet)}
 .cm-badge.lv-mentor{color:var(--amber)}
 .cm-badge.team{color:var(--on-accent);background:var(--teal);border-color:var(--teal)}
+/* the staff sign as the team; anonymous members (js/app.js who) */
+.cm-av.team{background:var(--card2);border:1px solid var(--line);overflow:hidden}
+.cm-av.team img{width:78%;height:78%;object-fit:contain}
+.cm-av.anon{background:var(--muted);color:var(--card)}
+.cm-who .cm-team{color:var(--teal)}
+.cm-who .cm-anon{color:var(--muted)}
+.cm-real{white-space:nowrap}
+.cm-aspick .cm-kopt > span{display:inline-flex;align-items:center;gap:.4rem}
+.cm-asnote{margin:.2rem 0 .6rem}
 .tag.cm-pending{color:var(--amber);border-color:currentColor}
 .tag.cm-removed{color:var(--red);border-color:currentColor}
 .tag.cm-pin{color:var(--amber);border-color:currentColor}
@@ -1408,6 +1458,17 @@ p.cm-admin{margin:.6rem 0 0 3.5rem;display:flex}
 .cm-dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:1.2rem 1.4rem;width:min(30rem,94vw)}
 .cm-dialog::backdrop{background:var(--backdrop)}
 .cm-dialog h2{margin:0 0 .3rem;font-size:1.2rem}
+/* the course is finished: the review, then the certificate (doneDialog in app.js) */
+.done-dialog{text-align:center;padding:1.6rem 1.6rem 1.4rem}
+.done-dialog .dd-ic{font-size:2.8rem;line-height:1}
+.done-dialog h2{margin:.5rem 0 .2rem;font-size:1.4rem}
+.done-dialog p{margin:.2rem 0 .6rem}
+.done-dialog .dd-course{font-weight:700;color:var(--teal);overflow-wrap:anywhere}
+.done-dialog .stars-in label{font-size:2.4rem;margin:0}
+.done-dialog textarea{width:100%;margin-top:.3rem}
+.done-dialog label[for]{text-align:left}
+.done-dialog .dd-btns{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;margin-top:1rem}
+.done-dialog .dd-x{position:absolute;top:.6rem;right:.6rem;width:2.1rem;height:2.1rem;padding:0;justify-content:center;border-radius:50%}
 .cm-reasons{border:0;padding:0;margin:.8rem 0;display:grid;gap:.4rem}
 .cm-reasons label{display:flex;align-items:center;gap:.5rem;cursor:pointer;padding:.45rem .6rem;border:1px solid var(--line);border-radius:var(--radius-sm)}
 .cm-reasons label:has(input:checked){border-color:var(--teal);background:var(--teal-soft)}
@@ -1435,6 +1496,13 @@ p.cm-admin{margin:.6rem 0 0 3.5rem;display:flex}
 .cm-schip-txt b{font-size:.9rem;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .cm-schip-txt small{color:var(--muted);font-size:.76rem}
 .cm-joined{flex:0 0 auto;display:grid;place-items:center;width:1.3rem;height:1.3rem;border-radius:50%;background:var(--teal);color:var(--on-accent);font-size:.7rem;font-weight:800}
+.cm-joined.cm-muted{background:none;color:var(--muted);font-size:.85rem}
+/* a community only its members read (server/community.py _readable): its posts are not shown to the others */
+.cm-locked{display:flex;gap:1rem;align-items:flex-start;padding:1.3rem 1.4rem}
+.cm-locked .cm-space-ic{flex:0 0 3rem;height:3rem;font-size:1.5rem}
+.cm-locked h2{margin:0 0 .35rem;font-size:1.25rem}
+.cm-locked p{margin:0 0 .8rem;color:var(--muted)}
+.cm-joinfirst{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;justify-content:space-between}
 .cm-quick{display:flex;align-items:center;gap:.6rem;padding:.6rem .7rem;margin-bottom:1rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--card)}
 .cm-quick input{flex:1;min-width:0;margin:0;border-radius:999px}
 .cm-quick button{flex:0 0 auto;white-space:nowrap}
@@ -1468,3 +1536,34 @@ details.cm-more.small summary{font-weight:500;color:var(--muted)}
 .cm-emo span{display:grid;place-items:center;width:2.3rem;height:2.3rem;border:1px solid var(--line);border-radius:8px;font-size:1.15rem}
 .cm-emo input:checked + span{border-color:var(--teal);background:var(--teal-soft)}
 .cm-emo input:focus-visible + span{outline:2px solid var(--teal);outline-offset:2px}
+
+/* challenges and their badges (js/badge.js): the medal in lists, the whole badge (A6 portrait) on its page */
+.medal{display:block;width:5.5rem;height:auto}
+.ch-medal{flex:0 0 auto}
+.ch-medal.off{filter:grayscale(1);opacity:.45}
+a.ch-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:.5rem}
+.ch-card h3{margin:.2rem 0 0;overflow-wrap:anywhere}
+.ch-card p{margin:0}
+.ch-card .tags{justify-content:center}
+.ch-card .ch-state{margin-top:auto}
+.ch-start{display:flex;flex-wrap:wrap;align-items:center;gap:1.2rem 1.8rem;max-width:48rem}
+.ch-start>div{flex:1 1 16rem}
+.ch-start .medal{width:8rem}
+.ch-win{display:flex;flex-wrap:wrap;align-items:center;gap:1.2rem 1.8rem;margin:1rem 0;border-color:var(--teal)}
+.ch-win>div{flex:1 1 16rem}
+.ch-win h2{margin:0 0 .3rem}
+.ch-win .medal{width:8rem}
+.medals{list-style:none;margin:0 0 1rem;padding:0;display:flex;flex-wrap:wrap;gap:1rem}
+.medals a{display:flex;flex-direction:column;align-items:center;gap:.45rem;width:8rem;text-align:center;font-size:.9rem;font-weight:600;line-height:1.25;color:var(--ink);text-decoration:none;overflow-wrap:anywhere}
+.medals a:hover{color:var(--teal)}
+.medals .medal{transition:transform .15s}
+.medals a:hover .medal{transform:translateY(-3px)}
+@media (prefers-reduced-motion:reduce){.medals .medal{transition:none}.medals a:hover .medal{transform:none}}
+.bdg-sheet{width:100%;max-width:24rem;aspect-ratio:105/148;margin:1rem auto 1.4rem;background:#fff;border-radius:6px;box-shadow:0 14px 40px var(--shadow);overflow:hidden}
+.bdg-sheet canvas{display:block;width:100%;height:auto}
+@media print{
+  .bdg-sheet{width:105mm;max-width:none;height:148mm;aspect-ratio:auto;margin:0 auto;border-radius:0;box-shadow:none;break-inside:avoid}
+  body:has(.bdg-sheet) main.wrap{padding:0;margin:0;max-width:none}
+  body:has(.bdg-sheet){min-height:0;display:block}
+  body:has(.bdg-sheet) #app{min-height:0}
+}

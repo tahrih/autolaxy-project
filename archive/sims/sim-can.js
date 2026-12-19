@@ -11,7 +11,7 @@
 
   function freshState(){
     return {
-      running:true, speed:0.25, t:0, busFreeAt:0, noise:0, showArb:true,
+      running:false, speed:0.25, t:0, busFreeAt:0, noise:0, showArb:true,
       nodes:{
         ECM:{ name:"Engine Control Unit", x:150, on:true, tec:0, rec:0 },
         BCM:{ name:"Body Control Module", x:400, on:true, tec:0, rec:0 },
@@ -242,7 +242,7 @@
 
   function syncControls(){
     const $ = id => root.querySelector("#"+id);
-    $("cRun").textContent = S.running ? "⏸ Pause" : "▶ Run";
+    $("cRun").textContent = S.running ? "⏸ Pause" : "▶ Start";
     $("cSpeed").value = String(S.speed);
     $("cArb").checked = S.showArb;
     const eng = S.msgs[0], spd = S.msgs[1], body = S.msgs[2];

@@ -1,7 +1,8 @@
 /* AXRich: rich lesson content for admin-made courses.
    - clean(html): allow-list sanitizer. Everything shown to learners passes through it.
    - render(el): draws what lessons store as data: charts (<figure class="ax-chart" data-chart="{…}">),
-     videos (ax-video / data-video) and PDF documents (ax-file / data-file). renderCharts(el) draws only the charts.
+     videos (ax-video / data-video), PDF documents and interactive HTML files (ax-file / data-file, the url's extension
+     says which: an HTML file runs in a sandboxed frame, like the simulators). renderCharts(el) draws only the charts.
    - fromMarkdown(text): the small markdown subset used by older plain-text lessons.
    - editor(host, html, opts): the Word-style editor used in the admin site. */
 window.AXRich = (function(){
@@ -53,7 +54,8 @@ window.AXRich = (function(){
     }
     return null;
   }
-  /* Size and place of a video, PDF or chart, chosen in the editor: w = width in %, align, h = height of a PDF in px. */
+  /* Size and place of a video, PDF, HTML file or chart, chosen in the editor: w = width in %, align, h = height of a PDF
+     or HTML file in px (none: a PDF gets the default height, an HTML file fits its content). */
   function okSize(from, out){
     const w = Math.round(Number(from.w)), h = Math.round(Number(from.h));
     if (w >= 20 && w < 100) out.w = w;
@@ -70,7 +72,7 @@ window.AXRich = (function(){
     return okSize(v, out);
   }
   function okFile(f){
-    if (!/^\/uploads\/[\w.-]+\.pdf$/.test(String(f.url || ""))) return null;
+    if (!/^\/uploads\/[\w.-]+\.(pdf|html)$/.test(String(f.url || ""))) return null;   // same rule as _figure in server/pages.py
     return okSize(f, { url:f.url, title:String(f.title || "").slice(0, 120), size:Math.max(0, Math.floor(Number(f.size)) || 0) });
   }
   const readJson = s => { try { return JSON.parse(s) || {}; } catch(e){ return {}; } };
@@ -229,6 +231,8 @@ window.AXRich = (function(){
     d.w ? fig.style.setProperty("--w", d.w + "%") : fig.style.removeProperty("--w");
     d.h ? fig.style.setProperty("--h", d.h + "px") : fig.style.removeProperty("--h");
     if (d.align) fig.dataset.align = d.align; else delete fig.dataset.align;
+    const f = fig.querySelector("iframe.axh-frame");   // an HTML file: a height chosen in the editor, or its content's
+    if (f) f.style.height = !d.h && f.dataset.fit ? f.dataset.fit + "px" : "";
   }
   /* The same figure is not drawn twice: drawing again would reload its player. */
   const drawn = (fig, d, editing) => { fit(fig, d); const key = [JSON.stringify({ ...d, w:0, h:0, align:0 }), !!editing, document.documentElement.lang].join("|");
@@ -241,9 +245,42 @@ window.AXRich = (function(){
     fig.innerHTML = `<iframe class="axv-box" title="${esc(v.title || T("Video"))}" loading="lazy" allow="fullscreen; picture-in-picture; encrypted-media" allowfullscreen
       referrerpolicy="strict-origin-when-cross-origin" src="${esc(embedUrl(v))}"></iframe>${cap ? `<figcaption>${cap}</figcaption>` : ""}`;
   }
+  /* An interactive HTML file (a graph, a histogram, a small simulation…) made by the admin. It runs in a sandboxed frame,
+     in an origin of its own, like the simulators: it never sees the learner's account (server.py sends it with the same
+     sandbox, also when it is opened directly). js/sim-frame.js, added by the server, reports its height (the frame
+     fits it unless the editor set one), gives it the language and theme, and keeps localStorage in memory. */
+  const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";   // = SIM_SANDBOX in server.py
+  const isHtml = d => /\.html$/.test(d.url);
+  const theme = () => window.AXTheme ? AXTheme.get() : "dark";
+  const htmlSrc = d => `${d.url}?lang=${encodeURIComponent(document.documentElement.lang || "en")}&theme=${theme()}`;
+  function drawHtml(fig, d, editing){
+    const name = d.title || T("Interactive content");
+    fig.classList.add("ax-html");
+    fig.innerHTML = `<iframe class="axh-frame" title="${esc(name)}" loading="lazy" sandbox="${SANDBOX}" allow="fullscreen" allowfullscreen
+        referrerpolicy="same-origin" src="${esc(htmlSrc(d))}"></iframe>
+      ${editing ? "" : `<figcaption>${d.title ? `<b>${esc(d.title)}</b>` : ""}<span class="axh-btns">
+        <button type="button" class="ghost small" data-axh="full">⛶ ${esc(T("Full screen"))}</button>
+        <a class="btn ghost small" href="${esc(htmlSrc(d))}" target="_blank" rel="noopener">${esc(T("Open in a new tab"))} ↗</a></span></figcaption>`}`;
+    fit(fig, d);
+    const b = fig.querySelector('[data-axh="full"]'), f = fig.querySelector("iframe");
+    if (b) b.onclick = () => { if (f.requestFullscreen) f.requestFullscreen().catch(() => window.open(htmlSrc(d), "_blank", "noopener")); else window.open(htmlSrc(d), "_blank", "noopener"); };
+  }
+  if (!window.__axHtmlFrames){
+    window.__axHtmlFrames = true;
+    const frames = () => document.querySelectorAll("figure.ax-file iframe.axh-frame");
+    addEventListener("message", e => {
+      const m = e.data; if (!m || m.autolaxy !== "height") return;
+      const f = [...frames()].find(x => x.contentWindow === e.source); if (!f) return;
+      const h = Math.round(+m.height); if (!(h > 0)) return;
+      f.dataset.fit = Math.min(Math.max(h, 120), 3000);                                    // a page made of 100vh would grow forever
+      const fig = f.closest("figure"); fit(fig, okSize(readJson(fig.getAttribute("data-file")), { url:"x" }));
+    });
+    addEventListener("ax-theme", () => frames().forEach(f => { if (f.contentWindow) f.contentWindow.postMessage({ autolaxy:"theme", theme:theme() }, "*"); }));
+  }
   /* The document is open inside the lesson. Most phones cannot show a PDF in a page: they get the buttons only. */
   function drawFile(fig, editing){
     const d = okFile(readJson(fig.getAttribute("data-file"))); if (!d || drawn(fig, d, editing)) return;
+    if (isHtml(d)) return drawHtml(fig, d, editing);
     const name = d.title || T("PDF document"), save = name.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\.pdf$/i, "") + ".pdf";
     const inline = navigator.pdfViewerEnabled !== false;
     const show = () => { const f = document.createElement("iframe"); f.title = name; f.loading = "lazy"; f.src = d.url + "#navpanes=0&view=FitH"; fig.appendChild(f); };
@@ -292,13 +329,14 @@ window.AXRich = (function(){
             <button type="button" data-c="outdent" title="Decrease indent">⇤</button><button type="button" data-c="indent" title="Increase indent">⇥</button></span>
           <span class="rte-grp"><button type="button" data-x="link" title="Link">🔗</button><button type="button" data-x="image" title="Insert image">🖼 Image</button>
             <button type="button" data-x="video" title="Insert a YouTube or Vimeo video">▶ Video</button><button type="button" data-x="pdf" title="Insert a PDF document">📄 PDF</button>
+            <button type="button" data-x="html" title="Insert an interactive HTML file: a graph, a histogram, a small simulation…">🧩 HTML</button>
             <button type="button" data-x="table" title="Insert table">▦ Table</button><button type="button" data-x="chart" title="Insert chart">📊 Chart</button>
             <button type="button" data-c="insertHorizontalRule" title="Horizontal line">―</button><button type="button" data-c="removeFormat" title="Clear formatting">⌫ Clear</button></span>
           <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden data-file>
         </div>
         <div class="rte-ctx" hidden></div>
         <div class="rte-doc lesson-body rich" contenteditable="true" spellcheck="true" aria-label="Lesson content" role="textbox" aria-multiline="true"></div>
-        <div class="rte-foot"><span data-wc></span><span class="muted">Tip: paste from Word keeps headings, bold, lists and tables. Drag images and PDF files in.</span></div>
+        <div class="rte-foot"><span data-wc></span><span class="muted">Tip: paste from Word keeps headings, bold, lists and tables. Drag images, PDF and HTML files in.</span></div>
       </div>`;
     host.innerHTML = ui;
     const root = host.querySelector(".rte"), doc = root.querySelector(".rte-doc"), ctx = root.querySelector(".rte-ctx");
@@ -431,11 +469,51 @@ window.AXRich = (function(){
       });
     root.querySelector('[data-x="pdf"]').onmousedown = e => e.preventDefault();
     root.querySelector('[data-x="pdf"]').onclick = () => { save(); pdfDialog(null, f => uploadPdf(f.pfile.files[0], f.ptitle.value.trim())); };
+
+    // ---- interactive HTML files: one file with its own styles and scripts, run in a sandboxed frame (drawHtml)
+    const MAX_HTML = 10 * 1024 * 1024;   // = MAX_LESSON_HTML in server/datastore.py
+    const isHtmlFile = f => /^text\/html$/.test(f.type) || /\.html?$/i.test(f.name);
+    const htmlName = n => n.replace(/\.html?$/i, "").replace(/[_-]+/g, " ").slice(0, 120);
+    const uploadHtml = async (file, title, onUrl) => {
+      if (!opts.upload) return;
+      if (file.size > MAX_HTML) return alert("The HTML file is larger than 10 MB.");
+      if (window.toast) toast("Uploading the HTML file…");
+      try {
+        const url = await opts.upload(new File([file], file.name, { type:"text/html" }));   // text/html: the server stores it as an HTML file
+        if (onUrl) onUrl(url, file.size); else insertFigure("file", { url, title:title ?? htmlName(file.name), size:file.size });
+        if (window.toast) toast("HTML file added");
+      } catch(e){
+        // a server started before HTML files existed answers that only images and PDFs are allowed
+        alert(/images and PDF files can be uploaded/.test(e.message)
+          ? "The server is running an older version that cannot store HTML files yet. Restart it (stop npm run dev with Ctrl+C, then start it again) and upload the file again."
+          : e.message);
+      }
+    };
+    const htmlDialog = (d, onSave) => dialog(`<h3>${d ? "Edit HTML file" : "Insert an interactive HTML file"}</h3>
+        <label>${d ? "Replace the file (optional)" : "HTML file (up to 10 MB)"}<input type="file" name="hfile" accept=".html,.htm,text/html" ${d ? "" : "required"}></label>
+        <p class="small muted" style="margin:.3rem 0 .8rem">One file with its styles, scripts and data inside it (pictures and libraries can also come from https:// addresses).
+          It runs inside the lesson in a safe frame: its scripts work, but it cannot see the learner's account. The frame fits its content unless you set a height.
+          It can read <span class="mono">AUTOLAXY.lang</span> and <span class="mono">AUTOLAXY.theme</span> (see assets/simulator-starter.html).</p>
+        <label>Title shown to learners (optional)<input name="htitle" maxlength="120" value="${d ? esc(d.title) : ""}" placeholder="e.g. Battery temperature histogram"></label>`,
+      onSave, d ? "Update" : "Insert HTML", f => {
+        f.hfile.onchange = () => {
+          const x = f.hfile.files[0];
+          f.hfile.setCustomValidity(!x || isHtmlFile(x) ? (x && x.size > MAX_HTML ? "The HTML file is larger than 10 MB." : "") : "Choose an HTML file (.html).");
+          if (x && !f.htitle.value && !d) f.htitle.value = htmlName(x.name);
+        };
+      });
+    root.querySelector('[data-x="html"]').onmousedown = e => e.preventDefault();
+    root.querySelector('[data-x="html"]').onclick = () => { save(); htmlDialog(null, f => uploadHtml(f.hfile.files[0], f.htitle.value.trim())); };
     const editFigure = f => {
       if (f.matches(".ax-chart")) return editChart(f);
       const kind = f.matches(".ax-video") ? "video" : "file", old = readJson(f.getAttribute("data-" + kind));
       const put = d => { f.setAttribute("data-" + kind, JSON.stringify(okSize(old, { ...d }))); renderMedia(doc, true); fire(); showCtx(); };   // keeps its size and place
-      if (kind === "video") videoDialog(old, put); else pdfDialog(old, x => put({ ...old, title:x.ptitle.value.trim() }));
+      if (kind === "video") videoDialog(old, put);
+      else if (/\.html$/.test(old.url || "")) htmlDialog(old, x => {
+        const title = x.htitle.value.trim(), file = x.hfile.files[0];
+        if (file) uploadHtml(file, title, (url, size) => put({ ...old, url, size, title })); else put({ ...old, title });
+      });
+      else pdfDialog(old, x => put({ ...old, title:x.ptitle.value.trim() }));
     };
 
     // ---- moving a video, PDF or chart: drag it, or use the buttons of the context bar
@@ -485,11 +563,11 @@ window.AXRich = (function(){
 
     doc.addEventListener("dragover", e => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
     doc.addEventListener("drop", e => {
-      const all = [...(e.dataTransfer && e.dataTransfer.files || [])], files = all.filter(f => f.type.startsWith("image/")), pdfs = all.filter(isPdf);
+      const all = [...(e.dataTransfer && e.dataTransfer.files || [])], files = all.filter(f => f.type.startsWith("image/")), pdfs = all.filter(isPdf), htmls = all.filter(isHtmlFile);
       if (all.length) e.preventDefault();   // otherwise the browser would leave the editor and open the file
-      if (pdfs.length){
+      if (pdfs.length || htmls.length){
         const r = document.caretRangeFromPoint && document.caretRangeFromPoint(e.clientX, e.clientY); if (r) range = r;
-        pdfs.forEach(f => uploadPdf(f));
+        pdfs.forEach(f => uploadPdf(f)); htmls.forEach(f => uploadHtml(f));
       }
       if (!files.length) return;
       e.preventDefault();
@@ -789,10 +867,10 @@ window.AXRich = (function(){
           <button type="button" class="ghost small" data-ch="up" title="Move up">↑ Move up</button><button type="button" class="ghost small" data-ch="down" title="Move down">↓ Move down</button>
           <button type="button" class="ghost small" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size. </span>`;
       } else if (selected && selected.matches("figure.ax-video, figure.ax-file")){
-        const video = selected.matches(".ax-video"), d = readJson(selected.getAttribute(video ? "data-video" : "data-file"));
-        h = `<b>${video ? "Video" : "PDF"}</b> <button type="button" class="small" data-ch="edit">${video ? "Edit…" : "Edit title…"}</button>
+        const video = selected.matches(".ax-video"), d = readJson(selected.getAttribute(video ? "data-video" : "data-file")), web = !video && /\.html$/.test(d.url || "");
+        h = `<b>${video ? "Video" : web ? "HTML file" : "PDF"}</b> <button type="button" class="small" data-ch="edit">${video || web ? "Edit…" : "Edit title…"}</button>
           <a class="btn ghost small" href="${esc(video ? watchUrl(d) : d.url)}" target="_blank" rel="noopener">Open ↗</a> ${size} ${where()}
-          ${!video && pdfHeight(selected) ? `<span class="rte-set">Height: <input type="number" data-hn min="200" max="1600" step="20" value="${pdfHeight(selected)}" aria-label="Height in pixels"> px ${btn("h0", 1, "Automatic", !d.h)}</span>` : ""}
+          ${!video && pdfHeight(selected) ? `<span class="rte-set">Height: <input type="number" data-hn min="200" max="1600" step="20" value="${pdfHeight(selected)}" aria-label="Height in pixels"> px ${btn("h0", 1, web ? "Fit the content" : "Automatic", !d.h)}</span>` : ""}
           <button type="button" class="ghost small" data-ch="up" title="Move up">↑ Move up</button><button type="button" class="ghost small" data-ch="down" title="Move down">↓ Move down</button>
           <button type="button" class="ghost small" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size.</span>`;
       } else if (cell){

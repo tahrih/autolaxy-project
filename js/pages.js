@@ -131,7 +131,7 @@
       reply: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8V4.5L3.5 11 10 17.5V14c4.6 0 7.8 1.4 10.5 5-1-5.2-4-10.2-10.5-11z"/></svg>`,
     };
 
-    const composer = (kind, to) => me && me.registered ? `
+    const composer = (kind, to) => me && me.registered && !me.readOnly ? `
       <form class="cm-form" data-kind="${kind}">${avatar(me.name)}
         <div class="cm-field">
           ${to ? `<p class="cm-to-line"><span>${T("Replying to")}</span> <b translate="no">${esc(to)}</b></p>` : ""}
@@ -170,6 +170,7 @@
       if (link) link.textContent = !data.count ? T("Comment") : data.count === 1 ? T("1 comment") : T("{0} comments", data.count);
       const top = !me || !me.user ? `<div class="cm-login"><p>${T("Log in to comment, reply and like comments.")}</p><a class="btn small" href="/#/profile" data-login>${T("Log in")}</a></div>`
         : !me.registered ? `<div class="cm-login"><p>${T("Finish creating your account to comment.")}</p><a class="btn small" href="/#/profile" data-login>${T("Finish my account")}</a></div>`
+        : me.readOnly ? `<div class="cm-login"><p>${T("Your account can only read: you can learn, but not post, comment, like or review.")}</p></div>`   // given by the admins
         : composer("new");
       const list = data.comments.slice(0, shown);
       comBox.innerHTML = top + (!data.comments.length ? `<p class="cm-empty">${T("No comments yet. Start the conversation.")}</p>`
@@ -199,6 +200,9 @@
       if (b.matches("[data-login]")){ sessionStorage.setItem("ax_return", JSON.stringify({ to: location.pathname + "#comments", t: Date.now() })); return; }
       if (b.matches("[data-more]")){ shown += PAGE; draw(); return; }
       if (b.matches("[data-cancel]")){ replyTo = null; draw(); return; }
+      if (b.matches("[data-reply]") || b.matches("[data-like]")){
+        if (me && me.readOnly){ comBox.querySelector(".cm-login").scrollIntoView({ block:"center", behavior:"smooth" }); return; }   // reads only
+      }
       if (b.matches("[data-reply]")){
         if (!me || !me.user || !me.registered){ comBox.querySelector(".cm-login").scrollIntoView({ block:"center", behavior:"smooth" }); return; }
         replyTo = { id:b.dataset.reply, name:b.dataset.name }; draw();
@@ -245,7 +249,7 @@
     window.addEventListener("ax-lang", () => { if (data) draw(); });
 
     meP.then(m => {
-      me = m && m.user ? { user:m.user, registered:!!m.registered, name:(m.profile && m.profile.name) || m.user.name || m.user.email } : null;
+      me = m && m.user ? { user:m.user, registered:!!m.registered, readOnly:!!m.readOnly, name:(m.profile && m.profile.name) || m.user.name || m.user.email } : null;
       load();
     });
     if (location.hash === "#comments") setTimeout(() => $("comments").scrollIntoView(), 300);
@@ -255,7 +259,7 @@
     if (!me.user){ if (window.AXUserMenu){ AXUserMenu.set(null); fit(); } return; }   // signed out: Sign in, Get started
     const name = (me.profile && me.profile.name) || me.user.name || "";
     // the account button and its menu (js/usermenu.js); the points are only known on the platform's own pages
-    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, admin:!!me.admin, member:!!(me.profile || me.admin) });
+    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, admin:!!me.admin, staff:!!(me.admin || (me.editor || []).length), member:!!(me.profile || me.admin) });
     fit();
     if (form){ form.ctName.value = form.ctName.value || name; form.ctMail.value = form.ctMail.value || me.user.email; }
   }).catch(() => {});

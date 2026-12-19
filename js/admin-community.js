@@ -10,7 +10,9 @@ window.AdminCommunity = (function(){
   const WHY = { link:["🔗", "Contains a link"], words:["🤬", "Banned words"], new:["🆕", "First post of a new member"], reports:["⚑", "Hidden after reports"] };
   const REASON = { offensive:"Offensive language", spam:"Spam / advertising", harassment:"Harassment", misinformation:"False information", offtopic:"Off-topic", other:"Other" };
   const KIND = { question:"❓ Question", discussion:"💬 Discussion", news:"📰 News & updates", resource:"📎 Resource", project:"🚀 Project", announcement:"📣 Announcement" };
-  const POST = { all:"Every member", members:"Members who joined", admins:"Admins only" };
+  // only the members who joined a community post in it (server/community.py _may_post_in); "members" is the old name of "all"
+  const POST = { all:"Members who joined", admins:"Admins only" };
+  const postOf = s => s.post === "admins" ? "admins" : "all";
   const COLORS = ["Teal", "Blue", "Amber", "Green", "Violet", "Red", "Pink", "Orange", "Indigo", "Cyan"];   // classes cc0…cc9 (style.css)
   const LANGS = [["es", "Español"], ["fr", "Français"], ["de", "Deutsch"]];
   const ago = t => {
@@ -165,10 +167,10 @@ window.AdminCommunity = (function(){
             <button type="button" class="ghost danger-text" data-del="${esc(s.id)}">Decline</button></div></div>`).join("")}` : ""}
       <div class="row nw-bar"><button type="button" id="cmNewSpace">＋ New community</button><span class="small muted">The order here is the order on the Community page.</span></div>
       <div class="card" style="padding:.4rem"><div class="table-wrap"><table>
-        <tr><th></th><th>Community</th><th>Who can post</th><th>Posts</th><th>Members</th><th>Status</th><th></th></tr>
+        <tr><th></th><th>Community</th><th>Who can post</th><th>Who can read</th><th>Posts</th><th>Members</th><th>Status</th><th></th></tr>
         ${rest.map((s, i) => `<tr data-s="${esc(s.id)}"><td style="white-space:nowrap">${s.builtin ? "" : `<button type="button" class="ghost small" data-up ${i && !rest[i - 1].builtin ? "" : "disabled"} aria-label="Up">↑</button><button type="button" class="ghost small" data-down ${i < rest.length - 1 ? "" : "disabled"} aria-label="Down">↓</button>`}</td>
           <td><span class="cma-ic sm cc${s.color % 10}">${esc(s.icon)}</span> <b>${esc(s.name)}</b><br><span class="small muted">${esc(s.desc)}</span></td>
-          <td class="small">${POST[s.post]}</td><td class="small">${s.threads}${s.pending ? ` <span class="tag warn">${s.pending} waiting</span>` : ""}</td><td class="small">${s.builtin ? "Everyone" : s.members}</td>
+          <td class="small">${POST[postOf(s)]}</td><td class="small">${s.builtin || s.open ? "Everyone" : "🔒 Members only"}</td><td class="small">${s.threads}${s.pending ? ` <span class="tag warn">${s.pending} waiting</span>` : ""}</td><td class="small">${s.builtin ? "Everyone" : s.members}</td>
           <td>${s.status === "active" ? `<span class="tag free">Open</span>` : `<span class="tag">Closed</span>`}${s.builtin ? ` <span class="tag" title="Every member belongs to it and cannot leave it; only admins post in it; it cannot be changed, closed or deleted">Built in</span>` : ""}</td>
           <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/space/${esc(s.id)}" target="_blank" rel="noopener">View ↗</a>
             ${s.builtin ? "" : `<button type="button" class="ghost small" data-edit="${esc(s.id)}">Edit</button>
@@ -176,7 +178,7 @@ window.AdminCommunity = (function(){
             <button type="button" class="ghost small danger-text" data-del="${esc(s.id)}">Delete</button>`}</td></tr>`).join("")}
       </table></div></div>
       <p class="small muted">A closed community stays readable, but nobody can post or answer in it.</p>`;
-    $("cmNewSpace").onclick = () => { editing = { id:"", icon:"💬", name:"", desc:"", texts:{}, color:0, post:"all", rules:"", isNew:true }; drawSpaceEditor(); };
+    $("cmNewSpace").onclick = () => { editing = { id:"", icon:"💬", name:"", desc:"", texts:{}, color:0, post:"all", open:true, rules:"", isNew:true }; drawSpaceEditor(); };
     el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => { editing = JSON.parse(JSON.stringify(data.spaces.find(s => s.id === b.dataset.edit))); drawSpaceEditor(); });
     el.querySelectorAll("[data-open]").forEach(b => b.onclick = () => call({ action:"spaceStatus", id:b.dataset.open, status:"active" }, "The community is open; its author was told"));
     el.querySelectorAll("[data-arch]").forEach(b => { const s = data.spaces.find(x => x.id === b.dataset.arch);
@@ -209,7 +211,9 @@ window.AdminCommunity = (function(){
         <div class="cma-f"><label for="spId">Address</label><input id="spId" name="id" required pattern="[a-z0-9-]{2,40}" value="${esc(s.id)}" class="mono" placeholder="motorsport">
           <span class="small muted">/#/space/<span id="spSlug">${esc(s.id)}</span></span></div>
         <div class="cma-f"><label for="spDesc">Short description (English)</label><input id="spDesc" name="desc" maxlength="240" value="${esc(s.desc)}" placeholder="One sentence: what members talk about here"></div>
-        <div class="cma-f"><label for="spPost">Who can post</label><select id="spPost" name="post">${Object.entries(POST).map(([k, t]) => `<option value="${k}" ${s.post === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+        <div class="cma-f"><label for="spPost">Who can post</label><select id="spPost" name="post">${Object.entries(POST).map(([k, t]) => `<option value="${k}" ${postOf(s) === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+        <div class="cma-f wide"><label class="cma-check"><input type="checkbox" name="open" ${s.open !== false ? "checked" : ""}> Members who did not join can read its posts</label>
+          <span class="small muted">Unticked: only its members read its posts; the others see its name and the Join button. Members always join before they post or answer.</span></div>
         <fieldset class="cma-f wide cma-colors"><legend>Color</legend>
           <div class="cma-color-list">${COLORS.map((c, i) => `<label class="cc${i}"><input type="radio" name="color" value="${i}" ${s.color % 10 === i ? "checked" : ""}><span class="cma-sw" aria-hidden="true"></span>${c}</label>`).join("")}</div></fieldset>
         <fieldset class="cma-f wide cma-emo"><legend>Emoji</legend>
@@ -237,7 +241,7 @@ window.AdminCommunity = (function(){
       e.preventDefault();
       const v = n => f.elements[n].value.trim();
       const texts = {}; LANGS.forEach(([l]) => { if (v("n_" + l) || v("d_" + l)) texts[l] = { name:v("n_" + l), desc:v("d_" + l) }; });
-      const space = { id:v("id"), icon:v("icon"), name:v("name"), desc:v("desc"), color:+v("color"), post:v("post"), rules:f.elements.rules.value.trim(), texts };
+      const space = { id:v("id"), icon:v("icon"), name:v("name"), desc:v("desc"), color:+v("color"), post:v("post"), open:f.elements.open.checked, rules:f.elements.rules.value.trim(), texts };
       const ok = await call({ action:"space", space, originalId:s.isNew ? null : s.id }, "Saved");
       if (ok){ editing = null; draw(); }
     };

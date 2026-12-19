@@ -10,6 +10,7 @@
     progress:{},            // courseId -> {lessons:{}, quizzes:{}, chapters:{}, exam:null, certifiedAt:null, cert:"AX-…", tries:{quizKey|"exam": [ms…]}, lang}
                             // one record for all the language versions of a course; lang: the version used last
     challenges:{},          // challengeId -> best score
+    earned:[],              // the badges of the challenges passed, given by the server (server/challenges.py): [{id, t, icon, color, titles}]
     flags:{},               // misc achievements; flags.posts counts forum posts
     notes:{},               // "<course key>|<chapter>-<lesson>" -> {t, text}   private notes
     bookmarks:{},           // same keys -> {t, on}; a course id alone = a favorite course
@@ -71,7 +72,7 @@
     pointsDelta:pendingPoints, ...extra });
   function adopt(s){
     const mine = state.progress;
-    ["progress", "challenges", "flags", "notes", "bookmarks", "roadmap", "plan"].forEach(k => { state[k] = s[k] ?? blank()[k]; });
+    ["progress", "challenges", "flags", "notes", "bookmarks", "roadmap", "plan", "earned"].forEach(k => { state[k] = s[k] ?? blank()[k]; });
     // The open lesson or quiz page holds its course's progress object: that same object is updated, never replaced,
     // otherwise what the learner does next on the page would be written to a copy nobody saves.
     Object.keys(mine).forEach(k => { state.progress[k] = Object.assign(mine[k], state.progress[k]); });
@@ -146,6 +147,10 @@
     forget(email){ try { localStorage.removeItem("autolaxy:v1:" + email); } catch(e){} },
     account: () => account,
     isAdmin: () => !!(account && account.admin),
+    // given by the admins (server/roles.py): read only (learns, posts nothing), or editor of parts of the admin site
+    readOnly: () => !!(account && account.readOnly),
+    canEdit: right => !!(account && (account.admin || (account.editor || []).includes(right))),
+    isStaff: () => !!(account && (account.admin || (account.editor || []).length)),
     hasFullAccess: () => !!(account && account.fullAccess),
     isPremium: () => S.hasFullAccess() || state.plan === "premium" || state.plan === "pro",
     addPoints(n, why){

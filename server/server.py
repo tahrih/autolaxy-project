@@ -21,9 +21,12 @@ import datastore as ds  # noqa: E402
 import pages  # noqa: E402
 import news  # noqa: E402
 import sims  # noqa: E402
+import challenges  # noqa: E402
 import community  # noqa: E402
 import supa  # noqa: E402
 import social  # noqa: E402
+import admins as admins_mod  # noqa: E402
+import roles  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -46,7 +49,7 @@ hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memo
 # Rate limits: (requests, seconds). Stops guessing coupon codes, sign-in floods and spam.
 LIMITS = {
     "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "login": (10, 600), "state": (240, 60),
-    "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "verify": (60, 60),
+    "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "challenge": (60, 600), "verify": (60, 60),
     "account": (10, 600), "contact": (5, 3600), "report": (20, 3600), "apikey": (300, 600), "apibad": (20, 600),
 }
 
@@ -71,7 +74,9 @@ def load_config():
         print("Created server/config.json from config.example.json")
     with open(CONFIG_PATH, encoding="utf-8") as f:
         cfg = json.load(f)
-    cfg["admins"] = [e.strip().lower() for e in cfg.get("admins", []) if e.strip()]
+    # admins are kept as hashes (server/admins.py): cfg["admins"] answers `email in admins` and holds no address
+    cfg["admins"] = admins_mod.load(CONFIG_PATH, cfg)
+    cfg.pop("admin_hashes", None)
     return cfg
 
 
@@ -79,7 +84,7 @@ def load_config():
 class Handler(SimpleHTTPRequestHandler):
     server_version = "Autolaxy/1.0"
     # Windows takes file types from the registry, where another program may have changed the one for PDFs.
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".pdf": "application/pdf"}
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".pdf": "application/pdf", ".svg": "image/svg+xml"}
 
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
@@ -181,7 +186,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path in ("/", "/index.html"):
             text = pages.render_home()
         elif m and m.group(1) not in pages.RESERVED:
-            text = pages.render(m.group(1), drafts=self.me_email() in self.cfg()["admins"])
+            text = pages.render(m.group(1), drafts=self.me_email() in self.cfg()["admins"])   # information pages: admins only
         else:
             return False
         if text is None:
@@ -211,7 +216,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif path == "/news/feed.xml":
             body, ctype = news.rss(base), "application/rss+xml; charset=utf-8"
         elif m:
-            body, ctype = news.render_article(m.group(1), base, self.me_email() in self.cfg()["admins"]), "text/html; charset=utf-8"
+            body, ctype = news.render_article(m.group(1), base, self.can_edit("news")), "text/html; charset=utf-8"
             if body is None:
                 self.send_error(404)
                 return True
@@ -232,12 +237,12 @@ class Handler(SimpleHTTPRequestHandler):
         for members with full access or a Premium/Pro plan."""
         s = sims.get(sid)
         email = self.registered()
-        admin = email in self.cfg()["admins"]
+        admin = email in self.cfg()["admins"] or self.can_edit("sims")   # editors of simulators preview hidden ones too
         if not s or not (s.get("published") or admin):
             return self.send_error(404)
         if not email:   # members only
             return self.send_html(SIM_SIGN_IN, 401)
-        if not s.get("free") and not admin and not self.premium(email):
+        if not s.get("free") and not admin and not self.premium(email):   # (admin here: anyone who may edit it)
             return self.send_html(SIM_LOCKED, 403)
         q = self.query()
         text = sims.page(s, q.get("lang", "en"), q.get("theme", "dark"), q.get("file"))
@@ -291,7 +296,9 @@ class Handler(SimpleHTTPRequestHandler):
         ds.touch_user(u)
         admins = self.cfg()["admins"]
         prof = ds.profile(u["email"])
-        return {"user": u, "admin": u["email"] in admins, "registered": prof is not None, "profile": prof,
+        admin = u["email"] in admins
+        r = roles.role_of(u["email"])   # given by the admins (server/roles.py); an admin has every right anyway
+        return {"user": u, "admin": admin, "registered": prof is not None, "profile": prof, "readOnly": not admin and r["role"] == "reader", "editor": [] if admin else r["rights"],
                 **ds.access_info(u["email"], admins)}
 
     def start_session(self, user):
@@ -305,15 +312,44 @@ class Handler(SimpleHTTPRequestHandler):
             ds.save_sessions(sessions)
         return self.cookie("ax_sid", sid, SESSION_TTL)
 
+    def delete_member(self, email):
+        """Deletes an account and its personal data (the member themselves, or an admin: Users & access). True when the
+        Supabase sign-in was removed too (it needs service_role_key in config.json)."""
+        gone = supa.delete_user(self.cfg(), ds.user_record(email).get("sbid"))
+        ds.delete_account(email)
+        challenges.forget(email)
+        community.forget(email)
+        roles.forget(email)
+        self.drop_sessions(email)
+        return gone
+
     def drop_sessions(self, email):
         with lock:
             for k in [k for k, v in sessions.items() if v["user"]["email"] == email]:
                 del sessions[k]
             ds.save_sessions(sessions)
 
+    @staticmethod
+    def state(email):
+        """The member's learner state, with the badges of the challenges they passed (server/challenges.py)."""
+        return {**ds.state_for(email), "earned": challenges.badges_for(email)}
+
     def me_email(self):
         _, s = self.session()
         return s["user"]["email"] if s else None
+
+    def can_edit(self, right):
+        """The signed-in person may see the drafts of this part (courses, sims, challenges, news): an admin, or an editor with that
+        right (server/roles.py)."""
+        email = self.me_email()
+        return bool(email and (email in self.cfg()["admins"] or right in roles.editor_rights(email)))
+
+    def read_only(self, email, admin=False):
+        """A member the admins made read-only: sends 403 and returns True (they learn, but post nothing)."""
+        if email and not admin and roles.is_reader(email):
+            self.send_json({"error": roles.READ_ONLY, "readOnly": True}, 403)
+            return True
+        return False
 
     def registered(self):
         """The e-mail of a signed-in visitor who finished creating their account (or an admin), else None. Visitors who
@@ -369,7 +405,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/news":
             return self.send_json({"articles": news.public_list(), "homeCount": news.home_count()})
         if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
-            return self.send_json({"sims": sims.public_list(self.me_email() in self.cfg()["admins"])})
+            return self.send_json({"sims": sims.public_list(self.can_edit("sims"))})
+        if path == "/api/challenges":   # members only, like the Challenges page (those who write them also get the drafts)
+            return self.send_json({"challenges": challenges.public_list(self.can_edit("challenges")) if self.registered() else []})
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
         if m:  # comments of a published article (anyone can read them)
             if self.guarded(news.public_get, m.group(1)) is Ellipsis:
@@ -377,8 +415,8 @@ class Handler(SimpleHTTPRequestHandler):
             me = self.me_email()
             return self.send_json(ds.comments_for(m.group(1), me, me in self.cfg()["admins"]))
         m = re.fullmatch(r"/api/news/([\w-]{1,80})", path)
-        if m:  # admins can open drafts and scheduled articles (preview)
-            a = self.guarded(news.public_get, m.group(1), self.me_email() in self.cfg()["admins"])
+        if m:  # admins (and editors of the news) can open drafts and scheduled articles (preview)
+            a = self.guarded(news.public_get, m.group(1), self.can_edit("news"))
             return None if a is Ellipsis else self.send_json({"article": a})
         if path.startswith("/api/v1/"):
             return self.automation(path)
@@ -399,12 +437,12 @@ class Handler(SimpleHTTPRequestHandler):
             if not email:
                 return
             if path == "/api/state":
-                return self.send_json({"state": ds.state_for(email)})
+                return self.send_json({"state": self.state(email)})
             if path == "/api/notifications":   # replies to and likes of the member's comments (js/notify.js)
                 return self.send_json(ds.notifications(email))
             if self.limited("account", email):
                 return
-            return self.send_json({**ds.export_account(email), **community.export(email)}, extra_headers=[
+            return self.send_json({**ds.export_account(email), **challenges.export(email), **community.export(email), **roles.export(email)}, extra_headers=[
                 ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
         if path.startswith("/api/admin/"):
             return self.admin_get(path)
@@ -415,7 +453,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_sim(m.group(1))
         if self.blocked(path):
             return self.send_error(404)
+        m = ds.UPLOAD_HTML_RE.fullmatch(urllib.parse.unquote(path).lower())
+        if m:
+            return self.send_upload_html(m.group(1))
         return None if self.send_page(path) else super().do_GET()
+
+    def send_upload_html(self, name):
+        """An HTML file of a lesson (js/richtext.js), with js/sim-frame.js added (height, language, theme, storage).
+        end_headers sends it with the sandbox of the simulators: it runs in an origin of its own."""
+        text = ds.upload_html(name)
+        if text is None:
+            return self.send_error(404)
+        return self.send_html(sims.with_frame(text))
 
     def do_HEAD(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -445,6 +494,8 @@ class Handler(SimpleHTTPRequestHandler):
             user = supa.user_from_token(self.cfg(), body.get("token"), str(body.get("method") or ""))
             if not user:
                 return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
+            if body.get("newPassword") is True:   # a new password (the e-mail's link, js/sb.js recover): other devices sign out
+                self.drop_sessions(user["email"])
             return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
         if path == "/auth/login":   # {username, password}: log in by username (js/sb.js signInName); Supabase needs the
             body = self.read_json() or {}   # e-mail address, which stays here (never sent to the browser)
@@ -476,7 +527,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if self.guarded(ds.add_message, body) is Ellipsis else self.send_json({"ok": True})
         if path.startswith("/api/admin/"):
             return self.admin_post(path)
-        if path.startswith(("/api/state", "/api/certificate", "/api/community/", "/api/reviews", "/api/account", "/api/news/", "/api/notifications")):
+        if path.startswith(("/api/state", "/api/certificate", "/api/community/", "/api/reviews", "/api/account", "/api/news/", "/api/notifications", "/api/challenge")):
             return self.member_post(path)
         if path in ("/api/profile", "/api/redeem"):
             _, s = self.session()
@@ -512,7 +563,17 @@ class Handler(SimpleHTTPRequestHandler):
             owner = body.get("account")
             if owner and str(owner).lower() != email.lower():
                 return self.send_json({"error": "Signed in with another account."}, 409)
-            return self.send_json({"state": ds.save_state(email, body)})
+            ds.save_state(email, body, lambda: self.premium(email))
+            if body.get("reset"):   # starts again from zero: the challenge badges too (certificates stay)
+                challenges.forget(email)
+            return self.send_json({"state": self.state(email)})
+        if path == "/api/challenge":   # {id, lang, picks}: graded here, so a badge can only come from a real pass
+            if not self.registered():
+                return self.send_json({"error": "Finish creating your account first."}, 403)
+            if self.limited("challenge", email):
+                return
+            r = g(challenges.grade, email, body.get("id"), str(body.get("lang", "en")), body.get("picks"), self.can_edit("challenges"))
+            return None if r is Ellipsis else self.send_json({**r, "earned": challenges.badges_for(email)})
         if path == "/api/certificate":
             if self.limited("exam", email):
                 return
@@ -534,6 +595,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.community_post(path, email, admin, body)
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments(?:/(\w{1,20})/like)?", path)
         if m:  # a comment or a reply (body: {body, parent}), or a like (given or taken back)
+            if self.read_only(email, admin):
+                return
             aid, cid = m.groups()
             if self.limited("vote" if cid else "comment", email):
                 return
@@ -549,7 +612,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             return self.send_json(ds.read_notifications(email, body.get("read")))
         if path == "/api/reviews":
-            if self.limited("review", email):
+            if self.read_only(email, admin) or self.limited("review", email):
                 return
             if g(ds.save_review, email, body) is Ellipsis:
                 return
@@ -565,10 +628,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if str(body.get("confirm", "")).strip().lower() != email:
                 return self.send_json({"error": "Type your e-mail address to confirm."}, 400)
-            supa.delete_user(self.cfg(), ds.user_record(email).get("sbid"))
-            ds.delete_account(email)
-            community.forget(email)
-            self.drop_sessions(email)
+            self.delete_member(email)
             return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
         return self.send_json({"error": "Not found"}, 404)
 
@@ -617,7 +677,7 @@ class Handler(SimpleHTTPRequestHandler):
         admins = self.cfg()["admins"]
         admin = me in admins
         if path == "/api/community":
-            return self.send_json(community.overview(me, admin, admins))
+            return self.send_json(self.reader_view(community.overview(me, admin, admins), me, admin))
         if path == "/api/community/feed":
             return self.send_json(community.feed(me, admin, admins, self.query()))
         m = re.fullmatch(r"/api/community/(thread|member)/(\w{1,20})", path)
@@ -629,12 +689,21 @@ class Handler(SimpleHTTPRequestHandler):
             r = self.guarded(community.member, m.group(2), me, admin, admins)
         return None if r is Ellipsis else self.send_json(r)
 
+    @staticmethod
+    def reader_view(overview, me, admin):
+        """The community overview of a read-only member: they cannot post (js/app.js shows it like a restriction)."""
+        if me and not admin and roles.is_reader(me) and overview.get("me") is not None:
+            overview["me"]["muted"] = {"until": 0, "reason": "", "readOnly": True}
+        return overview
+
     def community_post(self, path, email, admin, body):
-        """POST /api/community/<action>: post, edit, reply, vote, accept, follow, join, propose, report."""
+        """POST /api/community/<action>: post, edit, reply, vote, accept, follow, join, quiet, propose, report."""
         action = path[len("/api/community/"):]
         bucket = {"post": "post", "edit": "post", "reply": "post", "propose": "post", "report": "report"}.get(action, "vote")
-        if action not in ("post", "edit", "reply", "vote", "accept", "follow", "join", "propose", "report"):
+        if action not in ("post", "edit", "reply", "vote", "accept", "follow", "join", "quiet", "propose", "report"):
             return self.send_json({"error": "Not found"}, 404)
+        if action not in ("follow", "join", "quiet") and self.read_only(email, admin):   # following, joining, muting are private
+            return
         if self.limited(bucket, email):
             return
         admins, g, host = self.cfg()["admins"], self.guarded, self.own_host()
@@ -646,13 +715,16 @@ class Handler(SimpleHTTPRequestHandler):
             return None if r is Ellipsis else self.send_json({"id": r})
         if action == "report":
             return None if g(community.report, email, body, admins) is Ellipsis else self.send_json({"ok": True})
+        if action == "quiet":   # {space, quiet}: no notifications of that community's new posts
+            r = g(community.quiet, email, body)
+            return None if r is Ellipsis else self.send_json({"quiet": r})
         if action == "join":
             if g(community.join, email, body) is Ellipsis:
                 return
-            return self.send_json(community.overview(email, admin, admins))
+            return self.send_json(self.reader_view(community.overview(email, admin, admins), email, admin))
         fn = {"edit": lambda: community.edit(email, admin, body, host), "reply": lambda: community.reply(email, admin, body, host),
-              "vote": lambda: community.vote(email, body), "accept": lambda: community.accept(email, admin, body),
-              "follow": lambda: community.follow(email, body)}[action]
+              "vote": lambda: community.vote(email, body, admin), "accept": lambda: community.accept(email, admin, body),
+              "follow": lambda: community.follow(email, body, admin)}[action]
         r = g(fn)
         if r is Ellipsis:
             return
@@ -725,10 +797,16 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.path.startswith(("/api", "/auth")):
             self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
-        # The site cannot be shown inside another site (clickjacking); lesson PDFs and uploaded simulators can be shown
-        # inside our own pages.
-        own = re.fullmatch(r"/uploads/[\w.-]+\.pdf|/sims/[a-z0-9-]+\.html", self.path.split("?")[0])
+        # The site cannot be shown inside another site (clickjacking); lesson PDFs and HTML files and uploaded simulators
+        # can be shown inside our own pages.
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).replace("\\", "/").lower()
+        own = re.fullmatch(r"/uploads/[\w.-]+\.(pdf|html)|/sims/[a-z0-9-]+\.html", path)
         self.send_header("X-Frame-Options", "SAMEORIGIN" if own else "DENY")
+        # Uploaded files never run in the site's origin, whatever their address (X.HTML, %2E…): the HTML files of
+        # lessons get the sandbox of the simulators, also when opened directly. Not PDFs: browsers do not show a
+        # sandboxed PDF.
+        if path.startswith("/uploads/") and not path.endswith(".pdf"):
+            self.send_header("Content-Security-Policy", SIM_SANDBOX)
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         if self.https():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -742,14 +820,109 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         return True
 
+    # The admin site's calls an editor may use (server/roles.py), with the right each needs (None: any editor).
+    EDITOR_PATHS = {"/api/admin/courses": "courses", "/api/admin/sims": "sims", "/api/admin/challenges": "challenges", "/api/admin/news": "news",
+                    "/api/admin/upload": None, "/api/admin/approvals": None}
+
+    def gate(self, path):
+        """Who calls the admin site: "admin", "editor" (a call their rights allow), or None after a 403."""
+        email = self.me_email()
+        if email and email in self.cfg()["admins"]:
+            return "admin"
+        rights = roles.editor_rights(email) if email else []
+        need = self.EDITOR_PATHS.get(path, False)
+        if rights and need is not False and (need is None or need in rights):
+            return "editor"
+        self.send_json({"error": "Admins only"}, 403)
+        return None
+
     def access_payload(self):
         admins = self.cfg()["admins"]
-        return {"emails": ds.access_list(), "admins": admins, "users": ds.users_for_admin(admins)}
+        users = ds.users_for_admin(admins)
+        given = roles.all_roles()
+        for u in users:   # what the admins allowed each member (read only, editor of…); admins: every right
+            u["access"] = {"role": "admin", "rights": list(roles.RIGHTS)} if u.get("source") == "admin" else given.get(u["email"], roles.role_of(None))
+        # the admins who have signed in (config.json has only their hashes)
+        return {"emails": ds.access_list(), "admins": [u["email"] for u in users if u.get("source") == "admin"], "users": users,
+                "rights": list(roles.RIGHTS)}
+
+    def item_info(self, kind, iid):
+        """(item or None, title, icon) of a course, simulator, challenge or article."""
+        if kind == "course":
+            item = next((c for c in ds.courses(include_drafts=True) if c["id"] == iid), None)
+            v = item and (item["versions"].get("en") or next(iter(item["versions"].values()), {}))
+            return item, (v or {}).get("title", iid), (item or {}).get("icon", "📘")
+        if kind == "challenge":
+            item = challenges.get(iid)
+            return item, challenges.title_of(item) if item else iid, (item or {}).get("icon", "🏆")
+        item = next((x for x in (sims.admin_all()["sims"] if kind == "sim" else news.admin_all()["articles"]) if x["id"] == iid), None)
+        return item, (item or {}).get("title", iid), (item or {}).get("icon", "🧪" if kind == "sim" else "📰")
+
+    def admin_emails(self):
+        """The admins' addresses, among the members who have signed in (config.json keeps only their hashes)."""
+        return self.cfg()["admins"].among(list(ds.read("users.json", {})))
+
+    def answered(self, kind, iid, published):
+        """An admin saved an item: if it is published now, the editor's request (if one waits) is approved and they are told."""
+        if published:
+            _, title, _ = self.item_info(kind, iid)
+            x = roles.approve(kind, iid, self.me_email(), title)
+            if x and x.get("by"):
+                roles.tell([x["by"]], "aok", self.me_email(), x)
+
+    def deleted(self, kind, iid):
+        """An admin deleted an item: a waiting request ends, and its editor is told."""
+        x = roles.clear(kind, iid, self.me_email())
+        if x and x.get("by"):
+            roles.tell([x["by"]], "adel", self.me_email(), x)
+
+    def approvals_payload(self, rights=None):
+        """The editors' requests: [{kind, id, title, icon, by, name, mine, at, state, note, nat, nname, gone, published, log}],
+        the waiting ones first, then the answered ones (history), newest first. An editor: the parts of their rights, and no
+        admin's address (names only)."""
+        users = ds.read("users.json", {})
+        me = self.me_email()
+        admin = rights is None
+        name = lambda e: (users.get(e) or {}).get("name", "") if e else ""
+        cs = {c["id"]: c for c in ds.courses(include_drafts=True)}
+        ss = {x["id"]: x for x in sims.admin_all()["sims"]}
+        ns = {a["id"]: a for a in news.admin_all()["articles"]}
+        hs = {c["id"]: c for c in challenges.public_list(True)}
+        out = []
+        for x in roles.approvals():
+            if not admin and roles.KINDS.get(x["kind"]) not in rights:
+                continue
+            item = {"course": cs, "sim": ss, "challenge": hs, "news": ns}.get(x["kind"], {}).get(x["id"])
+            if not item and x.get("state") in roles.ACTIVE:   # gone without an answer (an older data version)
+                continue
+            if item and x["kind"] in ("course", "challenge"):
+                v = item["versions"].get("en") or next(iter(item["versions"].values()))
+                title, icon = v["title"], item.get("icon") or ("📘" if x["kind"] == "course" else "🏆")
+            elif item:
+                title, icon = item.get("title", x["id"]), item.get("icon", "🧪" if x["kind"] == "sim" else "📰")
+            else:
+                title, icon = x.get("title") or x["id"], x.get("icon") or {"course": "📘", "sim": "🧪", "challenge": "🏆"}.get(x["kind"], "📰")
+            log = [{"t": l.get("t"), "what": l.get("what"), "name": name(l.get("by")) or ("—" if l.get("by") else ""),
+                    **({"by": l.get("by", "")} if admin else {}), **({"note": l["note"]} if l.get("note") else {})}
+                   for l in x.get("log", [])]
+            out.append({**{k: x.get(k) for k in ("kind", "id", "at", "state", "note", "nat", "reply", "rat")}, "title": title, "icon": icon,
+                        "by": x.get("by", ""), "name": name(x.get("by")), "mine": bool(me and x.get("by") == me),
+                        "nname": name(x.get("nby")), **({"nby": x.get("nby", "")} if admin else {}), "gone": not item,
+                        "published": bool(item and (item.get("published") or item.get("status") == "published")), "log": log})
+        out.sort(key=lambda x: (x["state"] not in roles.ACTIVE, x["state"] != "pending",
+                                -((x.get("nat") or 0) if x["state"] not in roles.ACTIVE else (x.get("at") or 0))))
+        return {"approvals": out, "pending": sum(1 for x in out if x["state"] == "pending"),
+                "back": sum(1 for x in out if x["state"] == "changes" and x["mine"])}
 
     def admin_get(self, path):
-        if not self.require_admin():
+        who = self.gate(path)
+        if not who:
             return
         q = self.query()
+        if path == "/api/admin/approvals":
+            return self.send_json(self.approvals_payload(None if who == "admin" else roles.editor_rights(self.me_email())))
+        if who == "editor" and path == "/api/admin/news" and not q.get("id"):   # articles only: no API keys, no feeds
+            return self.send_json({**news.admin_all(), "keys": [], "feeds": []})
         if path in ("/api/admin/access", "/api/admin/users"):
             return self.send_json(self.access_payload())
         if path == "/api/admin/stats":
@@ -783,6 +956,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 return self.wfile.write(data)
             return self.send_json(sims.admin_all())
+        if path == "/api/admin/challenges":
+            return self.send_json(challenges.admin_all())
         if path == "/api/admin/news":
             if q.get("id"):
                 a = self.guarded(news.admin_get, q["id"])
@@ -791,26 +966,51 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"error": "Not found"}, 404)
 
     def admin_post(self, path):
-        if not self.require_admin():
+        who = self.gate(path)
+        if not who:
             return
         if path == "/api/admin/upload":
             n = int(self.headers.get("Content-Length") or 0)
             if not 0 < n <= ds.MAX_PDF:
                 self.close_connection = True  # the body is not read
-                return self.send_json({"error": "Images can be at most 8 MB, PDF files at most 25 MB."}, 400)
+                return self.send_json({"error": "Images can be at most 8 MB, HTML files 10 MB, PDF files 25 MB."}, 400)
+            html = (self.query().get("kind") == "html"   # a lesson's HTML file (js/admin-app.js upload)
+                    or self.headers.get("Content-Type", "").split(";")[0].strip().lower() == "text/html")
             try:
-                return self.send_json({"url": ds.save_upload(self.rfile.read(n))})
+                return self.send_json({"url": ds.save_upload(self.rfile.read(n), html)})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news") else 40000 if path == "/api/admin/social" else 10000
+        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news", "/api/admin/challenges") else 40000 if path == "/api/admin/social" else 10000
         body = self.read_json(3 * sims.MAX_HTML if path == "/api/admin/sims" else big)  # one HTML file of a simulator
-        if body is None:
+        if body is None or not isinstance(body, dict):
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        if who == "editor":
+            r = self.guarded(self.editor_post, path, body)
+            return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/approvals":   # {kind, id, note}: not published yet, sent back to the editor with a note
+            r = self.guarded(roles.send_back, str(body.get("kind", "")), str(body.get("id", "")), body.get("note"), self.me_email())
+            if r is Ellipsis:
+                return
+            if r.get("by"):
+                roles.tell([r["by"]], "aback", self.me_email(), r, r.get("note", ""))
+            return self.send_json(self.approvals_payload())
+        if path == "/api/admin/roles":   # {email, role member|reader|editor, rights}
+            email = str(body.get("email") or "").strip().lower()
+            if not EMAIL_RE.match(email):
+                return self.send_json({"error": "Enter a valid e-mail address."}, 400)
+            if email in self.cfg()["admins"]:
+                return self.send_json({"error": "Admins already have every right."}, 400)
+            if self.guarded(roles.set_role, email, body.get("role"), body.get("rights"), self.me_email()) is Ellipsis:
+                return
+            return self.send_json(self.access_payload())
         if path == "/api/admin/news":
             r = self.guarded(self.admin_news, body)
             return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/sims":
             r = self.guarded(self.admin_sims, body)
+            return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/challenges":
+            r = self.guarded(self.admin_challenges, body)
             return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/social":   # {links: [{net, url, name}]}, in the footer's order
             if self.guarded(social.save, body.get("links")) is Ellipsis:
@@ -885,6 +1085,8 @@ class Handler(SimpleHTTPRequestHandler):
             event, items, who = self.course_news(before, body, c)
             return {"preview": event and {"event": event, "items": items, "told": community.told(event, me, who)}}
         c = ds.save_course(body, body.get("originalId") or None)
+        roles.rename("course", body.get("originalId"), c["id"])
+        self.answered("course", c["id"], c["published"])   # published by an admin: an editor's request is answered
         out = {"course": c, "courses": ds.courses(include_drafts=True)}
         if body.get("announce"):
             event, items, who = self.course_news(before, body, c)
@@ -915,14 +1117,37 @@ class Handler(SimpleHTTPRequestHandler):
             return sims.arrange(body["order"])
         if "publish" in body:
             p = body["publish"] if isinstance(body["publish"], dict) else {}
-            return sims.set_published(str(p.get("id", "")), p.get("published"))
+            r = sims.set_published(str(p.get("id", "")), p.get("published"))
+            self.answered("sim", str(p.get("id", "")), p.get("published"))
+            return r
         if "restore" in body:
             return sims.restore(str(body["restore"]))
         if "file" in body:
             f = body["file"] if isinstance(body["file"], dict) else {}
             return sims.save_file(str(f.get("id", "")), str(f.get("lang", "")), f.get("html"))
         if "sim" in body:
-            return sims.save(body["sim"], body.get("originalId") or None)
+            r = sims.save(body["sim"], body.get("originalId") or None)
+            sid = ds.clean_str((body["sim"] or {}).get("id"), 40).lower() if isinstance(body["sim"], dict) else ""
+            roles.rename("sim", body.get("originalId"), sid)
+            self.answered("sim", sid, isinstance(body["sim"], dict) and body["sim"].get("published"))
+            return r
+        raise ValueError("Nothing to do.")
+
+    def admin_challenges(self, body):
+        """POST /api/admin/challenges: a challenge ({challenge}: no id = a new one), {order: [ids]}, {publish: {id, published}}."""
+        if "order" in body:
+            challenges.arrange(body["order"])
+            return challenges.admin_all()
+        if "publish" in body:
+            p = body["publish"] if isinstance(body["publish"], dict) else {}
+            cid = str(p.get("id", ""))
+            challenges.set_published(cid, p.get("published"))
+            self.answered("challenge", cid, p.get("published"))
+            return challenges.admin_all()
+        if "challenge" in body:
+            c = challenges.save(body["challenge"])
+            self.answered("challenge", c["id"], c["published"])
+            return {"challenge": c, **challenges.admin_all()}
         raise ValueError("Nothing to do.")
 
     def admin_news(self, body):
@@ -931,7 +1156,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(body, dict):
             raise ValueError("Send a JSON object.")
         if "article" in body:
-            return {"article": news.save_article(body["article"], body.get("originalId") or None)}
+            a = news.save_article(body["article"], body.get("originalId") or None)
+            roles.rename("news", body.get("originalId"), a["id"])
+            self.answered("news", a["id"], a.get("status") == "published")
+            return {"article": a}
         if "homeCount" in body:  # how many articles the home page shows
             news.save_home_count(body["homeCount"])
             return news.admin_all()
@@ -952,17 +1180,157 @@ class Handler(SimpleHTTPRequestHandler):
             return news.preview_feed(body["preview"] if isinstance(body["preview"], dict) else {})
         raise ValueError("Nothing to do.")
 
+    # ---- editors (server/roles.py): drafts only, and "ask to publish"; what is published stays as the admins left it
+    def ask_admins(self, kind, iid, email, reply=""):
+        """{submit: id, reply}: the request goes to every admin; after a send-back with the editor's answer (areply)."""
+        _, title, icon = self.item_info(kind, iid)
+        x = roles.submit(kind, iid, email, title, icon, reply)
+        roles.tell(self.admin_emails(), "areply" if x.get("reply") and x.get("rat") == x.get("at") else "aask", email, x, x.get("reply", ""))
+
+    def editor_post(self, path, body):
+        email = self.me_email()
+        if path == "/api/admin/approvals":
+            raise PermissionError("Only an admin can answer a request to publish.")
+        if path == "/api/admin/courses":
+            if "submit" in body:   # {submit: course id}
+                c = next((x for x in ds.courses(include_drafts=True) if x["id"] == str(body["submit"])), None)
+                if not c:
+                    raise LookupError("This course does not exist.")
+                if c.get("published"):
+                    raise ValueError("This course is already published.")
+                self.ask_admins("course", c["id"], email, body.get("reply"))
+                return {"approvals": self.approvals_payload(roles.editor_rights(email))["approvals"]}
+            if "home" in body or "homeCount" in body:
+                raise PermissionError("Only an admin can choose the courses of the home page.")
+            if body.get("preview"):
+                return {"preview": None}
+            target = ds._clean_course({**body, "published": False})["id"]
+            old = next((x for x in ds.courses(include_drafts=True) if x["id"] == (body.get("originalId") or target)), None)
+            if old and old.get("published"):
+                raise PermissionError("This course is published: only an admin can change it.")
+            c = ds.save_course({**body, "published": False}, body.get("originalId") or None)
+            roles.rename("course", body.get("originalId"), c["id"])
+            return {"course": c, "courses": ds.courses(include_drafts=True)}
+        if path == "/api/admin/sims":
+            if "submit" in body:
+                s = sims.get(str(body["submit"]))
+                if not s:
+                    raise LookupError("This simulator does not exist.")
+                if s.get("published"):
+                    raise ValueError("This simulator is already published.")
+                if not any(sims._file(s, l) for l in sims.LANGS):
+                    raise ValueError("Upload an HTML file of the simulator first.")
+                self.ask_admins("sim", s["id"], email, body.get("reply"))
+                return {**sims.admin_all(), "approvals": self.approvals_payload(roles.editor_rights(email))["approvals"]}
+            if "file" in body:
+                f = body["file"] if isinstance(body["file"], dict) else {}
+                s = sims.get(str(f.get("id", "")))
+                if s and s.get("published"):
+                    raise PermissionError("This simulator is published: only an admin can change it.")
+                return sims.save_file(str(f.get("id", "")), str(f.get("lang", "")), f.get("html"))
+            if "sim" in body and isinstance(body["sim"], dict):
+                old = sims.get(str(body.get("originalId") or body["sim"].get("id") or ""))
+                if old and old.get("published"):
+                    raise PermissionError("This simulator is published: only an admin can change it.")
+                r = sims.save({**body["sim"], "published": False}, body.get("originalId") or None)
+                roles.rename("sim", body.get("originalId"), ds.clean_str(body["sim"].get("id"), 40).lower())
+                return r
+            raise PermissionError("Only an admin can publish, order or announce simulators.")
+        if path == "/api/admin/challenges":
+            if "submit" in body:
+                c = challenges.get(str(body["submit"]))
+                if not c:
+                    raise LookupError("This challenge no longer exists.")
+                if c.get("published"):
+                    raise ValueError("This challenge is already published.")
+                challenges._clean(c, True)   # complete enough to be published? (else it says what is missing)
+                self.ask_admins("challenge", c["id"], email, body.get("reply"))
+                return {**challenges.admin_all(), "approvals": self.approvals_payload(roles.editor_rights(email))["approvals"]}
+            if isinstance(body.get("challenge"), dict):
+                old = challenges.get(str(body["challenge"].get("id") or ""))
+                if old and old.get("published"):
+                    raise PermissionError("This challenge is published: only an admin can change it.")
+                c = challenges.save(body["challenge"], published=False)
+                return {"challenge": c, **challenges.admin_all()}
+            raise PermissionError("Only an admin can publish or order challenges.")
+        if path == "/api/admin/news":
+            if "submit" in body:
+                a = next((x for x in news.admin_all()["articles"] if x["id"] == str(body["submit"])), None)
+                if not a:
+                    raise LookupError("This article does not exist.")
+                if a.get("status") == "published":
+                    raise ValueError("This article is already published.")
+                self.ask_admins("news", a["id"], email, body.get("reply"))
+                return {**news.admin_all(), "keys": [], "feeds": [], "approvals": self.approvals_payload(roles.editor_rights(email))["approvals"]}
+            if "article" in body and isinstance(body["article"], dict):
+                oid = body.get("originalId") or None
+                old = next((x for x in news.admin_all()["articles"] if x["id"] == oid), None) if oid else None
+                if old and old.get("status") == "published":
+                    raise PermissionError("This article is published: only an admin can change it.")
+                a = news.save_article({**body["article"], "status": "draft"}, oid)
+                roles.rename("news", oid, a["id"])
+                return {"article": a}
+            raise PermissionError("Only an admin can change the API keys, the news feeds and the home page.")
+        raise PermissionError("Admins only")
+
+    def editor_delete(self, path, q):
+        """An editor deletes a draft (never something published, never keys or feeds)."""
+        iid = q.get("id", "")
+        if path == "/api/admin/courses":
+            c = next((x for x in ds.courses(include_drafts=True) if x["id"] == iid), None)
+            if not c or c.get("published"):
+                raise PermissionError("Only drafts can be deleted by an editor.")
+            ds.delete_course(iid)
+            roles.clear("course", iid)
+            return {"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count()}
+        if path == "/api/admin/sims":
+            s = sims.get(iid)
+            if not s or s.get("published"):
+                raise PermissionError("Only drafts can be deleted by an editor.")
+            r = sims.delete(iid)
+            roles.clear("sim", iid)
+            return r
+        if path == "/api/admin/challenges":
+            c = challenges.get(iid)
+            if not c or c.get("published"):
+                raise PermissionError("Only drafts can be deleted by an editor.")
+            challenges.delete(iid)
+            roles.clear("challenge", iid)
+            return challenges.admin_all()
+        if path == "/api/admin/news" and iid and not (q.get("key") or q.get("feed") or q.get("samples")):
+            a = next((x for x in news.admin_all()["articles"] if x["id"] == iid), None)
+            if not a or a.get("status") == "published":
+                raise PermissionError("Only drafts can be deleted by an editor.")
+            news.delete_article(iid)
+            roles.clear("news", iid)
+            return {**news.admin_all(), "keys": [], "feeds": []}
+        raise PermissionError("Admins only")
+
     def admin_delete(self, path):
-        if not self.require_admin():
+        who = self.gate(path)
+        if not who:
             return
         q = self.query()
+        if who == "editor":
+            r = self.guarded(self.editor_delete, path, q)
+            return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/access":
             email = q.get("email", "").strip().lower()
             if not EMAIL_RE.match(email):
                 return self.send_json({"error": "Enter a valid e-mail address."}, 400)
             ds.set_access(email, False)
             return self.send_json(self.access_payload())
+        if path == "/api/admin/users":   # ?email=: an admin deletes a member's account (never an admin's)
+            email = q.get("email", "").strip().lower()
+            if email in self.cfg()["admins"]:
+                return self.send_json({"error": "An admin's account cannot be deleted here."}, 400)
+            if email not in ds.read("users.json", {}):
+                return self.send_json({"error": "This account does not exist (any more)."}, 404)
+            gone = self.delete_member(email)
+            ds.set_access(email, False)   # the person is gone: their full access goes with them
+            return self.send_json({**self.access_payload(), "supabase": gone})
         if path == "/api/admin/courses":
+            self.deleted("course", q.get("id", ""))
             ds.delete_course(q.get("id", ""))
             return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count()})
         if path == "/api/admin/pages":
@@ -978,10 +1346,19 @@ class Handler(SimpleHTTPRequestHandler):
                 news.delete_samples()
             elif self.guarded(news.delete_article, q.get("id", "")) is Ellipsis:
                 return
+            else:
+                self.deleted("news", q.get("id", ""))
             return self.send_json(news.admin_all())
         if path == "/api/admin/sims":
             r = self.guarded(sims.delete, q.get("id", ""))
+            if r is not Ellipsis:
+                self.deleted("sim", q.get("id", ""))
             return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/challenges":
+            if self.guarded(challenges.delete, q.get("id", "")) is Ellipsis:
+                return
+            self.deleted("challenge", q.get("id", ""))
+            return self.send_json(challenges.admin_all())
         if path == "/api/admin/messages":
             ds.delete_message(q.get("id", ""))
             return self.send_json({"messages": ds.messages()})
@@ -1018,7 +1395,11 @@ def main():
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
     print("  Sign-in:          " + ("Supabase " + supa.conf(cfg)["url"] if supa.conf(cfg) else
                                     "not configured: add the supabase block to server/config.json (server/README.md)"))
-    print("  Admins:           " + (", ".join(cfg["admins"]) or "none — add your e-mail to server/config.json"))
+    print("  Admins:           " + (f"{len(cfg['admins'])} (kept as hashes; python server/admins.py list)" if cfg["admins"]
+                                    else "none — add your e-mail to \"admins\" in server/config.json"))
+    # hash the known members' addresses now, so that the admin check never makes a page wait (server/admins.py)
+    threading.Thread(target=lambda: cfg["admins"].warm(list(ds.read("users.json", {})) + ds.access_list()),
+                     daemon=True, name="admins-warm").start()
     print("  HTTPS:            " + ("yes (secure cookies)" if cfg.get("base_url", "").startswith("https://") else
                                     "no — fine on this computer; use an https:// base_url when the site goes online"))
     try:

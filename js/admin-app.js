@@ -2,7 +2,14 @@
 (function(){
   const app = document.getElementById("app");
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  let cleanup = null, me = null;
+  let cleanup = null, me = null, title = "";
+  // the first page: the dashboard for admins, an editor's first part
+  const home = () => me && !me.admin && me.editor && me.editor.length ? me.editor[0] : "dashboard";
+  // the admin site's language (js/i18n.js, texts in js/i18n-admin.js); the page itself is translated as it is drawn
+  const T = (s, ...a) => window.I18N ? I18N.t(s, ...a) : a.reduce((o, v, i) => o.split("{" + i + "}").join(v), s);
+  // another language: the texts change at once (js/i18n.js); a page without an open editor is drawn again, so that its
+  // dates and numbers follow too (an editor keeps its unsaved work: its dates follow on the next page)
+  addEventListener("ax-lang", () => { if (title) document.title = T(title) + " — AUTOLAXY Admin"; if (me && me.admin && !guard) route(); });
 
   window.toast = msg => {
     const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show");
@@ -18,14 +25,33 @@
   }
   async function loadCourses(){
     let list = [];
+    if (!can("courses") && !isAdmin()) return;
     try { list = (await api("GET", "/api/admin/courses")).courses; } catch(e){}
     // display title: the course's first language version
     AX.courses = list.map(c => { const vs = c.versions || { en:c }, v = vs.en || vs[Object.keys(vs)[0]] || {};
       return { ...c, title:v.title || c.id, chapters:v.chapters || [] }; });
     list.forEach(c => { if (!AX.categories.includes(c.category)) AX.categories.push(c.category); });
   }
+  /* Admins have every part of this site; an editor (server/roles.py, given in Users & access) only the parts of their rights,
+     and never publishes: they ask, and an admin approves (the Approvals page). nav -> the right it needs. */
+  const NAV_RIGHT = { courses:"courses", course:"courses", sims:"sims", sim:"sims", challenges:"challenges", challenge:"challenges", news:"news", article:"news" };
+  const isAdmin = () => !!(me && me.admin);
+  const can = right => isAdmin() || !!(me && me.editor && me.editor.includes(right));
+  const isEditor = () => !isAdmin() && !!(me && me.editor && me.editor.length);
+  // "requests": an editor's own requests and the admins' answers (admins answer them in Approvals)
+  const allowed = nav => nav === "requests" ? isEditor() : isAdmin() || (NAV_RIGHT[nav] && can(NAV_RIGHT[nav]));
+  // the editors' requests to publish (courses, simulators, challenges, news): waiting, sent back, and answered (history)
+  let approvals = [];
+  async function loadApprovals(){
+    try { const r = await api("GET", "/api/admin/approvals"); approvals = r.approvals;
+      const b = document.getElementById("apNew"); if (b){ b.hidden = !r.pending || !isAdmin(); b.textContent = r.pending; b.title = T("{0} waiting", r.pending); }
+      const q = document.getElementById("rqNew"); if (q){ q.hidden = !r.back || isAdmin(); q.textContent = r.back; q.title = T("{0} sent back", r.back); }
+    } catch(e){ approvals = []; }
+    return approvals;
+  }
   // every simulator, hidden ones too (names for the dashboard; edited in js/admin-sims.js)
   async function loadSims(){
+    if (!can("sims")) { AX.sims = []; return; }
     try { AX.sims = (await api("GET", "/api/admin/sims")).sims; } catch(e){ AX.sims = []; }
   }
   const head = (title, sub, crumbs) => `<div class="page-head">${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>`;
@@ -34,16 +60,22 @@
     esc, api, head, loadCourses, loadSims,
     get SIMS(){ return AX.sims; },
     render: html => { app.innerHTML = html; },
-    setTitle: t => { document.title = (t ? t + " — " : "") + "AUTOLAXY Admin"; },
+    setTitle: t => { title = t; document.title = (t ? T(t) + " — " : "") + "AUTOLAXY Admin"; },
+    t: T,   // a text that is not on the page (alerts, confirmations, the tab title) in the admin's language
     setCleanup: f => { cleanup = f; },
     setGuard: f => { guard = f; lastHash = location.hash; },
-    upload: async file => (await api("POST", "/api/admin/upload", null, file)).url,
-    me: () => me
+    // an HTML file (lesson editor, js/richtext.js) is marked twice, by its type and by ?kind=html (server.py admin_post)
+    upload: async file => (await api("POST", "/api/admin/upload" + (file.type === "text/html" ? "?kind=html" : ""), null, file)).url,
+    me: () => me,
+    isAdmin, can, loadApprovals,
+    // the request to publish this item ({state pending|changes, note, name…}) or null; kind: course | sim | challenge | news
+    approval: (kind, id) => approvals.find(a => a.kind === kind && a.id === id && (a.state === "pending" || a.state === "changes")) || null,
+    approvals: () => approvals
   };
 
   const routes = [
-    [/^\/?$/, () => location.replace("#/dashboard")],
-    [/^\/(dashboard|users|courses|learning|coupons|messages|pages)$/, tab => Admin.page(tab)],
+    [/^\/?$/, () => location.replace("#/" + home())],
+    [/^\/(dashboard|users|courses|learning|coupons|messages|pages|approvals|requests)$/, tab => Admin.page(tab)],
     [/^\/course\/([\w-]+)$/, id => Admin.editor(id)],
     [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
     [/^\/news$/, () => AdminNews.list()],
@@ -51,6 +83,8 @@
     [/^\/community$/, () => AdminCommunity.page()],
     [/^\/social$/, () => AdminSocial.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
+    [/^\/challenges$/, () => AdminChallenges.list()],
+    [/^\/challenge\/([\w-]+)$/, id => AdminChallenges.editor(id)],
     [/^\/article\/([\w-]+)$/, id => AdminNews.editor(id)]
   ];
   let guard = null, lastHash = location.hash;
@@ -60,9 +94,15 @@
     guard = null; lastHash = location.hash;
     if (cleanup){ try { cleanup(); } catch(e){} cleanup = null; }
     const path = (location.hash.replace(/^#/, "") || "/").split("?")[0];
+    // an editor only opens the parts of their rights (the server refuses the rest anyway)
+    const part = path.split("/")[1] || "";
+    // a notification's link (js/notify.js) for the other side: an admin answers in Approvals, an editor reads in My requests
+    const swap = part === "requests" && isAdmin() ? "approvals" : part === "approvals" && isEditor() ? "requests" : "";
+    if (swap){ location.replace("#/" + swap + location.hash.slice(location.hash.indexOf(part) + part.length)); return; }
+    if (part && !allowed(part)){ location.replace("#/" + home()); return; }
     const hit = routes.find(([re]) => re.test(path));
     document.querySelectorAll("[data-nav]").forEach(a => {
-      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/"));
+      const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/")) || (a.dataset.nav === "challenges" && path.startsWith("/challenge/"));
       a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
     });
     if (!hit){ app.innerHTML = head("Page not found", `<a href="#/dashboard">Back to the dashboard</a>`); return; }
@@ -79,20 +119,27 @@
       return;
     }
     document.getElementById("admWho").textContent = me.user.email;
-    if (!me.admin){
+    if (!me.admin && !(me.editor && me.editor.length)){
       document.getElementById("admNav").hidden = true;
-      app.innerHTML = head("Admins only", "") + `<div class="card" style="max-width:30rem"><p>You are signed in as <b>${esc(me.user.email)}</b>, which is not an admin account.
-        Admins are listed in <span class="mono">server/config.json</span>.</p><a class="btn ghost" href="/">Back to the platform</a></div>`;
+      app.innerHTML = head("Admins only", "") + `<div class="card" style="max-width:30rem"><p>Signed in as: <b translate="no">${esc(me.user.email)}</b></p>
+        <p>This account is not an admin. Admins are listed in the server's configuration file:</p><p class="mono" translate="no">server/config.json</p><a class="btn ghost" href="/">Back to the platform</a></div>`;
       return;
     }
+    // an editor's sidebar: their parts only
+    document.querySelectorAll("[data-nav]").forEach(a => { a.hidden = !allowed(a.dataset.nav); });
+    document.querySelector(".adm-brand").href = "#/" + home();
     const out = document.getElementById("admOut"); out.hidden = false;
     out.onclick = async () => { try { await api("POST", "/auth/logout"); } catch(e){} location.href = "/"; };
-    await Promise.all([loadCourses(), loadSims()]);
-    api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
-    // the community: posts waiting for review, open reports and proposed communities (the number next to "Community")
-    api("GET", "/api/admin/community?counts=1").then(c => dispatchEvent(new CustomEvent("ax-cm-counts", { detail:c.queue + c.reports + c.proposals }))).catch(() => {});
+    await Promise.all([loadCourses(), loadSims(), loadApprovals()]);
+    if (isAdmin()){
+      api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
+      // the community: posts waiting for review, open reports and proposed communities (the number next to "Community")
+      api("GET", "/api/admin/community?counts=1").then(c => dispatchEvent(new CustomEvent("ax-cm-counts", { detail:c.queue + c.reports + c.proposals }))).catch(() => {});
+    }
     addEventListener("hashchange", route);
     route();
+    // new requests and answers show up in the sidebar's numbers (the bell, js/notify.js, checks every minute too)
+    setInterval(() => { if (document.visibilityState === "visible") loadApprovals(); }, 60000);
   }
   boot();
 })();
