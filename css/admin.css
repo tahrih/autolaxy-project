@@ -1,14 +1,28 @@
 /* AUTOLAXY admin site (admin.html) — layout, course editor and Word-style editor. Loaded after style.css. */
 .admin-body{background:var(--bg)}
-.adm-layout{display:grid;grid-template-columns:15rem minmax(0,1fr);min-height:100vh}
+.adm-layout{display:grid;grid-template-columns:16.5rem minmax(0,1fr);min-height:100vh}
 .adm-side{position:sticky;top:0;z-index:30;height:100vh;display:flex;flex-direction:column;gap:1rem;padding:1rem .8rem;background:var(--bg2);border-right:1px solid var(--line)}   /* z-index: its pop-ups (the language list) stay above the page */
 .adm-top{display:flex;align-items:center;justify-content:space-between;gap:.4rem}
 .adm-top .nt-panel{right:auto;left:-.4rem}   /* the bell's list opens over the page, from the sidebar */
 .adm-brand{display:flex;align-items:center;gap:.6rem;text-decoration:none;color:var(--ink);font-weight:800;letter-spacing:.04em;padding:.2rem .4rem}
 .adm-brand img{border-radius:8px}
 .adm-brand small{display:block;font-size:.72rem;font-weight:700;letter-spacing:.12em;color:var(--teal);text-transform:uppercase}
-.adm-nav{display:grid;gap:.2rem}
-.adm-nav a{display:flex;gap:.6rem;align-items:center;padding:.6rem .7rem;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:600}
+/* the links in groups; on a low screen only they scroll, the logo and the foot stay */
+.adm-nav{flex:0 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 55%,transparent) transparent;scrollbar-gutter:stable;margin-right:-.7rem;display:grid;align-content:start;gap:.5rem}
+.adm-nav[hidden]{display:none}
+.adm-group,.adm-gl{display:grid;gap:.1rem}
+.adm-group.shut .adm-gl{display:none}
+.adm-group:not(:has(a:not([hidden]))){display:none}   /* a sub-admin's empty group */
+.adm-gt{display:flex;align-items:center;justify-content:flex-start;gap:.5rem;width:100%;padding:.5rem .7rem;border-radius:8px;background:transparent;font-size:.74rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;text-align:left;color:var(--muted)}
+.adm-gt:hover{background:var(--card);color:var(--ink);filter:none}
+.adm-gt:focus-visible{outline-offset:-3px}
+.adm-gt .ax-ic{width:1rem;height:1rem;margin-left:auto;transition:transform .15s}
+.adm-group.shut .adm-gt .ax-ic{transform:rotate(-90deg)}
+.adm-group.shut:has(a.on) .adm-gt{color:var(--teal)}   /* the open page is inside */
+.adm-dot{display:none;width:.5rem;height:.5rem;border-radius:50%;background:var(--amber)}
+.adm-group.shut:has(a:not([hidden]) .tag:not([hidden])) .adm-dot{display:block}   /* something waits inside */
+.adm-nav a:focus-visible{outline-offset:-3px}
+.adm-nav a{display:flex;gap:.5rem;align-items:center;white-space:nowrap;padding:.45rem .6rem .45rem .7rem;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:600}
 .adm-nav a:hover{background:var(--card);color:var(--ink)}
 .adm-nav a.on{background:var(--card);color:var(--teal);box-shadow:inset 3px 0 0 var(--teal)}
 .adm-side-foot{margin-top:auto;display:grid;gap:.5rem;word-break:break-all}
@@ -25,11 +39,16 @@
 .adm-out:hover,.adm-out:focus-visible,.adm-out:active{color:var(--red);border-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent);filter:none}
 .adm-out:focus-visible{outline:2px solid var(--red);outline-offset:2px}
 .adm-main{padding:0 2rem 3rem;min-width:0}
+.adm-menu{display:none}
 @media (max-width:820px){
   .adm-layout{grid-template-columns:minmax(0,1fr)}
   .adm-side{position:relative;height:auto;min-width:0;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.6rem;border-right:0;border-bottom:1px solid var(--line)}
-  .adm-nav{flex:1 1 100%;min-width:0;display:flex;flex-wrap:wrap;gap:.2rem}
-  .adm-nav a{white-space:nowrap}
+  /* the menu opens with its button: it would fill the screen of a phone */
+  .adm-top{flex:1 1 100%}.adm-top .nt-wrap{margin-left:auto}.adm-top .nt-panel{left:auto;right:-4rem}
+  @media (max-width:600px){.adm-top .nt-panel{left:.75rem;right:.75rem}}.adm-menu{display:inline-flex}
+  .adm-side:not(.open) > :is(.adm-nav,.adm-side-foot){display:none}
+  .adm-nav{flex:1 1 100%;min-width:0;gap:.3rem;overflow:visible;scrollbar-gutter:auto;margin-right:0}
+  .adm-gl,.adm-group:not([role]){display:flex;flex-wrap:wrap;gap:.2rem}
   .adm-side-foot{margin:0;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
   .adm-out{width:auto}
   .adm-main{padding:0 1rem 2rem}
@@ -84,10 +103,11 @@
 .rte-ctx{position:sticky;z-index:9;display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;padding:.4rem .6rem;background:linear-gradient(var(--teal-soft),var(--teal-soft)),var(--card);border-bottom:1px solid var(--line);font-size:.85rem}
 .rte-ctx b{color:var(--teal);margin-right:.3rem}
 .rte-ctx button.on{border-color:var(--teal);color:var(--teal)}
-.rte-doc{min-height:55vh;max-width:none;border:0;border-radius:0 0 0 0;outline:none;padding:1.6rem 2rem;background:var(--card)}
+.rte-doc{overflow-x:auto;min-height:55vh;max-width:none;border:0;border-radius:0 0 0 0;outline:none;padding:1.6rem 2rem;background:var(--card)}
 .rte-doc:focus{box-shadow:inset 0 0 0 2px var(--teal)}
 .rte-doc:empty::before{content:"Start writing your lesson…";color:var(--muted)}
 .rte-doc :is(td,th):not([style*="width"]){min-width:4rem}
+.rte-doc :is(td,th){overflow-wrap:anywhere}   /* a table never gets wider than the editor */
 /* handles to change the size of the selected image, video or PDF, and of the table the cursor is in */
 .rte-grip{position:absolute;z-index:7;pointer-events:none}
 .rte-grip[hidden],.rte-grip [hidden]{display:none}
@@ -136,7 +156,7 @@
 .ce-thumb > div:last-child{flex:1 1 16rem}
 
 /* page editor: questions and answers */
-.faq-ed{list-style:none;margin:0;padding:0;display:grid;gap:.5rem}
+.faq-ed{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:.5rem}
 .faq-ed-item{border:1px solid var(--line);border-radius:var(--radius-sm);padding:.5rem .7rem;background:var(--card2)}
 .faq-ed-item.open{border-color:var(--teal);background:var(--card)}
 .faq-ed-head{display:flex;gap:.4rem;align-items:center}
@@ -144,6 +164,7 @@
 .faq-ed-q{flex:1 1 auto;min-width:0;margin:0}
 input.faq-ed-q{font-weight:700}
 .faq-ed-head button{flex:0 0 auto;margin:0}
+@media (max-width:640px){.faq-ed-head{flex-wrap:wrap}.faq-ed-q{flex-basis:calc(100% - 2.4rem)}.faq-ed-head > .faq-ed-q + button{margin-left:auto}.ce-lesson-title{font-size:1.2rem}}
 .faq-ed-prev{margin:.35rem 0 0 2rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .faq-ed-item.open #rteHost{margin-top:.6rem}
 /* pages list: one table per footer column */
@@ -161,12 +182,14 @@ input.faq-ed-q{font-weight:700}
 .home-list{list-style:none;margin:0;padding:0;counter-reset:hp}
 .home-list li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.45rem .2rem;border-top:1px solid var(--line);counter-increment:hp}
 .home-list li:first-child{border-top:0}
+.home-list li>span:first-child{min-width:0}
+.home-list li>.row{flex:0 0 auto;flex-wrap:nowrap}
 .home-list li>span:first-child::before{content:counter(hp) ".";display:inline-block;min-width:1.6rem;color:var(--muted)}
 .home-check{display:inline-flex;align-items:center;gap:.35rem;margin:0;white-space:nowrap;cursor:pointer}
 .home-check input{width:auto;margin:0}
 .ce-count{margin:-.5rem 0 .8rem;text-align:right}
 .home-add{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line)}
-.home-add select{flex:1 1 18rem;width:auto;max-width:32rem;margin:0}
+.home-add select{flex:1 1 18rem;width:auto;min-width:0;max-width:min(32rem,100%);margin:0}
 /* the number of cards on the home page (courses here, news in admin-news.js) and the preview of their rows */
 .hp-count{display:inline-flex;align-items:center;gap:.45rem;margin:0;font-weight:600;flex-wrap:wrap}
 .hp-count select{width:auto;margin:0;padding:.3rem 1.9rem .3rem .6rem;font-weight:700}
@@ -210,10 +233,9 @@ input.faq-ed-q{font-weight:700}
 .nw-edit{display:grid;grid-template-columns:minmax(0,1fr) 19rem;gap:1.2rem;align-items:start}
 .nw-side{display:flex;flex-direction:column;gap:1rem;position:sticky;top:7.5rem;max-height:calc(100vh - 9rem);overflow:auto}
 .nw-side .card{padding:.9rem;margin:0}
-.nw-edit [hidden],.ce-actions [hidden],.nw-tabs~#adm [hidden]{display:none!important}   /* buttons and links that are styled to show would ignore hidden */
 .nw-side #arDel{align-self:flex-start}
 .nw-coverbox{width:100%}
-@media (max-width:1000px){.nw-edit{grid-template-columns:1fr}.nw-side{position:static;max-height:none}}
+@media (max-width:1000px){.nw-edit{grid-template-columns:minmax(0,1fr)}.nw-side{position:static;max-height:none}}
 
 /* Simulators (js/admin-sims.js): name, texts and files on the left, emoji, address and access on the right */
 .sm-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1.2rem;align-items:start}
@@ -222,7 +244,7 @@ input.faq-ed-q{font-weight:700}
 .sm-h{margin:1rem 0 .5rem;font-size:1.05rem}
 #smSide>.sm-h:first-child{margin-top:0}
 .sm-iconrow{display:flex;align-items:flex-end;gap:.8rem}
-.sm-icon-now{font-size:2.6rem;line-height:1;width:3.4rem;height:3.4rem;display:grid;place-items:center;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg2)}
+.sm-icon-now{font-size:2.1rem;line-height:1;width:3.4rem;height:3.4rem;display:grid;place-items:center;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg2)}
 .sm-icon{display:block;max-width:7rem;font-size:1.2rem;text-align:center}
 .sm-icons{display:flex;flex-wrap:wrap;gap:.25rem;margin:.6rem 0 0}
 .sm-icons button{font-size:1.1rem;padding:.2rem .35rem;min-width:2.2rem}
@@ -249,7 +271,7 @@ input.faq-ed-q{font-weight:700}
 .cma-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem;margin-top:.8rem;padding-top:.7rem;border-top:1px solid var(--line)}
 .cma-act{gap:.4rem}
 .cma-space{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1rem;margin-bottom:.7rem}
-.cma-space > div:nth-child(2){flex:1 1 18rem}
+.cma-space > div:nth-child(2){flex:1 1 18rem;min-width:0}
 .cma-space p{margin:.2rem 0 0}
 .cma-ic{display:inline-grid;place-items:center;width:2.6rem;height:2.6rem;border-radius:10px;background:var(--teal-soft);font-size:1.3rem}
 .cma-ic.sm{width:1.8rem;height:1.8rem;font-size:1rem;border-radius:8px;background:color-mix(in srgb,var(--cc) 18%,transparent)}
@@ -316,7 +338,6 @@ input.faq-ed-q{font-weight:700}
 .soc-fields label{margin:0;color:var(--ink)}
 .soc-act{display:flex;gap:.3rem}
 .soc-del{color:var(--red)!important}
-.soc-del:hover{border-color:var(--red)!important}
 .soc-empty{padding:1rem;border:1px dashed var(--line);border-radius:var(--radius-sm);text-align:center}
 .soc-bar{display:flex;align-items:center;gap:.8rem;margin-top:1rem}
 .soc-add{display:flex;flex-wrap:wrap;gap:.4rem}
@@ -354,7 +375,7 @@ input.faq-ed-q{font-weight:700}
 .rq-top{display:flex;justify-content:space-between;align-items:flex-start;gap:.8rem;flex-wrap:wrap}
 .rq-top h4{margin:.15rem 0 0;font-size:1.05rem}
 .rq-note{margin:.5rem 0 0;padding:.55rem .75rem;border-radius:8px;background:color-mix(in srgb,var(--red) 8%,transparent);border:1px solid color-mix(in srgb,var(--red) 25%,transparent);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);font-size:.9rem;max-width:40rem}
-.rq-log{margin-top:.5rem}
+.rq-log{margin-top:.5rem;min-width:13rem}
 .rq-log summary{cursor:pointer;color:var(--teal);width:max-content}
 .rq-log ol{list-style:none;margin:.4rem 0 0;padding:0 0 0 .8rem;border-left:2px solid var(--line);display:grid;gap:.45rem}
 .rq-step .rq-note{margin-top:.3rem}
@@ -383,3 +404,112 @@ td .rq-thread{grid-template-columns:minmax(0,1fr);min-width:16rem}
 .ch-colors button.on{box-shadow:0 0 0 2px var(--ink)}
 .ch-prev{max-width:15rem;aspect-ratio:105/148;background:#fff;border-radius:6px;overflow:hidden;box-shadow:0 8px 24px var(--shadow)}
 .ch-prev canvas{display:block;width:100%;height:auto}
+/* Reviews (js/admin-reviews.js); the stars, bars and rows are the course page's (.rv-* in style.css) */
+section#arSum{margin-bottom:1rem}
+.arv-tools{grid-template-columns:minmax(0,1fr) repeat(3,minmax(0,12rem))}
+.arv-rep{display:flex;align-items:center;gap:.5rem;margin:.2rem 0 .4rem;font-weight:600}
+.arv-rep input{width:auto;margin:0}
+#arList .notice ul{margin:.3rem 0 0;padding-left:1.1rem}
+@media (max-width:1000px){.arv-tools{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.arv-tools{grid-template-columns:minmax(0,1fr)}}
+
+/* Dashboard and plans (js/admin-dashboard.js, js/admin-plans.js; charts: js/admin-viz.js, .viz-* and .bar* in style.css) */
+.db-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 1rem;margin-bottom:.4rem}
+.db-bar .check{margin:0}
+.db-when{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;max-width:100%}
+.db-when > div{max-width:100%}
+.db-custom:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem;margin:.2rem 0 .8rem}
+.db-custom label{display:flex;align-items:center;gap:.5rem;margin:0}
+.db-custom input{width:11rem;margin:0}
+.db-bar input[type=checkbox]{width:auto;margin:0}
+#dbTabs{margin-bottom:1.1rem}
+#dbBody{transition:opacity .15s}
+#dbBody.db-busy{opacity:.55}
+#dbBody > * + *{margin-top:1rem}
+#dbBody h2,#plMoney h2{font-size:1.15rem;margin:0 0 .6rem}
+#dbBody h3{font-size:1rem;margin:1.1rem 0 .5rem}
+#dbBody section > h3:first-child{margin-top:0}
+.db-note{margin:-.35rem 0 .7rem}
+.item-top + .db-note{margin-top:.2rem}
+.db-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:1rem}
+.db-tiles > .card{margin:0}
+.db-tile{line-height:1.5;font-weight:400;display:flex;flex-direction:column;gap:.4rem;color:inherit;text-decoration:none}
+.db-tile .stat{color:var(--ink);font-size:1.9rem}
+.db-tile .db-sub{margin-top:auto}
+a.db-tile:hover,a.db-tile:focus-visible{border-color:var(--teal)}
+.db-todo{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .6rem}
+.db-todo a{display:inline-flex;gap:.4rem;align-items:center;padding:.3rem .75rem;border:1px solid var(--amber);border-radius:999px;color:var(--ink);font-size:.88rem;font-weight:600;text-decoration:none}
+.db-todo a:hover,.db-todo a:focus-visible{background:var(--card2)}
+.db-two{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:1rem;align-items:start}
+.db-two > .card{margin:0}
+.db-find{list-style:none;margin:0;padding:0}
+.db-find li{display:flex;gap:.8rem;padding:.7rem 0;border-top:1px solid var(--line)}
+.db-find li:first-child{border-top:0;padding-top:0}
+.db-find li > span{font-size:1.25rem;line-height:1.3}
+.db-find p{margin:0 0 .15rem}
+.db-find a{font-size:.86rem;font-weight:600}
+.db-dl{display:flex;flex-wrap:wrap;gap:.6rem 1.8rem;margin:0}
+.db-dl dt{font-size:.82rem;color:var(--muted)}
+.db-dl dd{margin:0;font-size:1.4rem;font-weight:800}
+.db-end{list-style:none;margin:0;padding:0}
+.db-end li{display:flex;justify-content:space-between;align-items:center;gap:.6rem;padding:.35rem 0}
+.db-end a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.db-charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem 1.4rem;margin-bottom:.6rem}
+.db-fig{margin:0;min-width:0}
+.db-fig figcaption{font-size:.88rem;font-weight:700;margin-bottom:.3rem}
+.db-people{grid-column:1/-1}
+.viz-col{fill:var(--teal)}
+.viz-col.dim{opacity:.4}
+.viz-hit{touch-action:pan-y}
+.db-path{list-style:none;margin:0;padding:0;display:grid;gap:.5rem}
+.db-path li{display:grid;grid-template-columns:minmax(8rem,17rem) 1fr;gap:.8rem;align-items:center}
+.db-path .bar-label{white-space:normal}
+.db-table td,.db-table th{vertical-align:middle}
+.db-table .db-wide{width:34%;min-width:9rem}
+.db-feat tr[tabindex]:hover td{background:var(--card2)}
+.cell-bar{display:flex;align-items:center;gap:.4rem;min-width:8rem}
+.cell-bar .bar,.db-path .bar{flex:0 0 auto;min-width:2px}
+.db-segs{overflow-x:auto;margin-bottom:.8rem}
+.db-none{margin-top:.8rem}
+.db-none summary{cursor:pointer;font-weight:600}
+.db-none ul{columns:3 16rem;margin:.5rem 0 0;padding-left:1.1rem;font-size:.9rem}
+.db-words{width:100%}
+.db-utm{background:var(--bg2);border-radius:var(--radius-sm);padding:.45rem .6rem;overflow-wrap:anywhere;user-select:all}
+/* one colour, darker = more; --h is 0 to 1. The numbers stay readable in both themes */
+.db-heat{border-collapse:separate;border-spacing:2px;--deep:52%}
+[data-theme="dark"] .db-heat,[data-theme="dark"] .db-week{--deep:42%}
+.db-heat th[scope=col]{font-size:.74rem;text-align:center;padding:.3rem;vertical-align:bottom;min-width:5.2rem;border:0}
+.db-heat th[scope=col] span{display:block}
+.db-heat th[scope=row]{text-transform:none;letter-spacing:0;color:var(--ink);text-align:left;font-size:.86rem;padding-right:.8rem;border:0;white-space:nowrap}
+.db-heat td{text-align:center;padding:.5rem .3rem;border:0;border-radius:4px;font-size:.85rem;font-variant-numeric:tabular-nums}
+.db-heat td[data-tip],.db-week td[data-tip]{background:color-mix(in srgb,var(--teal) calc(var(--h) * var(--deep)),var(--card2))}
+.db-week{border-collapse:separate;border-spacing:2px;--deep:100%;table-layout:fixed;min-width:40rem;width:100%}
+[data-theme="dark"] .db-week{--deep:90%}
+.db-week th{border:0;padding:0 .2rem;font-size:.74rem;font-weight:600;color:var(--muted);text-align:left}
+.db-week td{border:0;padding:0;height:1.5rem;border-radius:3px}
+.db-week td:first-child,.db-week th:first-child{width:3rem}
+.db-heat td[data-tip]:hover,.db-week td[data-tip]:hover{outline:2px solid var(--ink);outline-offset:-1px}
+.pl-show{flex-wrap:wrap}
+.pl-show .count{font-size:.78rem;color:var(--muted);font-weight:600}
+.pl-tools{margin:.9rem 0 .6rem;justify-content:space-between}
+.pl-tools input{max-width:24rem}
+.pl-act{text-align:right;white-space:nowrap}
+.pl-act > *{margin:.1rem 0 .1rem .35rem}
+.pl-log td{background:var(--bg2)}
+.pl-log ul{margin:.4rem 0 0;padding-left:1.1rem}
+.pl-dialog{width:min(36rem,94vw)}
+.pl-kind{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;border:0;margin:.7rem 0 0;padding:0}
+.us-filter{display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:.6rem}
+.us-filter select{width:auto;max-width:100%}
+@media (max-width:640px){.us-filter select{flex:1 1 9rem}}
+/* tables with many columns keep a width they can be read at, and scroll in their box on small screens */
+.table-wrap > table:not(.db-week,.db-heat):has(tr > :nth-child(5)){min-width:40rem}
+.table-wrap > table:not(.db-week,.db-heat):has(tr > :nth-child(7)){min-width:58rem}
+.table-wrap td > select{min-width:9rem}
+.us-who{display:flex;align-items:center;gap:.5rem;min-width:13rem}
+.us-who > span:last-child{min-width:0;overflow-wrap:anywhere}
+.table-wrap .tag{white-space:nowrap}
+#dbBody section dl + h3{margin-top:1.4rem}
+.db-dl + .btn{margin-top:.8rem}
+@media (max-width:1000px){.db-two{grid-template-columns:minmax(0,1fr)}.db-charts{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:640px){.db-tiles{grid-template-columns:1fr 1fr;gap:.7rem}.db-path li{grid-template-columns:minmax(0,1fr);gap:.1rem}#plList .db-table{min-width:56rem}.pl-show{flex-wrap:nowrap;max-width:100%;overflow-x:auto}.pl-show button{flex:0 0 auto;white-space:nowrap}section:has(> .item-top > .pl-show) > .item-top{flex-direction:column-reverse;align-items:stretch}section > .item-top > .pl-show{flex:0 0 auto}.pl-tools input{max-width:100%}.db-when,.db-when > div{width:100%}.db-when .seg{display:grid;grid-template-columns:repeat(3,1fr)}.db-custom label{width:100%;justify-content:space-between}}

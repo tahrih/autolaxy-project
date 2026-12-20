@@ -254,16 +254,64 @@
     completedCourses(){
       return AX.courses.filter(c => S.prog(c.id) && S.prog(c.id).certifiedAt);
     },
-    /* What the learner is interested in: skill (lower case) -> weight, from their courses, favorites, CV and target role. */
-    interests(){
-      const w = new Map(), add = (list, n) => list.forEach(s => { const k = s.toLowerCase(); w.set(k, (w.get(k) || 0) + n); });
-      AX.courses.forEach(c => {
-        if (S.percent(c) > 0 || (S.prog(c.id) || {}).certifiedAt) add(c.skills, 3);
-        if (S.bookmarked(c.id)) add(c.skills, 2);
-      });
-      add((state.user && state.user.skills) || [], 1);
-      const role = AX.roles.find(r => r.id === state.roadmap); if (role) add(role.needs, 1);
-      return w;
+    /* The subjects of a text (a skill, a title…), in lower case: itself and the known skills it speaks of (AX.skillKeywords),
+       so that "EV Battery Basics" meets "Battery management". "can" is only the network in capitals. */
+    subjects(text){
+      const t = String(text || "");
+      return [t.toLowerCase(), ...Object.keys(AX.skillKeywords).filter(k => (k === "CAN" ? /\bCAN\b|can bus|controller area network/ : AX.skillKeywords[k]).test(t)).map(k => k.toLowerCase())];
+    },
+    courseSubjects(c){ return new Set([c.title, c.category, ...c.skills].flatMap(S.subjects)); },
+    /* A roadmap step links to the published course whose title matches the step (either contains the other), if any. */
+    stepCourse(step){
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), t = norm(step);
+      return AX.courses.find(c => { const n = norm(c.title); return c.published !== false && n.length > 2 && (n.includes(t) || t.includes(n)); });
+    },
+    /* "Recommended for you" (Academy, dashboard): published courses the learner has not started, best first:
+       [{c, common: its skills that are theirs or their goal's, why: [English text, ...values]}]. Every reason gives points
+       and the strongest one is shown: the career roadmap they chose, the courses they finished or follow, jobs near their
+       skills, their CV, favorites, what members study now (AX.popular, server/insights.py), ratings, and their level. */
+    suggest(max = 3){
+      const L = Object.keys(AX.levels), lv = c => L.indexOf(c.level), u = state.user || {}, low = s => s.toLowerCase();
+      const finished = c => !!(S.prog(c.id) || {}).certifiedAt, all = AX.courses.filter(c => c.published && c.chapters);
+      const done = all.filter(finished), going = all.filter(c => !finished(c) && S.percent(c) > 0), open = all.filter(c => !done.includes(c) && !going.includes(c));
+      const cv = new Set((u.skills || []).flatMap(S.subjects));
+      const known = new Set([...cv, ...[...done, ...going.filter(c => S.percent(c) >= .5)].flatMap(c => [...S.courseSubjects(c)])]);
+      const base = Math.max(0, L.indexOf(u.level), ...done.map(lv)), tried = new Set([...done, ...going].map(c => c.category));
+      const role = AX.roles.find(r => r.id === state.roadmap), named = new Set(role ? S.subjects(role.title) : []), steps = role ? role.steps.map(([t]) => S.stepCourse(t)) : [], next = steps.find(c => open.includes(c));
+      const asked = new Map();   // skills the learner lacks -> how many jobs near their skills ask for them
+      AX.jobs.filter(j => j.skills.some(s => known.has(low(s)))).forEach(j => j.skills.forEach(s => { if (!known.has(low(s))) asked.set(s, (asked.get(s) || 0) + 1); }));
+      const goal = new Set([...known, ...(role ? role.needs.map(low) : [])]);
+      return open.map(c => {
+        const has = S.courseSubjects(c), main = new Set([c.title, c.category].flatMap(S.subjects)), why = [], add = (n, ...text) => { if (n > 0) why.push({ n, say:n, text }); };
+        if (role){
+          if (c === next) add(12, "Next step on your roadmap: {0}", I18N.t(role.title));
+          else if (steps.includes(c)) add(7, "Part of your roadmap: {0}", I18N.t(role.title));
+          const miss = role.needs.filter(s => has.has(low(s)) && !known.has(low(s)));
+          // a subject in the title or the role's name weighs more than one in the list of skills; the role's first needs more than its last
+          const weigh = miss.reduce((n, s) => n + (main.has(low(s)) ? 4 : 1.2) * (1 - .12 * role.needs.indexOf(s)) + (main.has(low(s)) && named.has(low(s)) ? 2 : 0), 2);
+          if (miss.length) add(Math.min(10, weigh), "For your career goal, {0}: {1}", I18N.t(role.title), miss.slice(0, 3).join(", "));
+        }
+        [...done, ...going].map(d => {
+          const near = Math.min(3, [...S.courseSubjects(d)].filter(s => has.has(s)).length) * 1.5 + (d.category === c.category ? 2 : 0), up = lv(c) - lv(d);
+          return { d, n:near && (near + (up === 1 ? 3 : up === 0 ? 1 : -2)) * (done.includes(d) ? 1 : .8) };
+        }).sort((a, b) => b.n - a.n).slice(0, 1).forEach(x => add(x.n, done.includes(x.d) ? "A good next course after {0}" : "Goes well with {0}", x.d.title));
+        const jobs = [...asked].filter(([s]) => has.has(low(s))).sort((a, b) => b[1] - a[1]);
+        add(Math.min(6, jobs.reduce((n, x) => n + x[1], jobs.length ? 2 : 0)), "Jobs close to your skills ask for {0}", jobs.slice(0, 2).map(x => x[0]).join(", "));
+        const mine = (u.skills || []).filter(s => has.has(low(s)));
+        add(Math.min(4, mine.length * 1.5), "Builds on your skills: {0}", mine.slice(0, 3).join(", "));
+        add(S.bookmarked(c.id) ? 8 : 0, "You saved this course");
+        const hot = (AX.popular || []).indexOf(c.id); add(hot < 0 ? 0 : 1.5 - hot * .3, "Popular with members this month");
+        if (c.rating && c.rating.count > 1 && c.rating.avg >= 4) add(c.rating.avg - 2.5, "Highly rated by members");
+        const up = lv(c) - base;
+        const weak = why.length;   // the reasons below are said only when there is no better one
+        if (!known.size && !role && !up && !lv(c) && c.category === "Automotive Fundamentals") add(2.5, "A good place to start");
+        add(up === 0 ? 2 : up === 1 ? 1 : 0, up ? "One step above your level" : "Right for your level");
+        if ((c.created || 0) > Date.now() / 1000 - 30 * 86400) add(.9, "New course");
+        if (!tried.has(c.category)) add(.5, "A subject you have not tried yet");
+        const score = why.reduce((n, x) => n + x.n, 0) - (up > 1 ? 5 : up < 0 ? 1.5 : 0);   // too hard, or easier than what they know
+        why.forEach((x, i) => { if (i >= weak) x.say /= 100; }); why.sort((a, b) => b.say - a.say);
+        return { c, score, common:c.skills.filter(s => goal.has(low(s))), why:why[0] && why[0].text };
+      }).filter(x => x.why).sort((a, b) => b.score - a.score || (b.c.created || 0) - (a.c.created || 0)).slice(0, max);
     },
     /* Published courses with these skills (skill -> weight): [{c, skills in common}], best match first. Courses the learner
        finished or started are left out. level: courses of this level or the next one come before easier ones. */

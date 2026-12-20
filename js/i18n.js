@@ -126,10 +126,13 @@
       if (d !== "inline" && d !== "contents" && d !== "none" && (d === "table" || !d.startsWith("table"))) out.set(el, 0);
     }
   }
+  /* Small framed things (buttons, labels) keep their own height, an empty line in them looks broken: the boxes around them
+     keep the room. */
+  const TIGHT = "button,.btn,.tag,.pill,.badge,.skill-chip,.seg,.cm-chip,.h-eyebrow";
   function reserveIn(root){
     // (a table ignores min-height: its height works as a minimum instead)
     const prop = el => el.tagName === "TABLE" ? "height" : "minHeight";
-    root.querySelectorAll("[data-ax-minh]").forEach(el => { el.style[prop(el)] = el.dataset.axMinh === "-" ? "" : el.dataset.axMinh; el.removeAttribute("data-ax-minh"); });
+    root.querySelectorAll("[data-ax-minh]").forEach(el => { el.style[prop(el)] = el.dataset.axMinh === "-" ? "" : el.dataset.axMinh; el.removeAttribute("data-ax-minh"); if (el.dataset.axPack){ el.style.alignContent = ""; delete el.dataset.axPack; } });
     const items = [], blocks = new Map();
     // (the certificate is translated but keeps its own fixed A4 shape: no reserved heights inside it; .no-reserve:
     // parts that line themselves up, e.g. the plans of the Pricing page)
@@ -148,7 +151,9 @@
       blocks.forEach((h, el) => { const hh = el.getBoundingClientRect().height; if (hh > h) blocks.set(el, hh); });
     }
     lang = saved; items.forEach(x => { x.n.data = x.cur; });
-    blocks.forEach((h, el) => { const p = prop(el); el.dataset.axMinh = el.style[p] || "-"; el.style[p] = Math.ceil(h) + "px"; });
+    blocks.forEach((h, el) => { if (el.closest(TIGHT)) return; const p = prop(el); el.dataset.axMinh = el.style[p] || "-"; el.style[p] = Math.ceil(h) + "px";
+      // a row that wraps would share the reserved height among its lines: the buttons and labels in it would be stretched
+      const c = getComputedStyle(el); if (c.display.endsWith("flex") && c.flexWrap === "wrap" && c.alignContent === "normal"){ el.style.alignContent = "flex-start"; el.dataset.axPack = "1"; } });
   }
   function reserve(){
     if (!window.AX_TR || document.readyState === "loading") return;   // loaded in <head>: DOMContentLoaded asks again

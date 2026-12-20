@@ -62,10 +62,12 @@ Admins always have full access. The admin site is separate from the platform: ht
 - **Preview ↗** saves the course and opens it on the platform. **Publish** puts it live; **Move to drafts** hides it again.
 - Career roadmaps link each step to a published course whose title matches the step (e.g. a course titled "Automotive Fundamentals"). Until then the step says "Course coming soon".
 
-Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.json`, `coupons.json`, `grants.json` (who redeemed which coupon, and until when), `sessions.json` (who is logged in), `learners/` (one file per member: course progress, points, badges, notes, bookmarks and favorite courses), `certificates.json`, `reviews.json`, `messages.json` (contact form), `pages.json` (the information pages, once you change one), `community.json` (the community: its communities, posts, reports, restricted members and moderation settings; made on first use from an older `forum.json`, or from the sample discussions in `server/forum_seed.json`) and `events.jsonl` (the visit log behind the dashboard). Images and PDFs you put in lessons are saved in the `uploads` folder. Back up both folders; delete `events.jsonl` to reset the statistics.
+Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.json`, `coupons.json`, `grants.json` (who redeemed which coupon, and until when), `plans.json` (the plans entered by the admins), `sessions.json` (who is logged in), `learners/` (one file per member: course progress, points, badges, notes, bookmarks and favorite courses), `certificates.json`, `reviews.json`, `messages.json` (contact form), `pages.json` (the information pages, once you change one), `community.json` (the community: its communities, posts, reports, restricted members and moderation settings; made on first use from an older `forum.json`, or from the sample discussions in `server/forum_seed.json`) and `events.jsonl` (the visit log behind the dashboard). Images and PDFs you put in lessons are saved in the `uploads` folder. Back up both folders; delete `events.jsonl` to reset the statistics.
 
 ### What members get from the server
 
+- **Dashboard**: growth (visitors, new and active members, lessons), *What they like* (the parts of the platform from the most to the least used, every course, simulator, article… and those nobody opened, what people search for) and *Who they are* (role, level, country, language, sign-up method, what each group likes, where visitors come from, when they come). Your own visits and the editors' are left out unless you tick the box. To follow an advert, add `/?utm_source=linkedin&utm_campaign=summer` to your address in its link.
+- **Plans**: who has a plan, who pays, how many days are left, and who ends within 15 days. Payments are not connected: when a member pays you, enter the plan here (*Give a plan*); it stops by itself after its last day. Data: `plans.json`.
 - **Challenges and badges**: write the challenges in the admin site (**Challenges**): title, description and questions in each language you want, the time, the share of right answers needed (70% unless you change it), the emoji and the colour of the badge. A member who passes one gets its badge once: it shows on their dashboard and profile, they get a notification, and they can download it (PDF or picture) or print it, a small portrait card (A6). Members keep their badges when a challenge is hidden or deleted. Saved in `data/challenges.json` and `data/badges.json`.
 - **Points**: a learner gets 5 points, once, for a finished chapter: every lesson done and every quiz of the chapter passed (70%). Single lessons and quizzes give no points. Passing the final exam gives 15 points, once; the certificate of a course without an exam gives none. Other points: challenge 15, community answer 10, community post 5, welcome 10.
 - **Skills and recommendations**: in Course details, choose up to 6 skills for a course (type to search, Enter to add, ✕ to remove; you can write new ones). Published courses that share a skill are recommended: on the dashboard (“Recommended for you”), on each course page, and in the career roadmap of the AI assistant. A course with no skill in common with others is never recommended.
@@ -76,7 +78,7 @@ Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.
 - **At the end of a course**: a window asks the learner for a review (they can do it later, from the certificate page), then offers the certificate; a notification tells them too. *Download PDF* saves the certificate in landscape as `Name - Course - Certification.pdf`. The signature is the file `assets/signature.svg`: replace it with your own (a wide picture with a transparent background) to change it on every certificate.
 - **Certificates anyone can check**: the server grades the final exam and issues the certificate with an ID like `AX-7KQ2-M9XD`. The certificate shows a check link (`/#/verify/AX-…`) that an employer can open; the footer of every page also links to the check page.
 - **A shared community**: every member sees the same discussions. Authors and admins can delete posts (the admin sees a Delete button on every post). A member joins a community before posting or answering in it. Each community's editor (admin site, Community › Communities › Edit) has *Members who did not join can read its posts*: ticked (the default), everyone reads it; unticked, only its members (and admins) do, and the others see its name and the Join button.
-- **Ratings and reviews**: members who finished a course can give it 1–5 stars and a review; the average shows on the course card. Admins can delete any review.
+- **Ratings and reviews**: members who finished a course can give it 1–5 stars and a review, one per course; it cannot be changed, only deleted, and then they can write another one; the average shows on the course card. The *Reviews* tab of a course shows the average, how the ratings are spread, a search and a filter; members say whether a review was helpful, or report it. The admin site's **Reviews** page lists every review, with a search and filters (course, stars, reported): admins see who wrote each one and can delete it; sub-admins only read them, with the username. Reported reviews are also in **Community > Reports**: keep or delete them (they stay visible until then). Admins can delete any review.
 - **Community moderation** (admin site, Community): posts and answers with a link, or with a banned word, wait in the review queue until you approve or reject them; members report posts (a post reported by 3 members is hidden until you decide); you can pin, close, move or remove posts, restrict a member for a time or for good, trust a member (their links are not held), manage the communities and accept the ones members propose. The Settings tab holds the banned words, the always-allowed sites and the community rules.
 - **Their own data**: on the profile page, members can download everything kept about them (a JSON file) or delete their account. Deleting removes the account, progress, certificates and reviews; community posts stay, shown as written by a deleted member (their votes, follows, memberships and reports are removed); the e-mail is removed from the visit log and coupon records.
 - **Search** (🔍 in the top bar, or the / key) across courses, lesson text, simulators, news, discussions, jobs and challenges.
@@ -95,7 +97,7 @@ In **Users & access**, the **Role** column has a *Change…* button for every me
 - **Read only**: the member learns (courses, simulators, quizzes, exams, certificates, private notes) but cannot post in the community, comment on or like the news, or write reviews. The platform tells them so where they would post.
 - **Editor**: the member also gets the admin site, with only the parts you tick (Courses, Simulators, Challenges, News). Editors write drafts and click **Ask to publish**; they cannot publish, change or delete what is published, choose the home page, order the simulators or touch the API keys and news feeds.
 
-**Deleting an account**: the *Delete account…* link under each member (not the admins) deletes it for good after you type their e-mail address: profile, progress, certificates, reviews, role and full access; their community posts and news comments stay, shown as written by a deleted member. With `service_role_key` in `config.json` their Supabase sign-in is removed too; otherwise the admin site tells you to remove it in the Supabase dashboard (Authentication › Users).
+**Deleting an account**: the *Delete account…* link under each member (not the admins) deletes it for good after you type their e-mail address: profile, progress, certificates, reviews, role and full access; their community posts and news comments stay, shown as written by a deleted member. With `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` their Supabase sign-in is removed too; otherwise the admin site tells you to remove it in the Supabase dashboard (Authentication › Users).
 
 Requests wait on the **Approvals** page (the number next to it in the sidebar). Open one to check it: publishing it with the normal Publish button is your approval; **Send back…** returns it to the editor with a note saying what to change. Only the admins of `config.json` can approve.
 
@@ -109,24 +111,27 @@ signed in on the platform at least once (the server knows admins by their hashed
 
 ## 2. Sign-in with Supabase
 
-Supabase checks who signs in (Google, GitHub, or e-mail address + password; the password goes to Supabase directly).
-Members can also log in with their **username** + password: Supabase only knows e-mail addresses, so that log-in goes
-through the server (`POST /auth/login`), which finds the address (never shown to the browser) and passes the password
-on to Supabase without keeping it. Supabase limits sign-ins per IP address, and these all come from the server's
-address: if many members log in by username at once, raise *Rate limits → Sign-ups and sign-ins* in Supabase.
-Right after, the browser hands the Supabase token to
-the server once (`POST /auth/supabase`); the server asks Supabase whose it is and opens its own session (cookie `ax_sid`,
-30 days). Accounts are matched by e-mail address, so members keep their data whatever way they sign in.
+Supabase checks who signs in (Google, GitHub, or e-mail address or username + password). The browser never talks to
+Supabase's API: it sends the sign-in to this server (`POST /auth/…`), which asks Supabase (`server/supa.py`) and opens
+its own session (cookie `ax_sid`, 30 days). The password is passed on to Supabase and never kept. Accounts are matched by
+e-mail address, so members keep their data whatever way they sign in.
+
+Supabase limits sign-ins and e-mails per IP address, and they all come from this server's address: before real use, raise
+*Authentication → Rate limits* in Supabase. The server has its own limits for each visitor and each account.
 
 1. **Create the project**: https://supabase.com → New project (name, database password, nearest region).
-2. **Keys** (Project Settings → API / API Keys) into `server/config.json`:
+2. **Keys** (Project Settings → API Keys) into `.env.local` in the project folder (template: `.env.example`):
 
-```json
-"supabase": { "url": "https://xxxx.supabase.co", "anon_key": "eyJ… or sb_publishable_…", "service_role_key": "eyJ… or sb_secret_…" },
+```
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_ANON_KEY=eyJ… or sb_publishable_…
+SUPABASE_SERVICE_ROLE_KEY=eyJ… or sb_secret_…
 ```
 
-   `service_role_key` is optional and secret (it never reaches the browser): with it, deleting an AUTOLAXY account also
-   deletes the Supabase user.
+   None of them reaches the browser, and the file is never served or committed. `SUPABASE_SERVICE_ROLE_KEY` is optional:
+   with it, deleting an AUTOLAXY account also deletes the Supabase user. Online, set the same names as environment
+   variables at your host (they win over the file), or copy `.env.local` to the server yourself. Do not give them names
+   that start with `NEXT_PUBLIC_`: Next.js would put those in the pages.
 3. **Authentication → URL Configuration**: *Site URL* `http://localhost:8000` (later your `base_url`); *Redirect URLs*
    `http://localhost:8000/**` and `http://localhost:3000/**` (later also `https://your-domain/**`).
 4. **Authentication → Sign In / Providers → Email**: on, *Confirm email* on (the server refuses unconfirmed
@@ -185,6 +190,8 @@ Before you apply for AdSense: put the site online under your own domain, and rep
 
 ## When you put the site online
 
+- The server is a Python program that keeps running and saves members' data in `data/` and `uploads/`. It needs a machine of its own with a permanent disk, such as a VPS. Serverless hosts (Vercel) and plain shared hosting do not fit: they do not keep the program running, or lose the files it writes.
+- Set the Supabase keys there (section 2): `.env.local` and `server/config.json` are not in Git.
 - Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. In Supabase, set it as *Site URL* and add `https://your-domain/**` to the *Redirect URLs*. The links in the e-mails use `base_url` too. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
 - Serve it over **HTTPS** behind a reverse proxy such as Caddy (it gets the certificate for you): keep `"host": "127.0.0.1"`, point the proxy at `localhost:8000`, and set `"behind_proxy": true` so rate limits see each visitor's real address. Example Caddyfile:
 

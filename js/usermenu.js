@@ -1,7 +1,7 @@
 /* The account button at the right of the top bar (#profileChip, in index.html and the pages made by server/pages.py).
    Signed out: a "Sign in" link and the "Get started" button (the account form, #/get-started). Signed in: the member's picture (or initial), first name and points; it opens a menu
    with Profile, Dashboard, Settings, Help (Admin area for admins) and Sign out.
-   The page tells it who is signed in: AXUserMenu.set({name, email, picture, points, full, admin, member}) or set(null)
+   The page tells it who is signed in: AXUserMenu.set({name, email, picture, points, full, paid (the plan's name), admin, member}) or set(null)
    (js/app.js updateChip, js/pages.js). AXUserMenu.onSignOut(fn) replaces the default sign-out (log out, then home). */
 (function(){
   const chip = document.getElementById("profileChip"), panel = document.getElementById("umPanel");
@@ -58,7 +58,7 @@
     chip.title = T("Account menu");
     chip.innerHTML = `${avatar(me, "um-av")}<span class="um-name">${esc(first(me.name) || me.email)}</span>`
       + (me.points != null ? `<span class="um-pts">${esc(T("{0} pts", me.points))}</span>` : "")
-      + (me.full ? `<span class="um-star" title="${esc(T("Full access"))}">⭐</span>` : "") + CHEV;
+      + (me.full ? `<span class="um-star" title="${esc(T(me.paid || "Full access"))}">⭐</span>` : "") + CHEV;
   }
 
   function drawPanel(){
@@ -67,7 +67,7 @@
     panel.innerHTML = `
       <div class="um-head">${avatar(me, "um-av big")}
         <div class="um-who"><b translate="no">${esc(me.name || me.email)}</b><span class="um-mail" translate="no">${esc(me.email)}</span>
-          <span class="um-tags">${me.full ? `<span class="tag premium">⭐ ${esc(T(me.admin ? "Admin" : "Full access"))}</span>` : me.plan ? `<span class="tag">${esc(T(me.plan))}</span>` : ""}
+          <span class="um-tags">${me.full ? `<span class="tag premium">⭐ ${esc(T(me.admin ? "Admin" : me.paid || "Full access"))}</span>` : me.plan ? `<span class="tag">${esc(T(me.plan))}</span>` : ""}
             ${me.points != null ? `<span class="tag">${esc(T("{0} pts", me.points))}</span>` : ""}</span></div></div>
       <div class="um-list" role="none">
         ${item(base + "profile", "profile", "Profile")}

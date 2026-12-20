@@ -27,6 +27,8 @@ import supa  # noqa: E402
 import social  # noqa: E402
 import admins as admins_mod  # noqa: E402
 import roles  # noqa: E402
+import plans  # noqa: E402
+import insights  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -251,7 +253,7 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_html(text, 200, [("Content-Security-Policy", SIM_SANDBOX)])
 
     def premium(self, email):
-        """Full access (admin, access list, coupon) or a Premium/Pro plan chosen on the Pricing page."""
+        """Full access (admin, a plan, access list, coupon) or a Premium/Pro plan chosen on the Pricing page (a demo)."""
         if not email:
             return False
         if ds.access_info(email, self.cfg()["admins"])["fullAccess"]:
@@ -314,12 +316,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def delete_member(self, email):
         """Deletes an account and its personal data (the member themselves, or an admin: Users & access). True when the
-        Supabase sign-in was removed too (it needs service_role_key in config.json)."""
-        gone = supa.delete_user(self.cfg(), ds.user_record(email).get("sbid"))
+        Supabase sign-in was removed too (it needs SUPABASE_SERVICE_ROLE_KEY)."""
+        gone = supa.delete_user(ds.user_record(email).get("sbid"))
         ds.delete_account(email)
         challenges.forget(email)
         community.forget(email)
         roles.forget(email)
+        plans.forget(email)
         self.drop_sessions(email)
         return gone
 
@@ -395,13 +398,12 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({"ok": False, "error": str(e), "suggestions": ds.suggest_usernames(*names, email=email)})
         if path == "/api/config":
-            c = self.cfg()
-            sb = supa.conf(c)
-            return self.send_json({**supa.settings(c), "supabase": sb and {"url": sb["url"], "anonKey": sb["anon_key"]}, "code": CODE_TIME})
+            return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME})   # never its keys
         if path == "/api/courses":
             cs = ds.courses()   # visitors who are not members get the cards only: no lesson text, no questions
-            return self.send_json({"courses": cs if self.registered() else ds.course_outlines(cs), "home": ds.home_courses(),
-                                   "homeCount": ds.home_count()})
+            member = self.registered()
+            return self.send_json({"courses": cs if member else ds.course_outlines(cs), "home": ds.home_courses(), "homeCount": ds.home_count(),
+                                   "popular": insights.popular(self.cfg()["admins"]) if member else []})
         if path == "/api/news":
             return self.send_json({"articles": news.public_list(), "homeCount": news.home_count()})
         if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
@@ -442,7 +444,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(ds.notifications(email))
             if self.limited("account", email):
                 return
-            return self.send_json({**ds.export_account(email), **challenges.export(email), **community.export(email), **roles.export(email)}, extra_headers=[
+            return self.send_json({**ds.export_account(email), **challenges.export(email), **community.export(email), **roles.export(email), "plan": plans.export(email)}, extra_headers=[
                 ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
         if path.startswith("/api/admin/"):
             return self.admin_get(path)
@@ -487,35 +489,8 @@ class Handler(SimpleHTTPRequestHandler):
                     sessions.pop(ds._sid_hash(sid), None)
                     ds.save_sessions(sessions)
             return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
-        if path == "/auth/supabase":   # {token, method}: signed in with Supabase (js/sb.js) → the platform's own session
-            if self.limited("auth"):
-                return
-            body = self.read_json() or {}
-            user = supa.user_from_token(self.cfg(), body.get("token"), str(body.get("method") or ""))
-            if not user:
-                return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
-            if body.get("newPassword") is True:   # a new password (the e-mail's link, js/sb.js recover): other devices sign out
-                self.drop_sessions(user["email"])
-            return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
-        if path == "/auth/login":   # {username, password}: log in by username (js/sb.js signInName); Supabase needs the
-            body = self.read_json() or {}   # e-mail address, which stays here (never sent to the browser)
-            name = str(body.get("username") or "").strip().lstrip("@").lower()[:40]
-            if self.limited("login") or self.limited("login", "u:" + name):   # per visitor and per username
-                return
-            pw = body.get("password")
-            email = ds.email_for_username(name) if isinstance(pw, str) and 0 < len(pw) <= 200 else None
-            token, err = supa.password_login(self.cfg(), email, pw) if email else (None, "invalid_credentials")
-            user = supa.user_from_token(self.cfg(), token, "email") if token else None
-            if token:
-                supa.end_session(self.cfg(), token)
-            if user:
-                return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user)])
-            msg, status = {
-                "invalid_credentials": ("Wrong username or password.", 401),
-                "email_not_confirmed": ("Confirm your e-mail address first: open the link we sent you.", 403),
-                "over_request_rate_limit": ("Too many tries. Please wait a few minutes and try again.", 429),
-            }.get(err, ("Sign-in is not available at the moment. Please try again.", 503))
-            return self.send_json({"error": msg, "code": err or "unavailable"}, status)
+        if path.startswith("/auth/"):
+            return self.auth_post(path)
         if path == "/api/track":
             return self.track()
         if path == "/api/contact":
@@ -546,6 +521,84 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": str(e)}, 400)
             return self.send_json({"days": days, **self.me(s)})
         return self.send_json({"error": "Not found"}, 404)
+
+    def auth_post(self, path):
+        """Signing in (js/sb.js). The browser only talks to this server, which asks Supabase (server/supa.py, the only
+        place with the keys) and opens the platform's own session. Passwords are passed on, never kept."""
+        body = self.read_json()
+        if not isinstance(body, dict):
+            return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        text = lambda k, n=200: body[k].strip()[:n] if isinstance(body.get(k), str) else ""
+        password = body.get("password") if isinstance(body.get("password"), str) and len(body["password"]) <= 200 else ""
+        # where Supabase sends the person back to: the address the site is open at (Supabase accepts its Redirect URLs only)
+        back = (text("origin") if re.fullmatch(r"https?://[\w.-]+(:\d+)?", text("origin")) else self.base_url()) + "/"
+        if path != "/auth/oauth" and self.limited("auth"):
+            return
+        try:
+            if path == "/auth/login":   # {login: e-mail address or username, password}
+                login = text("login").lower()
+                named = "@" not in login.lstrip("@")
+                login = login.lstrip("@") if named else login
+                if self.limited("login", "u:" + login):   # per account, whoever tries
+                    return
+                # the address of a username stays here: never sent to the browser
+                email = ds.email_for_username(login[:40]) if named else login
+                try:
+                    if not email or not password:
+                        raise supa.SupaError("invalid_credentials")
+                    token = supa.password_login(email, password)
+                except supa.SupaError as e:
+                    if e.code != "invalid_credentials":
+                        raise
+                    raise supa.SupaError("invalid_login" if named else e.code,
+                                         "Wrong username or password." if named else "Wrong e-mail address or password.", 401)
+                return self.sign_in(token, "email")
+            if path in ("/auth/signup", "/auth/resend", "/auth/forgot"):
+                email = text("email").lower()
+                if not EMAIL_RE.fullmatch(email):
+                    return self.send_json({"error": "Enter a valid e-mail address."}, 400)
+                if path == "/auth/signup":   # {email, password, lang, first_name, last_name, username}
+                    data = {k: text(k, 60) for k in ("lang", "first_name", "last_name", "username") if text(k)}
+                    token = supa.sign_up(email, password, data, back)
+                    return self.sign_in(token, "email") if token else self.send_json({"sent": True})
+                (supa.resend if path == "/auth/resend" else supa.forgot)(email, back)
+                return self.send_json({"sent": True})
+            if path == "/auth/verify":   # {token, type}: the link of the confirmation e-mail
+                kind = text("type") if text("type") in ("email", "signup", "magiclink") else "email"
+                return self.sign_in(supa.verify_link(text("token"), kind), "email")
+            if path == "/auth/reset":   # {token, password}: the link of the Reset Password e-mail, with the new password
+                token = supa.verify_link(text("token"), "recovery")
+                try:
+                    supa.set_password(token, password)
+                except supa.SupaError:
+                    supa.end_session(token)
+                    raise
+                return self.sign_in(token, "email", new_password=True)
+            if path == "/auth/oauth":   # {provider}: where to go; the secret of this sign-in waits in a cookie scripts cannot read
+                if text("provider") not in ("google", "github"):
+                    return self.send_json({"error": "Not found"}, 404)
+                url, verifier = supa.oauth_start(text("provider"), back)
+                return self.send_json({"url": url}, extra_headers=[
+                    self.cookie("ax_pkce", text("provider") + "." + verifier, 1800, "/auth")])
+            if path == "/auth/exchange":   # {code}: back from Google or GitHub
+                kept = self.cookies().get("ax_pkce")
+                provider, _, verifier = (kept.value if kept else "").partition(".")
+                if not verifier or not text("code"):
+                    return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
+                return self.sign_in(supa.oauth_finish(text("code"), verifier), provider, [self.cookie("ax_pkce", "", 0, "/auth")])
+        except supa.SupaError as e:
+            return self.send_json({"error": e.message, "code": e.code}, e.status)
+        return self.send_json({"error": "Not found"}, 404)
+
+    def sign_in(self, token, method, headers=(), new_password=False):
+        """Opens the platform's session for the person behind a Supabase access token, whose Supabase session ends here."""
+        user = supa.user_from_token(token, method)
+        supa.end_session(token)
+        if not user:
+            return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
+        if new_password:   # the other devices sign out
+            self.drop_sessions(user["email"])
+        return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user), *headers])
 
     def member_post(self, path):
         """Signed-in members: progress sync, exams, forum, reviews, their own data."""
@@ -611,10 +664,13 @@ class Handler(SimpleHTTPRequestHandler):
             if self.limited("vote", email):
                 return
             return self.send_json(ds.read_notifications(email, body.get("read")))
-        if path == "/api/reviews":
-            if self.read_only(email, admin) or self.limited("review", email):
+        if path in ("/api/reviews", "/api/reviews/vote", "/api/reviews/report"):   # vote: {course, id, vote}; report: {course, id, reason, note}
+            what = path.rpartition("/")[2]
+            if self.read_only(email, admin) or self.limited("vote" if what == "vote" else "review", email):
                 return
-            if g(ds.save_review, email, body) is Ellipsis:
+            done = (g(ds.vote_review, email, body) if what == "vote" else g(ds.report_review, email, body, community.REASONS) if what == "report"
+                    else g(ds.save_review, email, body))
+            if done is Ellipsis:
                 return
             return self.send_json({"reviews": ds.reviews_for(str(body.get("course", "")), email)})
         if path == "/api/account/confirm-name":   # {name}: the member checked their name on the site and confirms it
@@ -662,6 +718,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             return self.send_json({"reviews": ds.reviews_for(q.get("course", ""), email)})
         return self.send_json({"error": "Not found"}, 404)
+
+    def with_reviews(self, r):
+        """The admin's community page also answers the reports of course reviews."""
+        rs = ds.reported_reviews()
+        return {**r, "reviews": rs, "counts": {**r["counts"], "reported": r["counts"]["reported"] + len(rs)}}
 
     def query(self):
         return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
@@ -822,7 +883,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     # The admin site's calls an editor may use (server/roles.py), with the right each needs (None: any editor).
     EDITOR_PATHS = {"/api/admin/courses": "courses", "/api/admin/sims": "sims", "/api/admin/challenges": "challenges", "/api/admin/news": "news",
-                    "/api/admin/upload": None, "/api/admin/approvals": None}
+                    "/api/admin/upload": None, "/api/admin/approvals": None, "/api/admin/reviews": None}
 
     def gate(self, path):
         """Who calls the admin site: "admin", "editor" (a call their rights allow), or None after a 403."""
@@ -845,6 +906,22 @@ class Handler(SimpleHTTPRequestHandler):
         # the admins who have signed in (config.json has only their hashes)
         return {"emails": ds.access_list(), "admins": [u["email"] for u in users if u.get("source") == "admin"], "users": users,
                 "rights": list(roles.RIGHTS)}
+
+    def plans_payload(self):
+        return plans.payload(self.cfg()["admins"])
+
+    def dashboard(self, q):
+        """The dashboard (server/insights.py): ?days=1|7|30|90|365 or ?from=&to= (days, both
+        included), &tz=<minutes ahead of UTC>&team=1 (count the team's visits too), with what waits for an admin right now."""
+        number = lambda k, d: int(q[k]) if re.fullmatch(r"-?\d{1,4}", q.get(k, "")) else d
+        days, tz = number("days", 30), max(-840, min(840, number("tz", 0)))
+        admins = self.cfg()["admins"]
+        soon, totals = plans.ending(admins)
+        c = community.counts()
+        return {**insights.dashboard(days if days in insights.PERIODS else 30, q.get("team") == "1", tz, admins, q.get("from", "")[:10], q.get("to", "")[:10]),
+                "plans": {**totals, "ending": soon[:5]},
+                "waiting": {"approvals": roles.pending_count(), "reports": c["reports"] + len(ds.reported_reviews()), "queue": c["queue"],
+                            "proposals": c["proposals"], "messages": sum(1 for m in ds.messages() if not m.get("read"))}}
 
     def item_info(self, kind, iid):
         """(item or None, title, icon) of a course, simulator, challenge or article."""
@@ -921,14 +998,21 @@ class Handler(SimpleHTTPRequestHandler):
         q = self.query()
         if path == "/api/admin/approvals":
             return self.send_json(self.approvals_payload(None if who == "admin" else roles.editor_rights(self.me_email())))
+        if path == "/api/admin/reviews":   # all the course reviews; a sub-admin reads them, without names, e-mails or reports
+            return self.send_json({"reviews": ds.all_reviews(who == "admin")})
         if who == "editor" and path == "/api/admin/news" and not q.get("id"):   # articles only: no API keys, no feeds
             return self.send_json({**news.admin_all(), "keys": [], "feeds": []})
         if path in ("/api/admin/access", "/api/admin/users"):
             return self.send_json(self.access_payload())
         if path == "/api/admin/stats":
-            return self.send_json(ds.stats(q.get("days", 30)))
+            r = self.guarded(self.dashboard, q)
+            return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/plans":   # ?counts=1: only the number of the sidebar
+            if q.get("counts"):
+                return self.send_json({"soon": plans.payload(self.cfg()["admins"])["totals"]["soon"]})
+            return self.send_json(self.plans_payload())
         if path == "/api/admin/courses":
-            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count()})
+            return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count(), "popular": insights.popular(self.cfg()["admins"])})
         if path == "/api/admin/coupons":
             return self.send_json({"coupons": ds.coupons()})
         if path == "/api/admin/messages":
@@ -940,7 +1024,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/learning":
             return self.send_json(ds.learning_stats())
         if path == "/api/admin/community":   # ?counts=1: only the numbers of the sidebar
-            return self.send_json(community.counts() if q.get("counts") else community.admin_all(self.cfg()["admins"]))
+            if q.get("counts"):
+                c = community.counts()
+                return self.send_json({**c, "reports": c["reports"] + len(ds.reported_reviews())})
+            return self.send_json(self.with_reviews(community.admin_all(self.cfg()["admins"])))
         if path == "/api/admin/sims":
             if q.get("raw"):  # the HTML file of one language as it was uploaded, to download it
                 lang = q.get("lang", "en")
@@ -1017,8 +1104,13 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             return self.send_json({"links": social.links()})
         if path == "/api/admin/community":   # {action, ...}: see community.moderate
-            r = self.guarded(community.moderate, body, self.cfg()["admins"])
-            return None if r is Ellipsis else self.send_json(r)
+            admins = self.cfg()["admins"]
+            if body.get("action") in ("review-keep", "review-delete"):   # a reported course review: {course, id}
+                fn, who = (ds.keep_review, ()) if body["action"] == "review-keep" else (ds.delete_review, (None, True))
+                r = self.guarded(fn, *who, str(body.get("course") or ""), body.get("id"))
+                return None if r is Ellipsis else self.send_json(self.with_reviews(community.admin_all(admins)))
+            r = self.guarded(community.moderate, body, admins)
+            return None if r is Ellipsis else self.send_json(self.with_reviews(r))
         try:
             if path == "/api/admin/access":
                 email = (body.get("email") or "").strip().lower()
@@ -1026,6 +1118,9 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError("Enter a valid e-mail address.")
                 ds.set_access(email, True)
                 return self.send_json(self.access_payload())
+            if path == "/api/admin/plans":   # a member's plan: given, renewed or changed (server/plans.py)
+                plans.save(body, self.me_email())
+                return self.send_json(self.plans_payload())
             if path == "/api/admin/courses":
                 return self.send_json(self.admin_courses(body))
             if path == "/api/admin/pages":
@@ -1320,6 +1415,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "Enter a valid e-mail address."}, 400)
             ds.set_access(email, False)
             return self.send_json(self.access_payload())
+        if path == "/api/admin/plans":   # ?email=: stops the member's plan now
+            try:
+                plans.end(q.get("email", "").strip().lower(), self.me_email())
+            except LookupError as e:
+                return self.send_json({"error": str(e)}, 404)
+            return self.send_json(self.plans_payload())
         if path == "/api/admin/users":   # ?email=: an admin deletes a member's account (never an admin's)
             email = q.get("email", "").strip().lower()
             if email in self.cfg()["admins"]:
@@ -1393,8 +1494,8 @@ def main():
     sessions.update(ds.load_sessions())  # members stay logged in across restarts
     threading.Thread(target=read_feeds, daemon=True, name="news-feeds").start()
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
-    print("  Sign-in:          " + ("Supabase " + supa.conf(cfg)["url"] if supa.conf(cfg) else
-                                    "not configured: add the supabase block to server/config.json (server/README.md)"))
+    print("  Sign-in:          " + ("Supabase " + supa.conf()["url"] if supa.conf() else
+                                    "not configured: add the SUPABASE_… keys to .env.local (server/README.md)"))
     print("  Admins:           " + (f"{len(cfg['admins'])} (kept as hashes; python server/admins.py list)" if cfg["admins"]
                                     else "none — add your e-mail to \"admins\" in server/config.json"))
     # hash the known members' addresses now, so that the admin check never makes a page wait (server/admins.py)

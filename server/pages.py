@@ -468,7 +468,7 @@ def shell(head, main, lang="en", main_class="wrap", nav=None):
     if nav:
         top = top.replace(f'<a href="/#/{nav[1:]}">', f'<a href="/#/{nav[1:]}" class="active" aria-current="page">', 1)
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("visit", "notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{esc(lang)}">
 <head>
@@ -523,7 +523,7 @@ def render(pid, drafts=False):
     v = p["versions"][first]
     plain = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", v["html"]))).strip()
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("visit", "notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{first}">
 <head>

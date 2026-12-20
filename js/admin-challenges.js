@@ -144,6 +144,7 @@ window.AdminChallenges = (function(){
         return;
       }
       box.innerHTML = tabs + `<fieldset class="ch-set" ${mine() ? "" : "disabled"}>
+        ${Object.keys(c.versions).length > 1 ? `<div class="item-top"><b>${esc(name)}</b><button type="button" class="ghost small danger-text" id="chDelV">Delete this language version</button></div>` : ""}
         <label>Title<input id="chT" value="${esc(v.title)}" maxlength="${MAX.title}" ${c.id ? "" : "autofocus"}></label>
         <label><span>Short description</span> <span class="small muted">(optional, on the challenge's card)</span><textarea id="chD" rows="2" maxlength="${MAX.desc}">${esc(v.desc)}</textarea></label>
         <h2 class="sm-h">${esc(T("Questions ({0})", v.questions.length))}</h2>
@@ -157,8 +158,7 @@ window.AdminChallenges = (function(){
             ${q.options.map((o, oi) => `<div class="row" style="gap:.5rem;flex-wrap:nowrap"><input type="radio" name="cha-${k}" data-a="${oi}" ${q.a === oi ? "checked" : ""} aria-label="${esc(T("Answer {0} is correct", oi + 1))}">
               <input data-o="${oi}" value="${esc(o)}" maxlength="200" placeholder="${esc(T(oi > 1 ? "Answer {0} (optional)" : "Answer {0}", oi + 1))}"></div>`).join("")}</fieldset>
           <label><span>Explanation shown after answering</span> <span class="small muted">(optional)</span><input data-f="why" value="${esc(q.why)}" maxlength="300"></label></div>`).join("")}
-        <div class="row" style="justify-content:space-between"><button type="button" class="ghost" id="chAdd" ${v.questions.length >= MAX.questions ? "disabled" : ""}>＋ Add a question</button>
-          ${Object.keys(c.versions).length > 1 ? `<button type="button" class="ghost small danger-text" id="chDelV">Delete this language version</button>` : ""}</div></fieldset>`;
+        <div class="row"><button type="button" class="ghost" id="chAdd" ${v.questions.length >= MAX.questions ? "disabled" : ""}>＋ Add a question</button></div></fieldset>`;
       bindTabs();
       $("chT").oninput = e => { v.title = e.target.value; touch(); preview(); };
       $("chD").oninput = e => { v.desc = e.target.value; touch(); };

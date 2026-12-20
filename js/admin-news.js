@@ -309,7 +309,8 @@ window.AdminNews = (function(){
           <div id="rteHost"></div>
         </section>
         <aside class="nw-side">
-          <div class="card"><h2 class="nw-h">Publishing</h2>
+          <div class="card"><div class="item-top"><h2 class="nw-h">Publishing</h2>
+              <button type="button" class="ghost small danger-text" id="arDel" aria-label="Delete this article" title="Delete this article" ${origId ? "" : "hidden"}>Delete</button></div>
             <label>Date<input type="date" id="arDate" value="${esc(a.date)}"></label>
             <p class="small muted" id="arWhen" style="margin:.2rem 0 .6rem"></p>
             <label>Address<input id="arId" value="${esc(a.id)}" maxlength="80" placeholder="filled in from the title"></label>
@@ -331,7 +332,6 @@ window.AdminNews = (function(){
             <label>Author <span class="muted small">(optional)</span><input id="arAuthor" value="${esc(a.author)}" maxlength="80"></label>
             <label>Source <span class="muted small">(optional: an article from elsewhere)</span><input id="arSrcN" value="${esc(a.source.name)}" maxlength="80" placeholder="Name, e.g. Euro NCAP"></label>
             <input id="arSrcU" value="${esc(a.source.url)}" maxlength="1000" placeholder="https://… address of the original" aria-label="Address of the original article" style="margin-top:.4rem"></div>
-          <button type="button" class="ghost small danger-text" id="arDel" ${origId ? "" : "hidden"}>Delete this article</button>
         </aside>
       </div>`);
 

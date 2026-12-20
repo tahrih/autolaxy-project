@@ -44,7 +44,7 @@
     try {
       const [me, cfg] = await Promise.all([api("GET", "/api/me"), api("GET", "/api/config")]);
       serverCfg = cfg; await useMe(me);
-      if (window.AXSupa && AXSupa.init(cfg.supabase) && (oauthBack = AXSupa.takeReturn())) history.replaceState(null, "", location.pathname + "#/auth");
+      if (cfg.supabase && (oauthBack = AXSupa.takeReturn())) history.replaceState(null, "", location.pathname + "#/auth");
     } catch(e){
       // Opened without the AUTOLAXY server (e.g. a plain static server): sign-in is unavailable.
       serverCfg = { google:false, github:false, email:false, offline:true }; Store.useAccount(null);
@@ -91,7 +91,7 @@
     const challenges = loadChallenges();   // together: both are for members, so both are read again after a log-in or sign-out
     try {
       const r = await api("GET", Store.canEdit("courses") ? "/api/admin/courses" : "/api/courses");   // admins and course editors: drafts too
-      list = r.courses; home = Array.isArray(r.home) ? r.home : null; count = r.homeCount || 6;
+      list = r.courses; home = Array.isArray(r.home) ? r.home : null; count = r.homeCount || 6; AX.popular = r.popular || [];
     } catch(e){ /* offline: no courses */ }
     AX.allCourses = list;
     AX.homeCourses = home;    // the courses the admin picked for the home page, in order; null = never picked
@@ -131,18 +131,8 @@
   const urlLang = new URLSearchParams(location.hash.split("?")[1] || "").get("lang");
   if (urlLang) I18N.set(urlLang, true);
 
-  /* Anonymous usage statistics for the admin dashboard: a random visitor ID, no IP stored. */
-  const visitorId = (() => {
-    let v = localStorage.getItem("ax_vid");
-    if (!v){ v = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)); localStorage.setItem("ax_vid", v); }
-    return v;
-  })();
-  function track(e, p){
-    if (serverCfg.offline) return;
-    fetch("/api/track", { method:"POST", keepalive:true, credentials:"same-origin",
-      headers:{ "X-Requested-With":"autolaxy", "Content-Type":"application/json" },
-      body: JSON.stringify({ v:visitorId, e, p:p || {} }) }).catch(() => {});
-  }
+  /* Usage statistics for the admin dashboard (js/visit.js): a random visitor ID, no IP stored. */
+  function track(e, p){ if (!serverCfg.offline) AXVisit.track(e, p); }
 
   /* Older plain-text lessons use a small markdown subset (see js/richtext.js). */
   const md = s => AXRich.fromMarkdown(s);
@@ -157,7 +147,7 @@
     if (cleanup){ try { cleanup(); } catch(e){} cleanup = null; }
     pagesSeen++; seq++;
     const path = (location.hash.replace(/^#/, "") || "/").split("?")[0];
-    track("page_view", { path });
+    track("page_view", { path, ...(serverCfg.offline ? {} : AXVisit.entry()) });   // the first page of a visit also says where it came from
     const hit = routes.find(([re]) => re.test(path));
     const args = hit ? path.match(hit[0]).slice(1) : [];
     app.classList.toggle("wide", /^\/(course|lesson|quiz|exam)\//.test(path));   // course content uses more of the screen
@@ -231,13 +221,12 @@
   function updateChip(){
     const u = st().user, plan = AX.pricing.find(p => p.id === st().plan);
     AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(), staff:Store.isStaff(), member:isMember(),
-      plan: plan ? plan.name : "Free" } : null);
+      plan: plan ? plan.name : "Free", paid: paidPlan() ? paidPlan().name : "" } : null);
     if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
     confirmBar();
   }
   async function signOut(){
     try { await api("POST", "/auth/logout"); } catch(e){}
-    if (window.AXSupa) await AXSupa.signOut();
     chatHistory = []; Store.useAccount(null); await loadCourses(); updateChip();
     if (location.hash === "#/" || location.hash === "") route(); else location.hash = "#/";
     toast("You are signed out.");
@@ -430,13 +419,15 @@ ${featured.length ? `<section class="section">
     if (f){
       const c = course(f.dataset.fav); if (!c) return;
       toast(Store.toggleBookmark(c.id) ? "Added to your favorites" : "Removed from your favorites");
-      const box = f.parentElement; f.outerHTML = favBtn(c, f.dataset.wide); box.querySelector("[data-fav]").focus();
+      const box = f.parentElement;   // the same course can be on the page twice (the list and the recommended ones)
+      app.querySelectorAll(`[data-fav="${c.id}"]`).forEach(x => { x.outerHTML = favBtn(c, x.dataset.wide); }); box.querySelector("[data-fav]").focus();
     }
     if (d) notesDownload(d.dataset.pdf, d);
   });
   const thumb = c => c.image ? `<img class="c-thumb" src="${esc(c.image)}" alt="" loading="lazy">` : "";
-  /* A course card that says which skills it has in common with the learner or the course; list: from Store.recommend. */
-  const recCards = list => `<div class="grid">${list.map(x => courseCard(x.c, x.common)).join("")}</div>`;
+  /* A course card that says which skills it has in common with the learner or the course; list: from Store.recommend, or
+     Store.suggest, which also says why (its titles and skills are not to be translated: the text is put together here). */
+  const recCards = (list, cols = "") => `<div class="grid ${cols}">${list.map(x => courseCard(x.c, x.common, x.why)).join("")}</div>`;
   const skillSet = skills => new Map(skills.map(s => [s.toLowerCase(), 1]));
   /* Reviews of a course, always shown: stars and count, or "No reviews yet." */
   const ratingLine = c => c.rating && c.rating.count
@@ -450,18 +441,19 @@ ${featured.length ? `<section class="section">
   };
   /* A course shown in another language than the visitor's (it has no version in theirs): its language. */
   const langTag = c => c.lang && c.lang !== I18N.lang ? `<span class="tag lang-tag" translate="no" title="${esc(I18N.name(c.lang))}">${c.lang.toUpperCase()}</span>` : "";
-  function courseCard(c, common){
+  function courseCard(c, common, why){
     const shared = Array.isArray(common) ? skillSet(common) : null;   // recommended cards: the skills in common stand out
     return `<div class="course-box"><a class="card" href="#/course/${c.id}">
       ${c.premium && !Store.isPremium() ? `<span class="lock" title="Premium">🔒</span>` : ""}
       ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3 title="${esc(c.title)}">${esc(c.title)}</h3>
       <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${langTag(c)}</div>
+      ${why ? `<p class="rec-why" translate="no">${esc(I18N.t(...why))}</p>` : ""}
       ${c.bio ? `<p class="c-bio" translate="no">${esc(c.bio)}</p>` : ""}
       <div class="c-meta">
         <p class="small c-rate">${ratingLine(c)}</p>
         ${c.skills.length ? `<p class="c-skills">${c.skills.map(s => shared && shared.has(s.toLowerCase())
           ? `<span class="skill-chip common" title="In common with your interests">✓ ${esc(s)}</span>` : `<span class="skill-chip">${esc(s)}</span>`).join("")}</p>` : ""}
-        ${c.chapters ? progressLine(c) : ""}
+        ${c.chapters ? `<div class="c-prog">${progressLine(c)}</div>` : ""}
       </div>
     </a>${favBtn(c)}</div>`;
   }
@@ -486,6 +478,7 @@ ${featured.length ? `<section class="section">
         `<div class="card"><h3>New courses are on the way</h3><p class="muted">No course is published yet. Come back soon, or try the <a href="#/simulators">simulators</a> meanwhile.</p></div>`);
       return;
     }
+    const rec = st().user ? Store.suggest(3) : [];   // below the list of courses, whatever the filters
     render(head("Automotive Academy", "The heart of the platform: structured courses with lessons, quizzes and a certificate.") + `
       <div class="filters">
         <input id="fText" placeholder="Search courses" aria-label="Search courses">
@@ -493,7 +486,10 @@ ${featured.length ? `<section class="section">
         <select id="fLevel" aria-label="Level"><option value="">All levels</option>${Object.keys(AX.levels).map(l=>`<option>${l}</option>`).join("")}</select>
         <select id="fPrice" aria-label="Price"><option value="">Free and Premium</option><option value="free">Free</option><option value="premium">Premium</option></select>
       </div>
-      <div class="grid c3" id="list"></div><div id="acPager"></div>`);
+      <div class="grid c3" id="list"></div><div id="acPager"></div>
+      ${rec.length ? `<section class="section rec ac-rec"><h2>Recommended for you</h2>
+        <p class="small muted">Chosen from your courses, your skills, your career goal, jobs and what members study now.</p>${recCards(rec, "c3")}
+        ${st().roadmap || (st().user.skills || []).length ? "" : `<p class="small"><a href="#/ai?tab=road">Choose your career goal</a> · <a href="#/ai?tab=cv">Analyse your CV</a> · <span class="muted">for suggestions that fit you better</span></p>`}</section>` : ""}`);
     const draw = () => {
       const list = AX.courses.filter(c => (!f.cat || c.category === f.cat) && (!f.level || c.level === f.level)
         && (!f.price || (f.price === "premium") === c.premium)
@@ -760,34 +756,100 @@ ${featured.length ? `<section class="section">
     }
     if (still(my) && box()) drawReviews(c, list);
   }
+  /* Stars filled to any share (4.4 = the fifth one partly). */
+  const starBar = n => `<span class="rv-stars" style="--p:${n * 20}%" role="img" aria-label="${n.toLocaleString(I18N.locale(), { maximumFractionDigits:1 })} / 5">★★★★★</span>`;
+  const THUMB = `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9Z"/></svg>`;
+  // "today", "3 days ago", "2 months ago", in the visitor's language (d: YYYY-MM-DD)
+  const daysAgo = d => {
+    const n = Math.max(0, Math.floor((Date.now() - Date.parse(d + "T00:00:00Z")) / 864e5)), [k, u] = n < 7 ? [n, "day"] : n < 30 ? [Math.floor(n / 7), "week"] : n < 365 ? [Math.floor(n / 30), "month"] : [Math.floor(n / 365), "year"];
+    return new Intl.RelativeTimeFormat(I18N.locale(), { numeric:u === "day" ? "auto" : "always" }).format(-k, u);
+  };
+  /* The reviews tab: the average and how the ratings are spread (a bar filters the list), the form (one review per
+     member, which cannot be changed, only deleted: then the form comes back), then the reviews with a search and a filter.
+     The member's own review is listed first. */
+  const REVIEWS_STEP = 10;
   function drawReviews(c, list){
-    const el = document.getElementById("reviews"), mine = list.find(r => r.mine);
+    const el = document.getElementById("reviews"), mine = list.find(r => r.mine), n = list.length, logged = !!st().user && !Store.readOnly();
     const done = Object.keys(st().progress).some(k => (k === c.id || k.startsWith(c.id + "@")) && st().progress[k].certifiedAt);
-    const avg = list.length ? list.reduce((n, r) => n + r.stars, 0) / list.length : 0;
+    const avg = n ? list.reduce((a, r) => a + r.stars, 0) / n : 0, q = { text:"", star:0, shown:REVIEWS_STEP };
     const form = !st().user ? "" : Store.readOnly() ? `<p class="small muted">${esc(I18N.t("Your account can only read: you can learn, but not post, comment, like or review."))}</p>`
-      : !done ? `<p class="small muted">Finish the course to rate it.</p>` : `
+      : !done ? `<p class="small muted">Finish the course to rate it.</p>`
+      : mine ? "" : `
       <form id="rvF" class="review-form">
-        <p class="small" id="rvL" style="margin:0 0 .2rem">${mine ? "Change your rating" : "Your rating"}</p>
+        <p class="small" id="rvL" style="margin:0 0 .2rem">Your rating</p>
         <div class="stars-in" role="radiogroup" aria-labelledby="rvL">
-          ${[5,4,3,2,1].map(n => `<input type="radio" name="rvS" id="rvS${n}" value="${n}" ${mine && mine.stars === n ? "checked" : ""} required><label for="rvS${n}" title="${n} / 5" aria-label="${n} / 5">★</label>`).join("")}</div>
-        <label for="rvT">Your review (optional)</label><textarea id="rvT" maxlength="1000" rows="3">${mine ? esc(mine.text) : ""}</textarea>
-        <button style="margin-top:.6rem">${mine ? "Update my review" : "Post my review"}</button></form>`;
-    el.innerHTML = `${list.length ? `<p class="rating-big"><span class="stars" aria-hidden="true">${stars(avg)}</span> <b>${avg.toLocaleString(I18N.locale(), { maximumFractionDigits:1 })}</b> <span class="muted small">${list.length === 1 ? "1 review" : list.length + " reviews"}</span></p>` : `<p class="muted small">No reviews yet.</p>`}
+          ${[5,4,3,2,1].map(k => `<input type="radio" name="rvS" id="rvS${k}" value="${k}" required><label for="rvS${k}" title="${k} / 5" aria-label="${k} / 5">★</label>`).join("")}</div>
+        <label for="rvT">Your review (optional)</label><textarea id="rvT" maxlength="1000" rows="3"></textarea>
+        <button style="margin-top:.6rem">Post my review</button></form>`;
+    const bar = k => { const has = list.filter(r => r.stars === k).length, p = Math.round(has * 100 / n);
+      return `<button type="button" class="rv-bar" data-star="${k}" aria-pressed="false" ${has ? "" : "disabled"} aria-label="${k === 1 ? `1 star: ${p}% of the reviews` : `${k} stars: ${p}% of the reviews`}">
+        <span class="rv-track" aria-hidden="true"><i style="width:${has * 100 / n}%"></i></span><span class="rv-stars" style="--p:${k * 20}%" aria-hidden="true">★★★★★</span><span class="rv-pct" aria-hidden="true">${p}%</span></button>`; };
+    el.innerHTML = `<h2 class="rv-h">Student feedback</h2>
+      ${n ? `<div class="rv-sum"><div class="rv-avg"><b>${avg.toLocaleString(I18N.locale(), { minimumFractionDigits:1, maximumFractionDigits:1 })}</b>${starBar(avg)}<span>Course rating</span><span class="small muted">${n === 1 ? "1 review" : `${n} reviews`}</span></div>
+        <div class="rv-bars" role="group" aria-label="Filter ratings">${[5,4,3,2,1].map(bar).join("")}</div></div>` : `<p class="muted small">No reviews yet.</p>`}
       ${form}
-      ${list.slice(0, 30).map(r => `<div class="review"><p class="small"><span class="stars" aria-label="${r.stars} / 5">${stars(r.stars)}</span> <b translate="no">${esc(r.name)}</b> <span class="muted">· ${fmtDate(r.date)}</span>
-          ${r.mine || Store.isAdmin() ? `<button type="button" class="ghost small" data-rdel="${esc(r.id)}">Delete</button>` : ""}</p>
-        ${r.text ? `<p translate="no" style="white-space:pre-wrap">${esc(r.text)}</p>` : ""}</div>`).join("")}`;
+      ${n ? `<h2 class="rv-h">Reviews</h2>
+        <div class="rv-tools"><label>Search reviews<span class="rv-find"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg><input type="search" id="rvQ" placeholder="Search reviews" maxlength="80"></span></label>
+          <label>Filter ratings<select id="rvStar"><option value="0">All ratings</option>${[5,4,3,2,1].map(k => `<option value="${k}">${k === 1 ? "1 star" : `${k} stars`}</option>`).join("")}</select></label></div>
+        <div id="rvList"></div>` : ""}`;
+    // after a review was posted or deleted: the rating at the top of the page and the number on the tab follow
+    const changed = rs => {
+      const rating = { avg:rs.length ? Math.round(rs.reduce((a, r) => a + r.stars, 0) / rs.length * 10) / 10 : 0, count:rs.length };
+      [c, AX.courses.find(x => x.id === c.id), (AX.allCourses || []).find(x => x.id === c.id)].forEach(x => { if (x) x.rating = rating; });
+      const top = document.getElementById("toReviews"), tab = document.getElementById("ctab-reviews"), num = tab && tab.querySelector(".c-count");
+      if (top) top.innerHTML = ratingLine(c);
+      if (num) num.remove(); if (tab && rs.length) tab.insertAdjacentHTML("beforeend", ` <span class="c-count">${rs.length}</span>`);
+      drawReviews(c, rs);
+    };
     const f = document.getElementById("rvF");
     if (f) f.onsubmit = async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true;
-      try { drawReviews(c, (await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector("[name=rvS]:checked").value, text:f.rvT.value, lang:c.lang })).reviews); toast("Thank you for your review!"); }
+      try { changed((await api("POST", "/api/reviews", { course:c.id, stars:+f.querySelector("[name=rvS]:checked").value, text:f.rvT.value, lang:c.lang })).reviews); toast("Thank you for your review!"); }
       catch(err){ b.disabled = false; toast(err.message); }
     };
-    el.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
-      if (!confirm(I18N.t("Delete this review?"))) return;
-      try { drawReviews(c, (await api("DELETE", `/api/reviews?course=${encodeURIComponent(c.id)}&id=${encodeURIComponent(b.dataset.rdel)}`)).reviews); }
-      catch(err){ toast(err.message); }
-    });
+    if (!n) return;
+    const item = r => {
+      const ini = r.name.split(/[\s._]+/).filter(Boolean), first = w => [...(w || "")][0] || "";
+      return `<article class="rv" data-id="${esc(r.id)}"><span class="cm-av big" style="--h:${hue(r.name)}" aria-hidden="true">${esc((first(ini[0]) + (ini.length > 1 ? first(ini.at(-1)) : "")).toUpperCase() || "?")}</span>
+        <div class="rv-in"><div class="item-top rv-top no-reserve"><h3><span translate="no">${esc(r.name)}</span>${r.mine ? ` <span class="tag">Your review</span>` : ""}</h3>
+            ${r.mine || Store.isAdmin() ? `<button type="button" class="ghost small del" data-rdel>Delete</button>` : ""}</div>
+          <p class="rv-when">${starBar(r.stars)} <time class="muted small" datetime="${esc(r.date)}" title="${esc(fmtDate(r.date))}" translate="no">${esc(daysAgo(r.date))}</time></p>
+          ${r.text ? `<p class="rv-text" translate="no">${esc(r.text)}</p>` : ""}
+          ${r.mine ? (r.up ? `<p class="small muted">${r.up === 1 ? "1 member found it helpful" : `${r.up} members found it helpful`}</p>` : "") : logged ? `<p class="small muted rv-ask">Was this review helpful?</p>` : ""}
+          ${!r.mine && logged ? `<div class="rv-act">
+            <button type="button" class="rv-th" data-vote="1" aria-pressed="${r.vote === 1}" aria-label="Helpful" title="Helpful">${THUMB}${r.up ? `<span>${r.up}</span>` : ""}</button>
+            <button type="button" class="rv-th down" data-vote="-1" aria-pressed="${r.vote === -1}" aria-label="Not helpful" title="Not helpful">${THUMB}</button>
+            ${r.reported ? `<span class="small muted">Reported</span>` : `<button type="button" class="linklike rv-rep" data-rep>Report</button>`}</div>` : ""}</div></article>`;
+    };
+    const box = document.getElementById("rvList"), sel = document.getElementById("rvStar"), norm = t => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const of = b => list.find(r => r.id === b.closest("[data-id]").dataset.id);
+    const same = rs => { list = rs; rows(); };   // a vote or a report: the search and the filter stay as they are
+    function rows(){
+      const hit = (mine ? [list.find(r => r.mine), ...list.filter(r => !r.mine)] : list).filter(r => r && (!q.star || r.stars === q.star) && (!q.text || norm(r.name + " " + r.text).includes(norm(q.text))));
+      box.innerHTML = hit.slice(0, q.shown).map(item).join("") + (hit.length ? "" : `<p class="muted">No review matches.</p>`)
+        + (hit.length > q.shown ? `<button type="button" class="ghost rv-more">${`Show more (${hit.length - q.shown})`}</button>` : "");
+      el.querySelectorAll(".rv-bar").forEach(b => b.setAttribute("aria-pressed", +b.dataset.star === q.star)); sel.value = q.star;
+      const more = box.querySelector(".rv-more"); if (more) more.onclick = () => { const at = q.shown; q.shown += REVIEWS_STEP; rows(); const x = box.children[at]; if (x){ x.tabIndex = -1; x.focus({ preventScroll:true }); } };
+      box.querySelectorAll("[data-vote]").forEach(b => b.onclick = async () => {
+        const r = of(b), v = +b.dataset.vote; b.disabled = true;
+        try { same((await api("POST", "/api/reviews/vote", { course:c.id, id:r.id, vote:r.vote === v ? 0 : v })).reviews);
+          const back = box.querySelector(`[data-id="${CSS.escape(r.id)}"] [data-vote="${v}"]`); if (back) back.focus({ preventScroll:true }); }
+        catch(err){ b.disabled = false; toast(err.message); }
+      });
+      box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { const r = of(b);
+        reportWindow("Report this review", async (reason, note) => same((await api("POST", "/api/reviews/report", { course:c.id, id:r.id, reason, note })).reviews)); });
+      box.querySelectorAll("[data-rdel]").forEach(b => b.onclick = async () => {
+        const r = of(b);
+        if (!confirm(I18N.t(r.mine ? "Delete your review? You can then write another one." : "Delete this review?"))) return;
+        try { changed((await api("DELETE", `/api/reviews?course=${encodeURIComponent(c.id)}&id=${encodeURIComponent(r.id)}`)).reviews); }
+        catch(err){ toast(err.message); }
+      });
+    }
+    const pick = k => { q.star = k; q.shown = REVIEWS_STEP; rows(); };
+    el.querySelectorAll(".rv-bar").forEach(b => b.onclick = () => pick(q.star === +b.dataset.star ? 0 : +b.dataset.star));
+    sel.onchange = () => pick(+sel.value);
+    document.getElementById("rvQ").oninput = e => { q.text = e.target.value.trim(); q.shown = REVIEWS_STEP; rows(); };
+    rows();
   }
   /* A chapter has its lessons, then any number of quizzes (none is fine). */
   const passed = (p, ci, qi) => (p.quizzes[Store.quizKey(ci, qi)] || 0) >= 0.7;
@@ -852,9 +914,9 @@ ${featured.length ? `<section class="section">
       </div>
       ${st().user ? `<details class="card notes-box" id="notesBox" ${Store.note(nkey) ? "open" : ""}>
         <summary><b>📝 My notes</b> <span class="small muted">Only you can see them.</span></summary>
-        <textarea id="noteT" rows="6" maxlength="5000" aria-label="My notes" placeholder="Write down what you want to remember…">${esc(Store.note(nkey))}</textarea>
         <div class="note-tools"><p class="small muted" id="noteS" aria-live="polite"></p>
           <button type="button" class="ghost small note-del" id="noteDel" data-ndel="${esc(nkey)}" ${Store.note(nkey).trim() ? "" : "hidden"}><span aria-hidden="true">🗑</span> <span>Delete this note</span></button></div>
+        <textarea id="noteT" rows="6" maxlength="5000" aria-label="My notes" placeholder="Write down what you want to remember…">${esc(Store.note(nkey))}</textarea>
         <div id="noteAll"></div></details>` : ""}`);
     AXRich.render(document.getElementById("lessonBody"));
     const bmk = document.getElementById("bmk");
@@ -1699,9 +1761,13 @@ ${featured.length ? `<section class="section">
   /* report a post or an answer: why, and an optional note for the admins */
   function reportDialog(tid, rid, after){
     if (!st().user){ toast(I18N.t("Log in to report a post")); return; }
+    reportWindow(rid ? "Report this answer" : "Report this post", async (reason, note) => { await api("POST", "/api/community/report", { thread:tid, reply:rid || "", reason, note }); if (after) after(); });
+  }
+  /* The window that asks for a reason; send(reason, note) tells the server (posts, answers and course reviews). */
+  function reportWindow(title, send){
     const d = document.createElement("dialog");
     d.className = "cm-dialog";
-    d.innerHTML = `<form method="dialog" id="rpF"><h2>${rid ? "Report this answer" : "Report this post"}</h2>
+    d.innerHTML = `<form method="dialog" id="rpF"><h2>${title}</h2>
       <p class="small muted">Tell the admins what is wrong. The author does not see who reported it.</p>
       <fieldset class="cm-reasons"><legend class="sr-only">Why do you report it?</legend>${CM_REASONS.map(([k, t], i) =>
         `<label><input type="radio" name="reason" value="${k}" ${i === 0 ? "checked" : ""}> ${t}</label>`).join("")}</fieldset>
@@ -1712,8 +1778,8 @@ ${featured.length ? `<section class="section">
     d.querySelector("#rpNo").onclick = () => d.close();
     d.querySelector("#rpF").onsubmit = async e => {
       e.preventDefault(); const b = d.querySelector("#rpYes"); b.disabled = true;
-      try { await api("POST", "/api/community/report", { thread:tid, reply:rid || "", reason:d.querySelector("[name=reason]:checked").value, note:d.querySelector("#rpNote").value.trim() });
-        d.close(); toast(I18N.t("Thank you. An admin will look at it.")); if (after) after(); }
+      try { await send(d.querySelector("[name=reason]:checked").value, d.querySelector("#rpNote").value.trim());
+        d.close(); toast(I18N.t("Thank you. An admin will look at it.")); }
       catch(err){ b.disabled = false; toast(err.message); }
     };
     d.showModal();
@@ -1749,19 +1815,20 @@ ${featured.length ? `<section class="section">
     // News & Announcements (community.ANN): the team's own posts, nothing to report there (the server refuses it too)
     const canReport = !(sp && (sp.builtin || sp.id === "announcements"));
     const voteBtn = p => `<div class="votes cm-votes"><button type="button" class="${p.voted ? "on" : ""}" data-v="${p.id === t.id ? "" : esc(p.id)}" aria-label="Upvote" aria-pressed="${p.voted}" ${p.mine || p.status !== "published" ? "disabled" : ""}>▲</button><b>${p.votes}</b></div>`;
-    const tools = (p, isReply) => `<div class="cm-tools">
+    const tools = (p, isReply) => `<div class="cm-tools no-reserve">
         ${!p.mine && live && canReport && p.status === "published" ? (p.reported ? `<span class="small muted">⚑ Reported</span>` : `<button type="button" class="ghost small" data-rep="${isReply ? esc(p.id) : ""}">⚑ Report</button>`) : ""}
-        ${(p.mine && p.status !== "removed") || admin ? `<button type="button" class="ghost small" data-edit="${isReply ? esc(p.id) : ""}">Edit</button>` : ""}
-        ${p.mine || admin ? `<button type="button" class="ghost small danger-text" data-del="${isReply ? esc(p.id) : ""}">Delete</button>` : ""}
         ${isReply && t.mine && t.kind === "question" && p.status === "published" && !p.mine ? `<button type="button" class="ghost small" data-acc="${esc(p.id)}">${p.accepted ? "Undo accept" : "✓ Accept this answer"}</button>` : ""}</div>`;
+    const edits = (p, isReply) => p.mine || admin ? `<span class="item-act">
+            ${p.status !== "removed" || admin ? `<button type="button" class="ghost small" data-edit="${isReply ? esc(p.id) : ""}">Edit</button>` : ""}
+            <button type="button" class="ghost small del" data-del="${isReply ? esc(p.id) : ""}">Delete</button></span>` : "";
     const WHY = { link:"It contains a link.", words:"It contains words that need checking.", new:"It is the first post of a new member.", reports:"Members reported it." };
     const held = p => p.status === "pending" ? `<div class="notice small"><span aria-hidden="true">⏳</span> <span>${p.mine ? "Only you and the admins can see this until an admin has checked it." : "Waiting for review"}</span>
         ${(p.why || []).filter(w => WHY[w]).map(w => ` <span>${WHY[w]}</span>`).join("")}</div>`
       : p.status === "removed" ? `<div class="notice bad small">An admin removed this post.${p.note ? ` <span>Reason:</span> <span translate="no">${esc(p.note)}</span>` : ""}</div>` : "";
     const post = (p, isReply) => `<div class="cm-post${isReply ? " cm-reply" : ""}${p.accepted ? " accepted" : ""}" id="p-${esc(p.id)}">
         ${voteBtn(p)}<div class="cm-post-main">
-          <div class="cm-post-head">${who(p)}<span class="small muted">${when(p.t)}${p.edited ? ` · <span title="${esc(new Date(p.edited * 1000).toLocaleString(I18N.locale()))}">edited</span>` : ""}</span>
-            ${p.accepted ? `<b class="cm-acc">✓ Accepted answer</b>` : ""}</div>
+          <div class="item-top no-reserve"><div class="cm-post-head">${who(p)}<span class="small muted">${when(p.t)}${p.edited ? ` · <span title="${esc(new Date(p.edited * 1000).toLocaleString(I18N.locale()))}">edited</span>` : ""}</span>
+            ${p.accepted ? `<b class="cm-acc">✓ Accepted answer</b>` : ""}</div>${edits(p, isReply)}</div>
           ${held(p)}<div class="cm-text" translate="no" data-body="${isReply ? esc(p.id) : ""}">${!isReply && au ? autoBody(au) : postHtml(p.body)}</div>
           ${tools(p, isReply)}</div></div>`;
     const shown = t.replies.filter(r => r.status === "published").length;
@@ -1875,9 +1942,9 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- AI assistant ---------- */
-  function aiPage(){
+  function aiPage(){   // #/ai?tab=cv|road opens that tab, ?ask= fills in a question
     setTitle("AI Assistant");
-    const ask = new URLSearchParams(location.hash.split("?")[1] || "").get("ask");
+    const query = new URLSearchParams(location.hash.split("?")[1] || ""), ask = query.get("ask"), tab = query.get("tab");
     render(head("AI Automotive Career Assistant", "Your personal guide: ask technical questions, analyse your CV and plan your path to a target role.") + `
       <div class="row" id="aiBar"><span class="ai-status"><span class="dot" id="aiDot"></span><span id="aiTxt">Checking local AI…</span></span>
         <select id="aiModel" style="width:auto" aria-label="AI model"></select><span class="small muted" id="aiLeft"></span></div>
@@ -1900,8 +1967,9 @@ ${featured.length ? `<section class="section">
     const tabs = { chat:chatTab, cv:cvTab, road:roadTab };
     document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
       document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("on", x === b)); tabs[b.dataset.tab](left);
+      if (b.dataset.tab !== "chat") track("page_view", { path:"/ai/" + b.dataset.tab });   // parts of their own in the admin dashboard
     });
-    chatTab(left, ask);
+    if (tab === "cv" || tab === "road") document.querySelector(`[data-tab="${tab}"]`).click(); else chatTab(left, ask);
   }
 
   let chatHistory = [];
@@ -2049,13 +2117,6 @@ ${featured.length ? `<section class="section">
     };
   }
 
-  /* A roadmap step links to the published course whose title matches the step (either contains the other), if any. */
-  function stepCourse(step){
-    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const t = norm(step);
-    return AX.courses.find(c => { const n = norm(c.title); return c.published !== false && n.length > 2 && (n.includes(t) || t.includes(n)); });
-  }
-
   function roadTab(left){
     const s = st(), cur = s.roadmap || AX.roles[0].id;
     document.getElementById("tab").innerHTML = `
@@ -2069,7 +2130,7 @@ ${featured.length ? `<section class="section">
     const draw = () => {
       const r = AX.roles.find(x => x.id === document.getElementById("role").value);
       s.roadmap = r.id; Store.save();
-      const steps = r.steps.map(([t]) => { const c = stepCourse(t), p = c && Store.prog(c.id); return { t, c, done: !!(p && p.certifiedAt), pct: c ? Store.percent(c) : 0 }; });
+      const steps = r.steps.map(([t]) => { const c = Store.stepCourse(t), p = c && Store.prog(c.id); return { t, c, done: !!(p && p.certifiedAt), pct: c ? Store.percent(c) : 0 }; });
       const doneN = steps.filter(x => x.done).length;
       const teach = Store.recommend(skillSet(r.needs)).filter(x => !steps.some(y => y.c && y.c.id === x.c.id)).sort((a, b) => Object.keys(AX.levels).indexOf(a.c.level) - Object.keys(AX.levels).indexOf(b.c.level));
       document.getElementById("road").innerHTML = `
@@ -2273,7 +2334,7 @@ ${featured.length ? `<section class="section">
   function pricingPage(){
     if (cleanup){ cleanup(); cleanup = null; }   // drawn again after a plan switch or a coupon
     setTitle("Pricing");
-    const plan = st().plan || "free", full = Store.hasFullAccess(), member = isMember();
+    const paid = paidPlan(), plan = paid ? paid.id : st().plan || "free", full = Store.hasFullAccess(), member = isMember();
     const icon = d => `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
     const CHECK = icon('<path d="m5 12.5 4.5 4.5L19 7.5"/>'), DASH = icon('<path d="M7.5 12h9"/>');
     // $9.99 / month: the dollars large, the sign small, the cents over "/ month" (the condensed figures of the news headlines)
@@ -2281,6 +2342,8 @@ ${featured.length ? `<section class="section">
       return `<span class="pr-cur">$</span><span class="pr-int">${i}</span><span class="pr-tail">${n ? `<span class="pr-dec">.${d}</span>` : ""}<span class="pr-per">/ month</span></span>`; };
     const action = p => {
       const lead = p.id === "premium" ? "" : " ghost";
+      if (paid && p.id === plan) return `<button type="button" class="pr-btn ghost" disabled>Current plan</button>`;
+      if (paid && p.price > paid.price) return contact ? `<a class="btn pr-btn ghost" href="${esc(contact.getAttribute("href"))}">Contact us</a>` : "";
       if (full) return `<p class="pr-btn pr-incl">${CHECK}<span>Included</span></p>`;
       if (!member) return `<a class="btn pr-btn${lead}" href="${st().user ? "#/profile" : "#/get-started"}">Get started</a>`;
       if (p.id === plan) return `<button type="button" class="pr-btn ghost" disabled>Current plan</button>`;
@@ -2295,8 +2358,8 @@ ${featured.length ? `<section class="section">
       [icon('<path d="M4 10v4h3l6 4.5v-13L7 10z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>'), "Sponsored content", "Educational content for automotive technology companies."]
     ];
     render(`<div class="pr-page">` + head("Plans & Pricing", "Start free. Upgrade when you want advanced courses, simulators and unlimited AI.") + `
-      ${full ? `<div class="notice ok"><b>⭐ You have full access.</b> ${accessText()}</div>` : ""}
-      <div class="pr-plans no-reserve">${AX.pricing.map(p => { const mine = member && !full && p.id === plan; return `
+      ${full ? `<div class="notice ok"><b>⭐ ${paid ? `You have the ${paid.name} plan.` : "You have full access."}</b> <span>${accessText()}</span></div>` : ""}
+      <div class="pr-plans no-reserve">${AX.pricing.map(p => { const mine = member && (paid || !full) && p.id === plan; return `
         <article class="pr-plan${p.id === "premium" ? " lead" : ""}${mine ? " mine" : ""}" aria-labelledby="pr-${p.id}">
           ${mine ? `<span class="pr-badge">Your plan</span>` : ""}
           <h2 id="pr-${p.id}">${p.name}</h2>
@@ -2324,7 +2387,7 @@ ${featured.length ? `<section class="section">
           ${contact ? `<a class="btn ghost" href="${esc(contact.getAttribute("href"))}">Contact us</a>` : ""}</div>
         <ul class="pr-biz-list">${BIZ.map(([ic, t, d]) => `<li>${ic}<h3>${t}</h3><p>${d}</p></li>`).join("")}</ul>
       </section></div>`);
-    document.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { st().plan = b.dataset.plan; Store.save(); toast(`You are now on the ${AX.pricing.find(p => p.id === b.dataset.plan).name} plan`); pricingPage(); updateChip(); });
+    document.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { st().plan = b.dataset.plan; Store.save(); track("plan_choose", { plan:b.dataset.plan }); toast(`You are now on the ${AX.pricing.find(p => p.id === b.dataset.plan).name} plan`); pricingPage(); updateChip(); });
     bindCoupon(pricingPage);
     // the plans' names stay visible under the top bar while the comparison is read
     const bar = document.querySelector(".topbar"), page = app.querySelector(".pr-page");
@@ -2334,8 +2397,11 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- coupon codes ---------- */
+  // the plan an admin entered for this member (server/plans.py), or null
+  const paidPlan = () => { const a = Store.account() || {}; return a.source === "plan" ? AX.pricing.find(p => p.id === a.plan) || null : null; };
   function accessText(){
     const a = Store.account() || {};
+    if (a.source === "plan") return a.until ? `Your plan runs until ${new Date(a.until*1000).toLocaleDateString(I18N.locale(), { day:"numeric", month:"long", year:"numeric", timeZone:"UTC" })}.` : "Your plan has no end date.";
     if (a.source === "coupon") return a.until ? `Unlocked with a coupon until ${new Date(a.until*1000).toLocaleDateString(I18N.locale(), { day:"numeric", month:"long", year:"numeric" })}.` : "Unlocked for good with a coupon.";
     if (a.source === "admin") return "You are an administrator.";
     return "An administrator unlocked every feature for your account — no plan needed.";
@@ -2434,12 +2500,24 @@ ${featured.length ? `<section class="section">
       add("Challenges", AX.challenges.filter(c => c.published && has(both(c.title + " " + c.desc))).map(c =>
         `<a class="search-hit" href="#/challenge/${esc(c.id)}"><b><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${esc(c.title)}</span></b></a>`));
       const total = groups.reduce((n, g) => n + g[1].length, 0);
+      noteSearch(q, total);
       out.innerHTML = !total ? `<p class="muted">No results. Try another word.</p>`
         : `<p class="small muted">${total === 1 ? "1 result" : total + " results"}</p>` + groups.map(([title, items]) => `<section class="search-group">
             <h2>${title} <span class="count">${items.length}</span></h2><div class="search-list">${items.slice(0, 12).join("")}</div>
             ${items.length > 12 ? `<p class="small muted">${items.length - 12} more. Add a word to narrow the search.</p>` : ""}</section>`).join("");
     }
     let t; inp.oninput = () => { clearTimeout(t); t = setTimeout(run, 150); };
+    /* What people look for, and what they do not find (admin dashboard): sent once the visitor has stopped typing, and kept
+       without saying who searched. Not the team's own searches, nor anything like an address or a number. */
+    let nt, noted = "";
+    function noteSearch(q, n){
+      clearTimeout(nt);
+      nt = setTimeout(() => {
+        const w = q.toLowerCase().replace(/\s+/g, " ").slice(0, 60);
+        if (w.length < 3 || w === noted || /@|\d{5}/.test(w) || Store.isStaff() || !still(my)) return;
+        noted = w; track("search", { q:w, n });
+      }, 1800);
+    }
     inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
     run();
   }
@@ -2469,11 +2547,11 @@ ${featured.length ? `<section class="section">
     return `<details class="note-folder" ${open ? "open" : ""}>
       <summary><span aria-hidden="true">📁</span> <b translate="no">${esc(f.c.title)}</b> ${count(notes, "1 note", "notes")} ${count(marks, "1 bookmark", "bookmarks")}</summary>
       ${notes ? `<button type="button" class="ghost small" data-pdf="${f.c.id}">⬇ Download my notes (PDF)</button>` : ""}
-      <ul class="saved-list">${f.rows.map(r => `<li>
+      <ul class="saved-list">${f.rows.map(r => `<li><div class="item-top no-reserve"><div>
         <span class="small muted">Chapter ${r.ci + 1}</span> <span class="small muted" aria-hidden="true">›</span>
-        <a href="#/lesson/${f.c.id}/${r.ci}/${r.li}">${r.on ? "★ " : ""}<span translate="no">${esc(r.l.title)}</span></a>
-        ${r.note ? `<p translate="no">${esc(r.note)}</p>
-          <button type="button" class="ghost small note-del" data-ndel="${esc(r.k)}"><span aria-hidden="true">🗑</span> <span>Delete this note</span></button>` : ""}</li>`).join("")}</ul></details>`;
+        <a href="#/lesson/${f.c.id}/${r.ci}/${r.li}">${r.on ? "★ " : ""}<span translate="no">${esc(r.l.title)}</span></a></div>
+          ${r.note ? `<span class="item-act"><button type="button" class="ghost small note-del" data-ndel="${esc(r.k)}" aria-label="Delete this note" title="Delete this note"><span aria-hidden="true">🗑</span> <span>Delete</span></button></span>` : ""}</div>
+        ${r.note ? `<p translate="no">${esc(r.note)}</p>` : ""}</li>`).join("")}</ul></details>`;
   }
   /* Deleting a note (its text becomes empty, which also reaches the learner's other devices). After it, the lists of
      notes on the page are drawn again: the lesson page sets refreshNotes, the profile has #savedBox. */
@@ -2598,8 +2676,8 @@ ${featured.length ? `<section class="section">
           <div><label for="pLevel">My level</label><select id="pLevel" required>${u.level ? "" : `<option value="">Choose your level</option>`}${Object.keys(AX.levels).map(l => `<option value="${l}" ${l === u.level ? "selected" : ""}>${l}</option>`).join("")}</select></div>
           <div><label for="pCountry">Country</label>${countrySelect("pCountry", u.country, true)}</div>
         </div>
-        <p class="small muted" id="pNameH">${u.confirmed ? "Your name is confirmed: it is the one on your certificates and can no longer be changed."
-          : "Your name is shown on your certificates and posts. Once you confirm it, it can no longer be changed."}</p>
+        <p class="small muted" id="pNameH">${u.confirmed ? "Your name is confirmed: it is the one on your certificates and can no longer be changed. Other members only see your username, on your posts, comments and reviews."
+          : "Your name is shown on your certificates. Once you confirm it, it can no longer be changed. Other members only see your username, on your posts, comments and reviews."}</p>
         <div class="row"><button>Save changes</button><button type="button" class="ghost" id="pfCancel">Cancel</button></div>
       </form>
       <div class="stats pf-stats">
@@ -2812,17 +2890,17 @@ ${featured.length ? `<section class="section">
     render(head("Log in to AUTOLAXY") + `<div class="card cf-card" id="alCard"><p class="muted">Logging you in…</p></div>`);
     const fail = err => { if (still(my)) document.getElementById("alCard").innerHTML = `<div class="notice bad" style="margin-top:0">${esc(err.message)}</div>
       <a class="btn" href="#/profile">Ask for a new link</a>`; };
-    if (!window.AXSupa || !AXSupa.init(serverCfg.supabase)) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
-    const session = back ? AXSupa.exchange(back.code).catch(() => { location.hash = "#/profile?error=provider"; return new Promise(() => {}); })
+    if (!serverCfg.supabase) return fail(new Error(I18N.t("This sign-in link is not valid any more. Ask for a new one.")));
+    const signedIn = back ? AXSupa.exchange(back.code).catch(() => { location.hash = "#/profile?error=provider"; return new Promise(() => {}); })
       : AXSupa.verifyLink(t, type);
-    session.then(finishSignIn).catch(fail);
+    signedIn.then(me => finishSignIn(me)).catch(fail);
   }
 
   /* The member's picture, or the first letter of their name on a coloured disc. */
   const bigAvatar = u => u.picture ? `<img class="pf-av" src="${esc(u.picture)}" alt="" width="96" height="96" referrerpolicy="no-referrer">`
     : `<span class="pf-av" aria-hidden="true" translate="no">${esc(String(u.name || u.email || "?").trim().charAt(0).toUpperCase())}</span>`;
   function planTag(){
-    if (Store.hasFullAccess()) return `<span class="tag premium">⭐ Full access</span>`;
+    if (Store.hasFullAccess()) return `<span class="tag premium">⭐ ${paidPlan() ? paidPlan().name : "Full access"}</span>`;
     const p = AX.pricing.find(x => x.id === st().plan) || AX.pricing[0];
     return `<span class="tag ${p.id === "free" ? "free" : "premium"}">${p.name}</span>`;
   }
@@ -2848,7 +2926,7 @@ ${featured.length ? `<section class="section">
     const going = AX.courses.filter(c => c.chapters && Store.percent(c) > 0 && !(Store.prog(c.id) || {}).certifiedAt)
       .sort((a, b) => Store.percent(b) - Store.percent(a));
     const certs = Store.completedCourses(), favs = AX.courses.filter(c => Store.bookmarked(c.id));
-    const rec = Store.recommend(Store.interests(), { level:u.level, max:4 });
+    const rec = Store.suggest(4);
     const done = AX.challenges.filter(c => s.challenges[c.id] !== undefined);
     const stat = (n, label) => `<div class="card"><div class="stat">${n}</div><div class="muted small">${label}</div></div>`;
     const tiles = [["🖥️", "Simulators", "#/simulators", "Practise in your browser"], ["🏆", "Challenges", "#/challenges", "Test yourself and earn points"],
@@ -2882,7 +2960,7 @@ ${featured.length ? `<section class="section">
   /* ---------- settings: account, plan, preferences and data ---------- */
   /* Changing the password (settings): first the member proves it is them by opening a link sent to their e-mail address
      (Supabase's Reset Password e-mail, #/reset), then chooses the new one there (resetPage); the other devices are signed
-     out (bridge newPassword). Also for accounts made with Google or GitHub: they get a password too. */
+     out (POST /auth/reset). Also for accounts made with Google or GitHub: they get a password too. */
   const PW_ASK = "ax_pwchange";   // {email, t}: the link was asked from the settings of this browser
   function bindPassword(email){
     const btn = document.getElementById("pwLink"), msg = document.getElementById("pwMsg");
@@ -2896,7 +2974,7 @@ ${featured.length ? `<section class="section">
       tick(); timer = setInterval(tick, 1000);
     };
     btn.onclick = async () => {
-      if (!window.AXSupa || !AXSupa.init(serverCfg.supabase)){ toast(I18N.t("Sign-in is not set up yet.")); return; }
+      if (!serverCfg.supabase){ toast(I18N.t("Sign-in is not set up yet.")); return; }
       btn.disabled = true;
       try {
         await AXSupa.resetPassword(email);
@@ -2919,13 +2997,14 @@ ${featured.length ? `<section class="section">
       <div class="set-layout">
         <nav class="set-nav" aria-label="Settings sections">${secs.map(([id, t]) => `<button type="button" class="ghost" data-go="${id}">${t}</button>`).join("")}</nav>
         <div class="set-main">
-          <section class="card set-sec" id="setAccount"><h2>Account</h2>
+          <section class="card set-sec" id="setAccount"><div class="item-top no-reserve"><h2>Account</h2>
+              <a class="btn ghost small" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a></div>
             <div class="set-who">${bigAvatar(u)}<div><b translate="no">${esc(u.name)}</b><br><span class="small muted" translate="no">${esc(u.email)}</span>
               <br><span class="small muted"><span>Signed in with</span> <b>${via}</b></span>
               ${u.confirmed ? `<br><span class="small"><span class="done-mark">✓</span> <span>Name confirmed on</span> ${fmtDate(new Date(u.confirmed * 1000).toISOString().slice(0, 10))}</span>` : ""}</div></div>
             ${mustConfirm() ? confirmBox("Until then, you cannot receive certificates.") : ""}
-            <p class="small muted">${u.confirmed ? "Your role, level and country are shown on your profile. Your name is confirmed and can no longer be changed." : "Your name, role, level and country are shown on your profile."}</p>
-            <div class="row"><a class="btn ghost" href="#/profile?edit=1"><span aria-hidden="true">✎</span> <span>Edit profile</span></a><button type="button" class="ghost" id="out">Sign out</button></div>
+            <p class="small muted">${u.confirmed ? "Your name is confirmed: it is the one on your certificates and can no longer be changed. Other members only see your username, on your posts, comments and reviews." : "Your name is shown on your certificates. Once you confirm it, it can no longer be changed. Other members only see your username, on your posts, comments and reviews."}</p>
+            <div class="row"><button type="button" class="ghost" id="out">Sign out</button></div>
           </section>
           <section class="card set-sec" id="setPw"><h2>Password</h2>
             <p class="small">To change your password, first confirm that it is you: we send a link to your e-mail address. Open it, then choose your new password.</p>
@@ -3171,9 +3250,8 @@ ${featured.length ? `<section class="section">
       username: m.username || kept.username || "" };
   }
 
-  /* After Supabase said who it is: the server opens the platform's session (AXSupa.bridge), then the profile. */
-  async function finishSignIn(session, me, dest){   // me: already signed in by the server (log-in by username)
-    me = me || await AXSupa.bridge(session);
+  /* After the server opened the platform's session (me: its answer, as /api/me): the account, then the profile. */
+  async function finishSignIn(me, dest){
     await useMe(me); await loadCourses(); updateChip();
     const next = isMember() && takeNext();   // the members-only page that sent them to log in
     const to = dest || next || "#/profile";   // dest: a password changed from the settings goes back there
@@ -3246,7 +3324,7 @@ ${featured.length ? `<section class="section">
     f.onsubmit = async e => {
       e.preventDefault(); const b = f.querySelector("fieldset > button"), email = f.fgA.value.trim();
       b.disabled = true;
-      try { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.resetPassword(email); }
+      try { if (!serverCfg.supabase) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.resetPassword(email); }
       catch(err){ b.disabled = false; toast(err.message); return; }
       f.hidden = true; done.hidden = false;
       done.innerHTML = `<div class="notice ok" style="margin-top:0"><p><b>Check your inbox</b></p>
@@ -3278,15 +3356,15 @@ ${featured.length ? `<section class="section">
       if (!check()) return;
       b.disabled = true;
       try {
-        if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet."));
-        const session = await AXSupa.recover(th, f.rsPw.value);
+        if (!serverCfg.supabase) throw new Error(I18N.t("Sign-in is not set up yet."));
+        const me = await AXSupa.recover(th, f.rsPw.value);
         resetPage.th = "";
         sessionStorage.setItem("ax_auth", "login");
         // asked from the settings (PW_ASK, this browser, within 2 hours): back there
         let ask = null; try { ask = JSON.parse(localStorage.getItem(PW_ASK) || "null"); } catch(e){}
         localStorage.removeItem(PW_ASK);
-        const fromSettings = !!(ask && session && session.user && ask.email === String(session.user.email || "").toLowerCase() && Date.now() - ask.t < 72e5);
-        await finishSignIn(session, null, fromSettings ? "#/settings" : "");
+        const fromSettings = !!(ask && me.user && ask.email === String(me.user.email || "").toLowerCase() && Date.now() - ask.t < 72e5);
+        await finishSignIn(me, fromSettings ? "#/settings" : "");
         toast(I18N.t("Your new password is saved. Your other devices are signed out."));
       } catch(err){
         b.disabled = false;
@@ -3375,14 +3453,14 @@ ${featured.length ? `<section class="section">
         </form>`}
         <div id="emDone" hidden></div>
         ${serverCfg.offline ? `<div class="notice small">Sign-in needs the AUTOLAXY server. Start it with <span class="mono">python server/server.py</span>.</div>`
-          : !serverCfg.google && !serverCfg.github && !serverCfg.email ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add the Supabase keys to <span class="mono">server/config.json</span> (see <span class="mono">server/README.md</span>).</div>`
+          : !serverCfg.google && !serverCfg.github && !serverCfg.email ? `<div class="notice small">Sign-in is not set up yet. The site owner needs to add the Supabase keys to <span class="mono">.env.local</span> (see <span class="mono">server/README.md</span>).</div>`
           : !serverCfg.email ? `<p class="small muted">E-mail sign-in is not set up yet.</p>` : ""}`,
       `${serverCfg.email && !serverCfg.offline ? `<p>Your password is checked by Supabase, our sign-in service: AUTOLAXY never stores it.</p>` : ""}
         <p>We only receive your name, e-mail and profile picture. You stay logged in on this browser for 30 days.</p>`));
     app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "signup" ? "#/get-started" : "#/profile"; });
     app.querySelectorAll("[data-auth]").forEach(a => a.addEventListener("click", async e => {
       e.preventDefault(); sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
-      try { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.oauth(a.dataset.auth); }
+      try { if (!serverCfg.supabase) throw new Error(I18N.t("Sign-in is not set up yet.")); await AXSupa.oauth(a.dataset.auth); }
       catch(err){ toast(err.message); }
     }));
     // e-mail and password (Supabase): a new account gets a confirmation e-mail (#/auth?th=…), then logs in like the others
@@ -3395,7 +3473,7 @@ ${featured.length ? `<section class="section">
       fillRemembered(emF);
       emF.rmMe.onchange = () => { if (!emF.rmMe.checked) rememberLogin("", "", false); };   // unticked: forgotten at once
     }
-    const ready = () => { if (!AXSupa.init(serverCfg.supabase)) throw new Error(I18N.t("Sign-in is not set up yet.")); };
+    const ready = () => { if (!serverCfg.supabase) throw new Error(I18N.t("Sign-in is not set up yet.")); };
     // the confirmation e-mail: sent, or needed before logging in
     const mailBox = (email, sent) => {
       done.hidden = false;
@@ -3420,18 +3498,17 @@ ${featured.length ? `<section class="section">
       sessionStorage.setItem("ax_auth", signup ? "signup" : "login");
       try {
         ready();
-        if (!signup){   // the e-mail address goes to Supabase directly, a username through the server (/auth/login)
-          const pw = emF.pwA.value, byName = !email.includes("@");
-          const res = byName ? await AXSupa.signInName(email.replace(/^@/, ""), pw) : await AXSupa.signIn(email, pw);
+        if (!signup){
+          const pw = emF.pwA.value, me = await AXSupa.signIn(email, pw);
           rememberLogin(email, pw, emF.rmMe.checked);
-          return await (byName ? finishSignIn(null, res) : finishSignIn(res));
+          return await finishSignIn(me);
         }
         if (!await usernameOk(emF.gsUser) || !pwOk()){ b.disabled = false; return; }
         // the Get started form: Supabase keeps these with the new account (server/supa.py reads them)
         const first = emF.gsFirst.value.trim(), last = emF.gsLast.value.trim(), username = emF.gsUser.value.trim().replace(/^@/, "").toLowerCase();
         localStorage.setItem("ax_signup", JSON.stringify({ email:email.toLowerCase(), first, last, username }));
-        const session = await AXSupa.signUp(email, emF.gsPw.value, I18N.lang, { first_name:first, last_name:last, username });
-        if (session) return await finishSignIn(session);   // "Confirm email" is off in Supabase
+        const me = await AXSupa.signUp(email, emF.gsPw.value, I18N.lang, { first_name:first, last_name:last, username });
+        if (me) return await finishSignIn(me);   // "Confirm email" is off in Supabase
         emF.hidden = true; mailBox(email, true);
       } catch(err){
         b.disabled = false;

@@ -1,4 +1,5 @@
-/* AUTOLAXY admin area: dashboard, users & access, courses (with editor), coupons.
+/* AUTOLAXY admin area: users & access, courses (with editor), learner progress, coupons, messages, approvals, pages
+   (the dashboard: js/admin-dashboard.js).
    Uses helpers that js/app.js exposes as window.AXapp. Every value from the server or a form goes through esc(). */
 window.Admin = (function(){
   const A = () => window.AXapp;
@@ -27,11 +28,9 @@ window.Admin = (function(){
       return c ? new Intl.DisplayNames([window.I18N ? I18N.lang : "en"], { type:"region" }).of(c) : name;
     } catch(e){ return name; }
   };
-  let range = 30;
 
   function shell(tab, inner){
-    const t = { dashboard:["Dashboard", "Visitors, what they are interested in, and who your members are."],
-      users:["Users & access", "Everyone who has signed in, and who has full access."],
+    const t = { users:["Users & access", "Everyone who has signed in, and who has full access."],
       courses:["Courses", "Create and publish your own courses."],
       learning:["Learner progress", "How far members get in each course, and where they stop."],
       coupons:["Coupons", "Codes that give members full access for a while."],
@@ -145,81 +144,6 @@ window.Admin = (function(){
   };
   window.AXflow = flow;
 
-  /* ================================================================ dashboard */
-  /* Shared hover tooltip for all charts. */
-  function tooltip(){
-    let t = document.getElementById("vizTip");
-    if (!t){ t = document.createElement("div"); t.id = "vizTip"; t.className = "viz-tip"; t.setAttribute("role", "status"); document.body.appendChild(t); }
-    return t;
-  }
-  function showTip(html, x, y){
-    const t = tooltip(); t.innerHTML = html; t.style.display = "block";
-    const w = t.offsetWidth, h = t.offsetHeight;
-    t.style.left = Math.min(window.innerWidth - w - 8, Math.max(8, x + 14)) + "px";
-    t.style.top = Math.max(8, y - h - 12) + "px";
-  }
-  function hideTip(){ const t = document.getElementById("vizTip"); if (t) t.style.display = "none"; }
-
-  /* Nice round axis maximum and tick step (1, 2, 5 × 10^k). */
-  function niceScale(max, ticks = 4){
-    if (max <= 0) return { max:4, step:1 };
-    const raw = max / ticks, p = Math.pow(10, Math.floor(Math.log10(raw)));
-    const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
-    const s = Math.max(1, step);
-    return { max: Math.ceil(max / s) * s, step: s };
-  }
-
-  /* Line + area chart of one series over days, with crosshair tooltip. */
-  function lineChart(el, series){
-    const draw = () => {
-      const W = Math.max(280, el.clientWidth), H = 220, m = { l:36, r:14, t:12, b:26 };
-      const iw = W - m.l - m.r, ih = H - m.t - m.b, n = series.length;
-      const { max, step } = niceScale(Math.max(...series.map(d => d.visitors)));
-      const x = i => m.l + (n === 1 ? iw / 2 : i * iw / (n - 1)), y = v => m.t + ih - v / max * ih;
-      const pts = series.map((d, i) => [x(i), y(d.visitors)]);
-      const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join("");
-      const area = line + `L${x(n-1).toFixed(1)},${y(0)}L${x(0).toFixed(1)},${y(0)}Z`;
-      let grid = "";
-      for (let v = 0; v <= max; v += step)
-        grid += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" class="${v ? "viz-grid" : "viz-base"}"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end" class="viz-tick">${num(v)}</text>`;
-      const lab = i => { const d = new Date(series[i].date + "T00:00:00"); return d.toLocaleDateString(loc(), { day:"numeric", month:"short" }); };
-      const xi = n > 2 ? [0, Math.floor((n - 1) / 2), n - 1] : n === 2 ? [0, 1] : [0];
-      const xl = xi.map((i, k) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 && xi.length > 1 ? "start" : k === xi.length - 1 && xi.length > 1 ? "end" : "middle"}" class="viz-tick">${lab(i)}</text>`).join("");
-      const last = pts[n - 1];
-      el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Daily visitors, last ${n} days">
-        ${grid}${xl}
-        <path d="${area}" class="viz-area"/><path d="${line}" class="viz-line"/>
-        <circle cx="${last[0]}" cy="${last[1]}" r="4" class="viz-dot"/>
-        <g id="xh" style="display:none"><line y1="${m.t}" y2="${m.t + ih}" class="viz-cross"/><circle r="4" class="viz-dot"/></g>
-        <rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" id="hit"/>
-      </svg>`;
-      const hit = el.querySelector("#hit"), xh = el.querySelector("#xh");
-      hit.onmousemove = e => {
-        const r = hit.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round((e.clientX - r.left) / r.width * (n - 1))));
-        const d = series[i];
-        xh.style.display = ""; xh.querySelector("line").setAttribute("x1", x(i)); xh.querySelector("line").setAttribute("x2", x(i));
-        xh.querySelector("circle").setAttribute("cx", x(i)); xh.querySelector("circle").setAttribute("cy", y(d.visitors));
-        showTip(`<b>${esc(new Date(d.date + "T00:00:00").toLocaleDateString(loc(), { weekday:"short", day:"numeric", month:"short" }))}</b><br>${num(d.visitors)} visitors<br>${num(d.views)} page views`, e.clientX, e.clientY);
-      };
-      hit.onmouseleave = () => { xh.style.display = "none"; hideTip(); };
-    };
-    draw();
-    return draw;
-  }
-
-  /* Horizontal bar list: one series, value at the bar tip, tooltip with details. */
-  function bars(title, rows, opts = {}){
-    const body = !rows.length ? `<p class="muted small">No data for this period yet.</p>` : (() => {
-      const max = Math.max(...rows.map(r => r.count));
-      return `<div class="bars">${rows.map(r => `
-        <div class="bar-row" tabindex="0" data-tip="${esc(`<b${opts.own ? ' translate="no"' : ""}>${esc(r.label)}</b><br><span>${num(r.count)} ${opts.unit || ""}</span>${r.extra ? "<br><span>" + esc(r.extra) + "</span>" : ""}`)}">
-          <span class="bar-label" title="${esc(r.label)}"${opts.own ? ' translate="no"' : ""}>${esc(r.label)}</span>
-          <span class="bar-track"><span class="bar" style="width:max(2px, calc(${(r.count / max * 100).toFixed(1)}% - 3rem))"></span><span class="bar-val">${num(r.count)}</span></span>
-        </div>`).join("")}</div>`;
-    })();
-    return `<div class="card viz-card"><h3>${title}</h3>${opts.sub ? `<p class="small muted" style="margin-top:-.4rem">${opts.sub}</p>` : ""}${body}</div>`;
-  }
-
   function tile(label, value, prev, sub){
     let delta = "";
     if (prev !== undefined){
@@ -234,82 +158,18 @@ window.Admin = (function(){
       <div class="small muted">${delta}${delta && sub ? " · " : ""}${sub ? `<span>${sub}</span>` : ""}</div></div>`;
   }
 
-  async function dashboard(){
-    const el = shell("dashboard");
-    let d;
-    try { d = await A().api("GET", "/api/admin/stats?days=" + range); } catch(e){ return fail(el, e); }
-    const t = d.totals, vs = `vs previous ${d.days} days`;
-    const courseName = id => { const c = AX.courses.find(c => c.id === id); return c ? c.title : id; };
-    const simName = id => { const s = A().SIMS.find(s => s.id === id); return s ? s.title : id; };
-    const pageName = p => {
-      const map = { "/":"Home", "/academy":"Academy", "/news":"News", "/simulators":"Simulators", "/community":"Community", "/ai":"AI Assistant",
-        "/jobs":"Jobs", "/challenges":"Challenges", "/pricing":"Pricing", "/profile":"Profile / sign in" };
-      if (map[p]) return map[p];
-      let m;
-      if ((m = p.match(/^\/course\/([\w-]+)/))) return "Course: " + courseName(m[1]);
-      if ((m = p.match(/^\/sim\/([\w-]+)/))) return "Simulator: " + simName(m[1]);
-      if ((m = p.match(/^\/(exam|certificate)\/([\w-]+)/))) return (m[1] === "exam" ? "Exam: " : "Certificate: ") + courseName(m[2]);
-      if (p.startsWith("/article/")) return "News article";
-      if (p.startsWith("/thread/")) return "Community thread";
-      if (p.startsWith("/challenge/")) return "Challenge";
-      if (p.startsWith("/admin")) return "Admin area";
-      return p;
-    };
-    el.innerHTML = `
-      <div class="row" style="justify-content:space-between;margin-bottom:1rem">
-        <div class="seg" role="group" aria-label="Period">${[7, 30, 90].map(n => `<button class="${n === range ? "on" : ""}" data-r="${n}" aria-pressed="${n === range}">Last ${n} days</button>`).join("")}</div>
-        <span class="small muted">Visitors are counted by a random browser ID. No IP addresses are stored.</span>
-      </div>
-      <div class="stats">
-        ${tile("Visitors", t.visitors, t.prevVisitors, vs)}
-        ${tile("Page views", t.views, t.prevViews, vs)}
-        ${tile("Registered members", t.users, undefined, `+${num(t.newUsers)} new in ${d.days} days`)}
-        ${tile("AI questions", t.aiQuestions, undefined, `${num(t.cvAnalyses)} CV analyses`)}
-        ${tile("Lessons completed", t.lessons, undefined, `${num(t.quizzes)} quizzes · ${num(t.exams)} certificates`)}
-        ${tile("Community & challenges", t.posts + t.challenges, undefined, `${num(t.posts)} posts · ${num(t.challenges)} challenge runs`)}
-      </div>
-      <div class="card viz-card" style="margin-top:1rem">
-        <h3>Daily visitors</h3>
-        <div id="lc" class="viz-line-wrap"></div>
-        <details class="small" style="margin-top:.4rem"><summary>Show as a table</summary>
-          <table style="margin-top:.5rem"><tr><th>Date</th><th style="text-align:right">Visitors</th><th style="text-align:right">Page views</th></tr>
-          ${d.series.slice().reverse().map(r => `<tr><td>${esc(r.date)}</td><td class="num">${num(r.visitors)}</td><td class="num">${num(r.views)}</td></tr>`).join("")}</table></details>
-      </div>
-      <h2 style="margin-top:1.6rem">What visitors are interested in</h2>
-      <div class="grid two">
-        ${bars("Courses opened", d.courses.map(r => ({ label:courseName(r.key), count:r.count, extra:`${num(r.visitors)} different visitors` })), { unit:"opens", own:true })}
-        ${bars("Simulators used", d.sims.map(r => ({ label:simName(r.key), count:r.count })), { unit:"sessions", own:true })}
-        ${bars("News articles shared", (d.shared || []).map(r => ({ label:r.title || r.key, count:r.count })), { unit:"shares", sub:"Share buttons on the article pages", own:true })}
-        ${bars("Shared on", (d.shareNets || []).map(r => ({ label:({ linkedin:"LinkedIn", x:"X", facebook:"Facebook", whatsapp:"WhatsApp", email:"E-mail", copy:"Link copied", more:"Device share menu" })[r.key] || r.key, count:r.count })), { unit:"shares" })}
-        ${bars("Most visited pages", d.pages.map(r => ({ label:pageName(r.key), count:r.count })), { unit:"views" })}
-        ${bars("Job searches by field", d.jobSpecs.map(r => ({ label:r.key, count:r.count })), { unit:"searches", sub:"Specialisation chosen in the job filters" })}
-        ${bars("Job searches by country", d.jobCountries.map(r => ({ label:r.key, count:r.count })), { unit:"searches" })}
-      </div>
-      <h2 style="margin-top:1.6rem">Who your members are</h2>
-      <p class="small muted" style="margin-top:-.4rem">All registered members, from the profile they filled in at sign-up.</p>
-      <div class="grid three">
-        ${bars("Members by role", d.roles.map(r => ({ label:r.key, count:r.count })), { unit:"members" })}
-        ${bars("Members by level", d.levels.map(r => ({ label:r.key, count:r.count })), { unit:"members" })}
-        ${bars("Members by country", d.countries.map(r => ({ label:r.key, count:r.count })), { unit:"members" })}
-      </div>`;
-    el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { range = +b.dataset.r; dashboard(); });
-    el.querySelectorAll("[data-tip]").forEach(r => {
-      r.onmousemove = e => showTip(r.dataset.tip, e.clientX, e.clientY);
-      r.onmouseleave = hideTip;
-      r.onfocus = () => { const b = r.getBoundingClientRect(); showTip(r.dataset.tip, b.left + b.width / 2, b.top); };
-      r.onblur = hideTip;
-    });
-    const redraw = lineChart(document.getElementById("lc"), d.series);
-    let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(redraw, 120); };
-    window.addEventListener("resize", onResize);
-    A().setCleanup(() => { window.removeEventListener("resize", onResize); hideTip(); });
-  }
-
   /* ================================================================ users & access */
   async function users(){
     const el = shell("users");
-    let data, q = "";
+    let data, q = "", show = new URLSearchParams(location.hash.split("?")[1] || "").get("show") || "", role = "", land = "";
+    const QUIET = 30 * 86400, now = Date.now() / 1000;   // "not seen for 30 days": also insights.QUIET
+    const SHOW = { "":["Everyone", () => true], member:["Members", u => u.role], guest:["Not signed up yet", u => !u.role], fresh:["Joined in the last 30 days", u => u.role && u.first_seen > now - QUIET],
+      quiet:["Not seen for 30 days", u => u.role && (u.last_seen || 0) < now - QUIET], full:["With a plan or full access", u => u.fullAccess], free:["Free", u => u.role && !u.fullAccess], team:["Admins and editors", u => u.access && ["admin", "editor"].includes(u.access.role)] };
+    if (!SHOW[show]) show = "";
+    const picked = () => data.users.filter(u => SHOW[show][1](u) && (!role || u.role === role) && (!land || u.country === land)
+      && (!q || [u.email, u.name, u.username, u.country, u.country && country(u.country), u.role, u.role && A().t(u.role)].join(" ").toLowerCase().includes(q)));
     const accessCell = u => {
+      if (u.source === "plan") return `<a href="#/plans" class="tag premium">⭐ ${u.plan === "pro" ? "Professional" : "Premium"}</a><div class="small muted">${u.until ? A().t("until {0}", new Date(u.until * 1000).toLocaleDateString(loc(), { day:"numeric", month:"short", year:"numeric", timeZone:"UTC" })) : "no end date"}</div>`;
       if (u.source === "admin") return `<span class="tag premium">⭐ Admin</span>`;
       if (u.source === "list") return `<span class="tag premium">⭐ Full access</span>`;
       if (u.source === "coupon") return `<span class="tag premium">⭐ Coupon</span><div class="small muted">${u.until ? A().t("until {0}", day(u.until)) : "no end date"}</div>`;
@@ -381,22 +241,21 @@ window.Admin = (function(){
           const r = await A().api("DELETE", "/api/admin/users?email=" + encodeURIComponent(u.email));
           data = r; d.close(); draw();
           toast(A().t("The account of {0} was deleted.", u.email));
-          if (!r.supabase) alert(A().t("The account was deleted on AUTOLAXY, but its sign-in could not be removed from Supabase (service_role_key missing or Supabase unreachable). Remove the user in the Supabase dashboard too: Authentication › Users."));
+          if (!r.supabase) alert(A().t("The account was deleted on AUTOLAXY, but its sign-in could not be removed from Supabase (SUPABASE_SERVICE_ROLE_KEY missing or Supabase unreachable). Remove the user in the Supabase dashboard too: Authentication › Users."));
         } catch(ex){ yes.disabled = false; err.textContent = ex.message; }
       };
       d.showModal();
     };
     const action = u => u.source === "admin" ? `<span class="small muted">set in config</span>`
-      : u.source === "list" ? `<button class="ghost small" data-off="${esc(u.email)}">Remove full access</button>`
+      : (data.emails || []).includes(u.email) ? `<button class="ghost small del" data-off="${esc(u.email)}">Remove full access</button>`
       : `<button class="small" data-on="${esc(u.email)}">${u.source === "coupon" ? "Make permanent" : "Give full access"}</button>`;
     const draw = () => {
-      const list = data.users.filter(u => !q || [u.email, u.name, u.country, u.country && country(u.country), u.role, u.role && A().t(u.role)].join(" ").toLowerCase().includes(q));
-      const full = data.users.filter(u => u.fullAccess).length;
-      document.getElementById("uCount").textContent = `${num(data.users.length)} accounts · ${num(full)} with full access`;
+      const list = picked(), full = data.users.filter(u => u.fullAccess).length;
+      document.getElementById("uCount").textContent = list.length === data.users.length ? A().t("{0} accounts · {1} with full access", num(data.users.length), num(full)) : A().t("{0} of {1} accounts", num(list.length), num(data.users.length));
       document.getElementById("uList").innerHTML = list.length ? `<div class="table-wrap"><table>
         <tr><th>Person</th><th>Signed in with</th><th>Profile</th><th>Last visit</th><th class="num">Visits</th><th>Access</th><th>Role</th><th></th></tr>
         ${list.map(u => `<tr>
-          <td><div class="row" style="gap:.5rem;flex-wrap:nowrap">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="28" height="28" referrerpolicy="no-referrer" style="border-radius:50%">` : `<span class="avatar-ph">${esc((u.name || u.email)[0].toUpperCase())}</span>`}
+          <td><div class="us-who">${u.picture ? `<img src="${esc(u.picture)}" alt="" width="28" height="28" referrerpolicy="no-referrer" style="border-radius:50%">` : `<span class="avatar-ph">${esc((u.name || u.email)[0].toUpperCase())}</span>`}
             <span><b translate="no">${esc(u.name || "—")}</b>${u.confirmed ? ` <span class="small" style="color:var(--green)" title="The member checked and confirmed their name">✓ name confirmed</span>` : u.role ? ` <span class="small muted" title="Has not confirmed their name yet: gets no certificate">not confirmed</span>` : ""}<br><span class="small muted" translate="no">${esc(u.email)}</span></span></div></td>
           <td>${u.provider ? esc(({ google:"Google", github:"GitHub", email:"E-mail", linkedin:"LinkedIn" })[u.provider] || u.provider) : `<span class="muted small">not signed in yet</span>`}</td>
           <td class="small">${[u.role, u.level].filter(Boolean).map(x => `<span>${esc(x)}</span>`).concat(u.country ? [`<span translate="no">${esc(country(u.country))}</span>`] : []).join(" · ") || `<span class="muted">—</span>`}</td>
@@ -429,10 +288,20 @@ window.Admin = (function(){
       </div>
       <div class="row" style="justify-content:space-between;margin:1.2rem 0 .6rem">
         <input id="uQ" placeholder="Search name, e-mail, country or role" aria-label="Search accounts" style="max-width:22rem">
-        <span class="small muted" id="uCount"></span>
+        <span class="row" style="gap:.8rem"><span class="small muted" id="uCount"></span><button type="button" class="ghost small" id="uCsv">Download (CSV)</button></span>
       </div>
+      <div class="us-filter"><select id="uShow" aria-label="Show">${Object.entries(SHOW).map(([k, [n]]) => `<option value="${k}"${k === show ? " selected" : ""}>${n}</option>`).join("")}</select>
+        <select id="uRole" aria-label="Role"><option value="">All roles</option>${[...new Set(data.users.map(u => u.role).filter(Boolean))].sort().map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select>
+        <select id="uLand" aria-label="Country"><option value="">All countries</option>${[...new Set(data.users.map(u => u.country).filter(Boolean))].map(c => [country(c), c]).sort((a, b) => a[0].localeCompare(b[0], loc())).map(([n, c]) => `<option translate="no" value="${esc(c)}">${esc(n)}</option>`).join("")}</select></div>
       <div class="card" id="uList" style="padding:.4rem"></div>`;
     document.getElementById("uQ").oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+    document.getElementById("uShow").onchange = e => { show = e.target.value; history.replaceState(null, "", "#/users" + (show ? "?show=" + show : "")); draw(); };
+    document.getElementById("uRole").onchange = e => { role = e.target.value; draw(); };
+    document.getElementById("uLand").onchange = e => { land = e.target.value; draw(); };
+    const iso = t => t ? new Date(t * 1000).toISOString().slice(0, 10) : "";
+    document.getElementById("uCsv").onclick = () => AXviz.csv("members", [["Name", "Username", "E-mail", "Role", "Level", "Country", "Language", "Signed in with", "Joined", "Last visit", "Visits", "Access", "Ends"].map(x => A().t(x)),
+      ...picked().map(u => [u.name, u.username, u.email, u.role, u.level, u.country, u.lang, u.provider, iso(u.first_seen), iso(u.last_seen), u.visits || 0,
+        A().t({ admin:"Admin", plan:u.plan === "pro" ? "Professional" : "Premium", list:"Full access", coupon:"Coupon" }[u.source] || "Free"), iso(u.until)])]);
     document.getElementById("addF").onsubmit = async e => {
       e.preventDefault(); const inp = document.getElementById("addE"), m = document.getElementById("addMsg");
       try { data = await A().api("POST", "/api/admin/access", { email:inp.value }); m.textContent = A().t("{0} now has full access", inp.value) + "."; m.style.color = "var(--green)"; inp.value = ""; draw(); }
@@ -467,18 +336,18 @@ window.Admin = (function(){
       </div>
       ${list.length && admin ? `<div class="card home-pick" id="homePick"></div>` : ""}
       <div class="card" style="padding:.4rem">${list.length ? `<div class="table-wrap"><table>
-        <tr><th>Course</th>${admin ? "<th>Home page</th>" : ""}<th>Status</th><th>Languages</th><th>Level</th><th>Access</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
+        <tr><th>Course</th>${admin ? "<th>Home page</th>" : ""}<th>Status</th><th>Languages</th><th>Level</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
         ${list.map(c => `<tr>
-          <td><b translate="no">${esc(c.icon)} ${esc(c.title)}</b><div class="small muted" translate="no">${esc(c.category)}</div></td>
+          <td style="min-width:13rem"><b translate="no">${esc(c.icon)} ${esc(c.title)}</b><div class="small muted" translate="no">${esc(c.category)}</div></td>
           ${admin ? `<td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>` : ""}
           <td>${flow.tag("course", c.id, c.published)}</td>
           <td>${c.langs.map(l => `<span class="tag" title="${esc(langName(l))}">${l.toUpperCase()}</span>`).join(" ")}</td>
-          <td>${esc(c.level)}</td><td>${c.premium ? "Premium" : "Free"}</td>
+          <td><span>${esc(c.level)}</span><div class="small muted">${c.premium ? "Premium" : "Free"}</div></td>
           <td class="num">${c.chapters.length}</td><td class="num">${lessons(c)}</td><td class="num">${quizzes(c)}</td><td class="small">${day(c.updated)}</td>
           <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/course/${esc(c.id)}" target="_blank" rel="noopener">View ↗</a>
             <a class="btn small" href="#/course/${esc(c.id)}">${flow.canChange(c.published) ? "Edit" : "Open"}</a>
             ${!admin && !c.published && !asked(c) ? `<button class="small" data-ask="${esc(c.id)}">Ask to publish</button>` : ""}
-            ${flow.canChange(c.published) ? `<button class="ghost small" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
+            ${flow.canChange(c.published) ? `<button class="ghost small del" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">You have not created a course yet. <a href="#/course/new">Create the first one</a>.</p>`}</div>`;
     /* The courses of the home page: ticked in the table, ordered here (top = first on the home page). Saved at once. */
     const byId = id => list.find(c => c.id === id);
@@ -508,7 +377,7 @@ window.Admin = (function(){
             <span><b>${esc(c.icon)} ${esc(c.title)}</b>${c.published ? "" : ` <span class="tag" title="Drafts are not shown on the home page">Draft: not shown</span>`}</span>
             <span class="row" style="gap:.3rem"><button type="button" class="ghost small" data-hmv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
               <button type="button" class="ghost small" data-hmv="${i}" data-d="1" ${i < home.length - 1 ? "" : "disabled"} aria-label="Move down">↓</button>
-              <button type="button" class="ghost small" data-hrm="${esc(id)}" aria-label="Remove from the home page">✕</button></span></li>`; }).join("")}</ol>`
+              <button type="button" class="ghost small del" data-hrm="${esc(id)}" aria-label="Remove from the home page">✕</button></span></li>`; }).join("")}</ol>`
           : `<p class="small muted" style="margin:0">No course picked: the home page shows the newest published courses.</p>`}
         ${(() => { const rest = list.filter(c => !home.includes(c.id)), full = home.length >= count;
           return rest.length ? `<div class="home-add">
@@ -569,7 +438,7 @@ window.Admin = (function(){
       const max = Math.max(1, ...c.items.map(i => i.done));
       el.innerHTML = `
         <div class="row" style="justify-content:space-between;margin-bottom:1rem">
-          <label class="row" style="margin:0;gap:.5rem">Course <select id="lnSel" style="width:auto;max-width:32rem">${d.courses.map(x =>
+          <label class="row" style="margin:0;gap:.5rem"><span>Course</span> <select id="lnSel" style="width:auto;max-width:min(32rem,100%)">${d.courses.map(x =>
             `<option translate="no" value="${esc(key(x))}" ${key(x) === learnSel ? "selected" : ""}>${esc(x.icon)} ${esc(x.title)} · ${esc(langIn(x.lang))}${x.published ? "" : " " + esc(A().t("(draft)"))}</option>`).join("")}</select></label>
           <span class="small muted"><span>${A().t(d.learners === 1 ? "{0} member has saved progress." : "{0} members have saved progress.", num(d.learners))}</span> <span>A lesson counts once marked complete; a quiz once passed (70%).</span></span>
         </div>
@@ -663,7 +532,7 @@ window.Admin = (function(){
       const close = () => { menu.hidden = true; at = -1; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
       const draw = () => {
         box.querySelector("[data-n]").textContent = `${c.skills.length} of ${MAX_SKILLS}`;
-        box.querySelector(".sk-chips").innerHTML = c.skills.map((s, i) => `<span class="skill-chip">${esc(s)}<button type="button" data-rm="${i}" aria-label="Remove ${esc(s)}" title="Remove">✕</button></span>`).join("") || `<span class="small muted">No skill yet.</span>`;
+        box.querySelector(".sk-chips").innerHTML = c.skills.map((s, i) => `<span class="skill-chip">${esc(s)}<button type="button" class="del" data-rm="${i}" aria-label="Remove ${esc(s)}" title="Remove">✕</button></span>`).join("") || `<span class="small muted">No skill yet.</span>`;
         input.disabled = full(); input.placeholder = full() ? "6 skills added. Remove one to add another." : "Search or type a skill, then press Enter";
         // proposed from the title, the description and the chapter and lesson titles of the course
         const text = Object.values(c.versions).map(v => [v.title, v.desc, ...v.chapters.flatMap(ch => [ch.title, ...ch.lessons.map(l => l.title)])].join(" ")).join(" ") + " " + c.category;
@@ -824,7 +693,7 @@ window.Admin = (function(){
       return questions.map((q, k) => `
             <div class="sub-edit">
               <div class="row" style="justify-content:space-between"><b class="small">Question ${k + 1}</b>
-                <button type="button" class="ghost small" data-qdel="${k}">Remove</button></div>
+                <button type="button" class="ghost small del" data-qdel="${k}">Remove</button></div>
               ${field(`${path}.${k}.q`, "Question", 'maxlength="300"')}
               <fieldset class="opts"><legend class="small">Answers — select the correct one</legend>
                 ${q.options.map((o, oi) => `<div class="row" style="gap:.5rem;flex-wrap:nowrap">
@@ -857,14 +726,14 @@ window.Admin = (function(){
       }
       if (sel.t === "details"){
         const nVersions = Object.keys(c.versions).length;
-        p.innerHTML = `<div class="card"><h2 style="margin-top:0">Course details</h2>
+        p.innerHTML = `<div class="card"><div class="item-top"><h2 style="margin-top:0">Course details</h2>
+            <button type="button" class="ghost small danger-text" data-delv ${nVersions > 1 ? "" : 'disabled title="A course needs at least one language version"'}>Delete the ${esc(langName(lang))} version</button></div>
           <h3 class="ce-sub">${esc(langName(lang))} version</h3>
           ${field("title", `Title in ${esc(langName(lang))}`, 'maxlength="120" placeholder="e.g. Introduction to LIN networks"')}
           <label>Bio in ${esc(langName(lang))} <span class="muted small">(one or two sentences, on the course card and under the title of the course page)</span><textarea data-p="bio" rows="2" maxlength="160" placeholder="e.g. Learn how cars see the road, from sensors to safety.">${esc(V.bio)}</textarea></label>
           <p class="small muted ce-count" data-count="bio"></p>
           <label>Description in ${esc(langName(lang))} <span class="muted small">(the full presentation, on the course page only; leave an empty line between paragraphs)</span><textarea data-p="desc" rows="7" maxlength="3000">${esc(V.desc)}</textarea></label>
           <p class="small muted ce-count" data-count="desc"></p>
-          <button type="button" class="ghost small danger-text" data-delv style="margin-top:.4rem" ${nVersions > 1 ? "" : 'disabled title="A course needs at least one language version"'}>Delete the ${esc(langName(lang))} version</button>
           <h3 class="ce-sub">Shared by all languages</h3>
           <div class="form-grid">
             <label>Course ID (used in the link)<input data-p="id" value="${esc(c.id)}" maxlength="40" placeholder="filled in from the title" ${isNew ? "" : 'title="Changing it breaks saved links and resets learners\' progress"'}></label>
@@ -1137,13 +1006,13 @@ window.Admin = (function(){
         <tr><th>Code</th><th>Gives</th><th class="num">Used</th><th>Valid until</th><th>Status</th><th>Note</th><th></th></tr>
         ${list.map(c => { const [s, i] = status(c); return `<tr>
           <td><span class="mono"><b>${esc(c.code)}</b></span> <button type="button" class="ghost small" data-copy="${esc(c.code)}" aria-label="${esc(A().t("Copy {0}", c.code))}">Copy</button></td>
-          <td>${c.days ? A().t(c.days === 1 ? "{0} day of full access" : "{0} days of full access", num(c.days)) : "Full access, no end date"}</td>
+          <td style="min-width:7rem">${c.days ? A().t(c.days === 1 ? "{0} day of full access" : "{0} days of full access", num(c.days)) : "Full access, no end date"}</td>
           <td class="num">${c.uses.length ? `<button type="button" class="linklike" data-who="${esc(c.code)}">${num(c.uses.length)}</button>` : "0"}${c.max_uses ? ` / ${num(c.max_uses)}` : ""}</td>
           <td>${c.expires ? esc(new Date(c.expires + "T00:00").toLocaleDateString(loc(), { day:"numeric", month:"short", year:"numeric" })) : `<span class="muted">no limit</span>`}</td>
           <td><span class="tag ${s === "Active" ? "free" : ""}">${i} <span>${s}</span></span></td>
           <td class="small" translate="no">${esc(c.note)}</td>
           <td style="text-align:right;white-space:nowrap"><button type="button" class="ghost small" data-tog="${esc(c.code)}" data-on="${c.active ? 0 : 1}">${c.active ? "Pause" : "Resume"}</button>
-            <button type="button" class="ghost small" data-del="${esc(c.code)}">Delete</button></td></tr>
+            <button type="button" class="ghost small del" data-del="${esc(c.code)}">Delete</button></td></tr>
           <tr id="who-${esc(c.code)}" hidden><td colspan="7" class="small" translate="no">${c.uses.map(u => `${esc(u.email)} <span class="muted">· ${day(u.at)}</span>`).join("<br>")}</td></tr>`; }).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">No coupons yet. Create one with the form above.</p>`;
       el.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast(A().t("Copied {0}", b.dataset.copy)), () => toast(b.dataset.copy)));
@@ -1295,7 +1164,7 @@ window.Admin = (function(){
           <div class="small muted"><span>${esc(m.topic)}</span> · <span translate="no">${esc(langIn(m.lang))}</span> · <span>${day(m.t)}</span></div></div>
           <div class="row"><a class="btn small" href="mailto:${esc(m.email)}?subject=${encodeURIComponent("Re: " + m.topic + " (AUTOLAXY)")}">Reply by e-mail</a>
             <button type="button" class="ghost small" data-read="${esc(m.id)}" data-v="${m.read ? 0 : 1}">${m.read ? "Mark as unread" : "Mark as read"}</button>
-            <button type="button" class="ghost small" data-del="${esc(m.id)}">Delete</button></div></div>
+            <button type="button" class="ghost small del" data-del="${esc(m.id)}">Delete</button></div></div>
         <p style="white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);margin-bottom:0" translate="no">${esc(m.text)}</p></article>`).join("")
         : `<div class="card"><p class="muted" style="margin:0 0 .6rem">No messages yet. They arrive here when a visitor uses the contact form.</p><a class="btn ghost small" href="/contact.html" target="_blank" rel="noopener">Open the contact page ↗</a></div>`;
       el.querySelectorAll("[data-read]").forEach(b => b.onclick = async () => {
@@ -1559,10 +1428,10 @@ window.Admin = (function(){
               <button type="button" class="ghost small danger-text" data-rmq="${i}" aria-label="Delete question ${i + 1}">✕</button></div>`, it.a)).join("")}</ol>
           <button type="button" class="ghost" id="faqAdd" style="margin-top:.6rem">＋ Add a question</button>`;
       box.innerHTML = `<div class="card ce-lesson">
+          ${Object.keys(p.versions).length > 1 ? `<div class="item-top" style="margin-bottom:.6rem"><b>${name}</b><button type="button" class="ghost small danger-text" id="pgDelV">Delete the ${name} text</button></div>` : ""}
           <input class="ce-lesson-title" id="pgT" value="${esc(v.title)}" maxlength="120" placeholder="Page title in ${name}" aria-label="Page title">
           ${body}
-          <label style="margin-top:1rem">Short description for Google <span class="muted small">(optional)</span><input id="pgD" value="${esc(v.desc)}" maxlength="200"></label>
-          ${Object.keys(p.versions).length > 1 ? `<button type="button" class="ghost small danger-text" id="pgDelV" style="margin-top:.8rem">Delete the ${name} text</button>` : ""}</div>`;
+          <label style="margin-top:1rem">Short description for Google <span class="muted small">(optional)</span><input id="pgD" value="${esc(v.desc)}" maxlength="200"></label></div>`;
       if (faq){
         const redo = next => { closeEd(); at = next; pane(); };
         box.querySelectorAll("[data-q]").forEach(inp => inp.oninput = () => { v.items[+inp.dataset.q].q = inp.value; touch(); });
@@ -1617,7 +1486,8 @@ window.Admin = (function(){
   }
 
   return {
-    page(tab){ ({ dashboard, users, courses, learning, coupons, messages, pages, approvals, requests })[tab](); },
-    editor, pageEditor, unread
+    page(tab){ ({ users, courses, learning, coupons, messages, pages, approvals, requests })[tab](); },
+    editor, pageEditor, unread,
+    util: { loc, num, day, when, ago, country, langIn }   // for js/admin-viz.js, admin-dashboard.js and admin-plans.js
   };
 })();

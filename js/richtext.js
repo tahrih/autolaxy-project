@@ -253,17 +253,12 @@ window.AXRich = (function(){
   const isHtml = d => /\.html$/.test(d.url);
   const theme = () => window.AXTheme ? AXTheme.get() : "dark";
   const htmlSrc = d => `${d.url}?lang=${encodeURIComponent(document.documentElement.lang || "en")}&theme=${theme()}`;
-  function drawHtml(fig, d, editing){
+  function drawHtml(fig, d){   // the file alone: no name and no buttons around it
     const name = d.title || T("Interactive content");
     fig.classList.add("ax-html");
     fig.innerHTML = `<iframe class="axh-frame" title="${esc(name)}" loading="lazy" sandbox="${SANDBOX}" allow="fullscreen" allowfullscreen
-        referrerpolicy="same-origin" src="${esc(htmlSrc(d))}"></iframe>
-      ${editing ? "" : `<figcaption>${d.title ? `<b>${esc(d.title)}</b>` : ""}<span class="axh-btns">
-        <button type="button" class="ghost small" data-axh="full">⛶ ${esc(T("Full screen"))}</button>
-        <a class="btn ghost small" href="${esc(htmlSrc(d))}" target="_blank" rel="noopener">${esc(T("Open in a new tab"))} ↗</a></span></figcaption>`}`;
+        referrerpolicy="same-origin" src="${esc(htmlSrc(d))}"></iframe>`;
     fit(fig, d);
-    const b = fig.querySelector('[data-axh="full"]'), f = fig.querySelector("iframe");
-    if (b) b.onclick = () => { if (f.requestFullscreen) f.requestFullscreen().catch(() => window.open(htmlSrc(d), "_blank", "noopener")); else window.open(htmlSrc(d), "_blank", "noopener"); };
   }
   if (!window.__axHtmlFrames){
     window.__axHtmlFrames = true;
@@ -280,7 +275,7 @@ window.AXRich = (function(){
   /* The document is open inside the lesson. Most phones cannot show a PDF in a page: they get the buttons only. */
   function drawFile(fig, editing){
     const d = okFile(readJson(fig.getAttribute("data-file"))); if (!d || drawn(fig, d, editing)) return;
-    if (isHtml(d)) return drawHtml(fig, d, editing);
+    if (isHtml(d)) return drawHtml(fig, d);
     const name = d.title || T("PDF document"), save = name.replace(/[\\/:*?"<>|]+/g, " ").trim().replace(/\.pdf$/i, "") + ".pdf";
     const inline = navigator.pdfViewerEnabled !== false;
     const show = () => { const f = document.createElement("iframe"); f.title = name; f.loading = "lazy"; f.src = d.url + "#navpanes=0&view=FitH"; fig.appendChild(f); };
@@ -301,7 +296,12 @@ window.AXRich = (function(){
     (el || document).querySelectorAll("figure.ax-video").forEach(f => drawVideo(f, editing));
     (el || document).querySelectorAll("figure.ax-file").forEach(f => drawFile(f, editing));
   }
-  function render(el){ renderCharts(el); renderMedia(el); }
+  /* a table wider than the page scrolls in a box of its own (not in the editor, which does not use render) */
+  function wrapTables(el){
+    el.querySelectorAll("table").forEach(t => { if (t.closest(".table-wrap, .ax-chart") || t.parentElement.closest("table")) return;
+      const w = document.createElement("div"); w.className = "table-wrap"; t.before(w); w.appendChild(t); });
+  }
+  function render(el){ renderCharts(el); renderMedia(el); wrapTables(el); }
 
   /* ================================================================ editor */
   function editor(host, html, opts = {}){
@@ -736,7 +736,7 @@ window.AXRich = (function(){
       Object.assign(grip.style, { left:b.left - r.left - root.clientLeft + "px", top:b.top - r.top - root.clientTop + "px", width:b.width + "px", height:b.height + "px" });
       grip.querySelector('[data-g="m"]').hidden = el.tagName !== "TABLE"; grip.classList.toggle("left", alignOf(el) === "right"); grip.querySelector('[data-g="h"]').hidden = !(el.matches("figure.ax-file") && pdfHeight(el));
     }
-    const watch = new ResizeObserver(placeGrip); watch.observe(doc);
+    const watch = new ResizeObserver(placeGrip); watch.observe(doc); doc.addEventListener("scroll", placeGrip);   // a wide table scrolls inside the page
     /* Follows the mouse until the button is released. */
     let dragging = false;
     function track(e, label, move){
@@ -810,7 +810,7 @@ window.AXRich = (function(){
           box.innerHTML = rows.map((r, i) => `<div class="row" style="gap:.4rem;flex-wrap:nowrap;margin:.25rem 0">
             <input data-i="${i}" data-j="0" value="${esc(r[0])}" placeholder="Label" maxlength="40" aria-label="Label ${i + 1}">
             <input data-i="${i}" data-j="1" type="number" step="any" value="${esc(r[1])}" placeholder="Value" aria-label="Value ${i + 1}" style="max-width:9rem">
-            <button type="button" class="ghost small" data-del="${i}" aria-label="Remove row ${i + 1}" ${rows.length > 1 ? "" : "disabled"}>✕</button></div>`).join("");
+            <button type="button" class="ghost small del" data-del="${i}" aria-label="Remove row ${i + 1}" ${rows.length > 1 ? "" : "disabled"}>✕</button></div>`).join("");
           box.querySelectorAll("input").forEach(inp => inp.oninput = () => { rows[+inp.dataset.i][+inp.dataset.j] = inp.dataset.j === "1" ? +inp.value : inp.value; preview(); });
           box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { rows.splice(+b.dataset.del, 1); draw(); });
           box.querySelector('[data-j="0"]').onpaste = e => {
@@ -860,19 +860,19 @@ window.AXRich = (function(){
       if (selected && selected.tagName === "IMG"){
         h = `<b>Image</b> ${size}
           ${where()} <span class="rte-set">Beside the text: ${btn("img", "left", "On its left", wraps === "left")}${btn("img", "right", "On its right", wraps === "right")}</span>
-          <button type="button" class="ghost small" data-img="alt">Description…</button><button type="button" class="ghost small" data-img="del">Remove</button>
+          <button type="button" class="ghost small" data-img="alt">Description…</button><button type="button" class="ghost small del" data-img="del">Remove</button>
           <span class="small muted">Or drag the corner of the image.</span>`;
       } else if (selected && selected.matches("figure.ax-chart")){
         h = `<b>Chart</b> <button type="button" class="small" data-ch="edit">Edit data…</button> ${size} ${where()}
           <button type="button" class="ghost small" data-ch="up" title="Move up">↑ Move up</button><button type="button" class="ghost small" data-ch="down" title="Move down">↓ Move down</button>
-          <button type="button" class="ghost small" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size. </span>`;
+          <button type="button" class="ghost small del" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size. </span>`;
       } else if (selected && selected.matches("figure.ax-video, figure.ax-file")){
         const video = selected.matches(".ax-video"), d = readJson(selected.getAttribute(video ? "data-video" : "data-file")), web = !video && /\.html$/.test(d.url || "");
         h = `<b>${video ? "Video" : web ? "HTML file" : "PDF"}</b> <button type="button" class="small" data-ch="edit">${video || web ? "Edit…" : "Edit title…"}</button>
           <a class="btn ghost small" href="${esc(video ? watchUrl(d) : d.url)}" target="_blank" rel="noopener">Open ↗</a> ${size} ${where()}
           ${!video && pdfHeight(selected) ? `<span class="rte-set">Height: <input type="number" data-hn min="200" max="1600" step="20" value="${pdfHeight(selected)}" aria-label="Height in pixels"> px ${btn("h0", 1, web ? "Fit the content" : "Automatic", !d.h)}</span>` : ""}
           <button type="button" class="ghost small" data-ch="up" title="Move up">↑ Move up</button><button type="button" class="ghost small" data-ch="down" title="Move down">↓ Move down</button>
-          <button type="button" class="ghost small" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size.</span>`;
+          <button type="button" class="ghost small del" data-ch="del">Remove</button> <span class="small muted">Drag it to any place in the text, or drag its corner to change the size.</span>`;
       } else if (cell){
         const G = gridOf(el), p = G.pos.get(cell);
         h = `<b>Table</b> ${size} ${btn("t", "auto", "Automatic size")} ${btn("t", "even", "Equal columns")} ${where()}
@@ -880,7 +880,7 @@ window.AXRich = (function(){
           <button type="button" class="ghost small" data-t="colLeft">＋ Column left</button><button type="button" class="ghost small" data-t="colRight">＋ Column right</button>
           ${mergeWith(cell, G) ? btn("t", "mergeRight", "Merge right") : ""}${mergeWith(cell, G, true) ? btn("t", "mergeDown", "Merge down") : ""}${p.cs * p.rs > 1 ? btn("t", "split", "Split cell") : ""}
           <button type="button" class="ghost small" data-t="header">Header row on/off</button>
-          <button type="button" class="ghost small" data-t="delRow">Delete row</button><button type="button" class="ghost small" data-t="delCol">Delete column</button><button type="button" class="ghost small" data-t="delTable">Delete table</button>
+          <button type="button" class="ghost small del" data-t="delRow">Delete row</button><button type="button" class="ghost small del" data-t="delCol">Delete column</button><button type="button" class="ghost small del" data-t="delTable">Delete table</button>
           <span class="small muted">Drag the lines between columns and rows to move them. Click ✥ to select the whole table.</span>`;
       }
       ctx.hidden = !h; ctx.innerHTML = h;

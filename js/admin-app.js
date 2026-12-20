@@ -39,7 +39,7 @@
   const can = right => isAdmin() || !!(me && me.editor && me.editor.includes(right));
   const isEditor = () => !isAdmin() && !!(me && me.editor && me.editor.length);
   // "requests": an editor's own requests and the admins' answers (admins answer them in Approvals)
-  const allowed = nav => nav === "requests" ? isEditor() : isAdmin() || (NAV_RIGHT[nav] && can(NAV_RIGHT[nav]));
+  const allowed = nav => nav === "requests" ? isEditor() : nav === "reviews" ? isAdmin() || isEditor() : isAdmin() || (NAV_RIGHT[nav] && can(NAV_RIGHT[nav]));
   // the editors' requests to publish (courses, simulators, challenges, news): waiting, sent back, and answered (history)
   let approvals = [];
   async function loadApprovals(){
@@ -75,13 +75,16 @@
 
   const routes = [
     [/^\/?$/, () => location.replace("#/" + home())],
-    [/^\/(dashboard|users|courses|learning|coupons|messages|pages|approvals|requests)$/, tab => Admin.page(tab)],
+    [/^\/dashboard$/, () => AdminDashboard.page()],
+    [/^\/plans$/, () => AdminPlans.page()],
+    [/^\/(users|courses|learning|coupons|messages|pages|approvals|requests)$/, tab => Admin.page(tab)],
     [/^\/course\/([\w-]+)$/, id => Admin.editor(id)],
     [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
     [/^\/news$/, () => AdminNews.list()],
     [/^\/sims$/, () => AdminSims.list()],
     [/^\/community$/, () => AdminCommunity.page()],
     [/^\/social$/, () => AdminSocial.page()],
+    [/^\/reviews$/, () => AdminReviews.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
     [/^\/challenges$/, () => AdminChallenges.list()],
     [/^\/challenge\/([\w-]+)$/, id => AdminChallenges.editor(id)],
@@ -104,11 +107,44 @@
     document.querySelectorAll("[data-nav]").forEach(a => {
       const on = path.startsWith("/" + a.dataset.nav) || (a.dataset.nav === "courses" && path.startsWith("/course/")) || (a.dataset.nav === "pages" && path.startsWith("/page/")) || (a.dataset.nav === "news" && path.startsWith("/article/")) || (a.dataset.nav === "sims" && path.startsWith("/sim/")) || (a.dataset.nav === "challenges" && path.startsWith("/challenge/"));
       a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+      if (on){   // coming to a page opens its group; after a reload, a group that was closed on purpose stays closed
+        const g = a.closest(".adm-group"), b = g && g.querySelector(".adm-gt");
+        if (b && g !== navGroup && (navGroup || groups()[b.id] !== false)) openGroup(b, true);
+        navGroup = g;
+      }
+      const nav = a.closest(".adm-nav");   // on a low screen the menu scrolls: the open page's link stays in sight
+      if (on && nav && nav.scrollHeight > nav.clientHeight){ const r = a.getBoundingClientRect(), n = nav.getBoundingClientRect(); if (r.top < n.top) nav.scrollTop -= n.top - r.top + 8; else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom + 8; }
     });
     if (!hit){ app.innerHTML = head("Page not found", `<a href="#/dashboard">Back to the dashboard</a>`); return; }
     hit[1](...path.match(hit[0]).slice(1));
     window.scrollTo(0, 0);
   }
+
+  /* small screens: the menu opens with the Menu button and closes when a page is chosen */
+  const side = document.querySelector(".adm-side"), menuBtn = document.getElementById("admMenu");
+  const showMenu = on => { side.classList.toggle("open", on); menuBtn.setAttribute("aria-expanded", String(on)); };
+  menuBtn.onclick = () => showMenu(!side.classList.contains("open"));
+  document.getElementById("admNav").addEventListener("click", e => { if (e.target.closest("a")) showMenu(false); });
+
+  /* The sidebar's groups open and close; this browser remembers it (localStorage ax_adm_open {id: open}). admin.html
+     puts them as they were before the page is drawn. */
+  let navGroup = null;
+  const groups = () => { try { return JSON.parse(localStorage.getItem("ax_adm_open")) || {}; } catch(e){ return {}; } };
+  function openGroup(b, on, keep = true){
+    b.parentNode.classList.toggle("shut", !on); b.setAttribute("aria-expanded", String(on));
+    if (keep) try { localStorage.setItem("ax_adm_open", JSON.stringify({ ...groups(), [b.id]:on })); } catch(e){}
+  }
+  document.querySelectorAll("#admNav .adm-gt").forEach(b => b.onclick = () => {
+    const on = b.parentNode.classList.contains("shut"), nav = document.getElementById("admNav"); openGroup(b, on);
+    if (on && nav.scrollHeight > nav.clientHeight){   // its links come into sight, its title stays
+      const g = b.parentNode.getBoundingClientRect(), n = nav.getBoundingClientRect();
+      if (g.bottom > n.bottom) nav.scrollTop += Math.min(g.bottom - n.bottom, g.top - n.top);
+    }
+  });
+
+  // plans and accesses that end within 15 days: the number next to "Plans" (js/admin-plans.js tells it too)
+  const plansSoon = n => { const b = document.getElementById("plNew15"); if (b){ b.hidden = !n; b.textContent = n; b.title = T("{0} end within 15 days", n); } };
+  addEventListener("ax-plans", e => plansSoon(e.detail));
 
   async function boot(){
     try { me = await api("GET", "/api/me"); } catch(e){ me = null; }
@@ -127,11 +163,13 @@
     }
     // an editor's sidebar: their parts only
     document.querySelectorAll("[data-nav]").forEach(a => { a.hidden = !allowed(a.dataset.nav); });
+    if (isEditor()) document.querySelectorAll("#admNav .adm-gt").forEach(b => { if (groups()[b.id] === undefined) openGroup(b, true, false); });   // few links: open at first
     document.querySelector(".adm-brand").href = "#/" + home();
     const out = document.getElementById("admOut"); out.hidden = false;
     out.onclick = async () => { try { await api("POST", "/auth/logout"); } catch(e){} location.href = "/"; };
     await Promise.all([loadCourses(), loadSims(), loadApprovals()]);
     if (isAdmin()){
+      api("GET", "/api/admin/plans?counts=1").then(r => plansSoon(r.soon)).catch(() => {});   // the number next to "Plans"
       api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
       // the community: posts waiting for review, open reports and proposed communities (the number next to "Community")
       api("GET", "/api/admin/community?counts=1").then(c => dispatchEvent(new CustomEvent("ax-cm-counts", { detail:c.queue + c.reports + c.proposals }))).catch(() => {});

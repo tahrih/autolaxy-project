@@ -2,6 +2,7 @@
    Each holds its text in every language it was written in (<article class="legal" lang="…">). */
 (function(){
   const $ = id => document.getElementById(id);
+  if (window.AXVisit) AXVisit.track("page_view", { path:location.pathname, ...AXVisit.entry() });   // articles and information pages count too
   const arts = [...document.querySelectorAll("article.legal")];
   /* Questions and answers page: a search box above the list of the language shown. It is inside an article marked
      translate="no", so its texts are translated here. */
@@ -31,11 +32,7 @@
   if (art){
     const url = art.dataset.url, title = (art.querySelector("h1") || {}).textContent || document.title;
     const track = net => {
-      let v = localStorage.getItem("ax_vid");   // the same visitor ID as js/app.js
-      if (!v){ v = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); localStorage.setItem("ax_vid", v); }
-      fetch("/api/track", { method:"POST", keepalive:true, credentials:"same-origin",
-        headers:{ "X-Requested-With":"autolaxy", "Content-Type":"application/json" },
-        body: JSON.stringify({ v, e:"news_share", p:{ id:art.dataset.id, net, title:title.slice(0, 80) } }) }).catch(() => {});
+      if (window.AXVisit) AXVisit.track("news_share", { id:art.dataset.id, net, title:title.slice(0, 80) });
     };
     const said = document.querySelector(".nw-copied");
     const tell = text => { if (!said) return; said.textContent = I18N.t(text); clearTimeout(tell.t); tell.t = setTimeout(() => { said.textContent = ""; }, 3000); };
@@ -147,14 +144,14 @@
       if (c.deleted) return `<li class="cm gone" id="c-${esc(c.id)}">${avatar("")}<div class="cm-main"><p class="cm-del-note">${T("This comment was deleted.")}</p>${reply ? "" : thread(c)}</div></li>`;
       return `<li class="cm${c.mine ? " mine" : ""}" id="c-${esc(c.id)}">${avatar(c.author)}
         <div class="cm-main">
-          <p class="cm-head"><b translate="no">${esc(c.author)}</b>${c.mine ? `<span class="cm-you">${T("You")}</span>` : ""}
+          <div class="item-top"><p class="cm-head"><b translate="no">${esc(c.author)}</b>${c.mine ? `<span class="cm-you">${T("You")}</span>` : ""}
             <time datetime="${new Date(c.t * 1000).toISOString()}" title="${esc(full(c.t))}">${esc(ago(c.t))}</time></p>
+            ${c.canDelete ? `<button type="button" class="cm-act cm-del" data-del="${esc(c.id)}">${T("Delete")}</button>` : ""}</div>
           <p class="cm-body" translate="no">${c.to ? `<span class="cm-to" translate="no">@${esc(c.to)}</span> ` : ""}${esc(c.body)}</p>
           <div class="cm-acts">
             <button type="button" class="cm-act cm-like${c.liked ? " on" : ""}" data-like="${esc(c.id)}" aria-pressed="${c.liked}"
               aria-label="${esc(T(c.liked ? "Unlike" : "Like"))}">${ICON.like}<span>${c.likes || T("Like")}</span></button>
             <button type="button" class="cm-act" data-reply="${esc(c.id)}" data-name="${esc(c.author)}">${ICON.reply}<span>${T("Reply")}</span></button>
-            ${c.canDelete ? `<button type="button" class="cm-act cm-del" data-del="${esc(c.id)}">${T("Delete")}</button>` : ""}
           </div>
           ${replyTo && replyTo.id === c.id ? composer("reply", replyTo.name) : ""}
           ${reply ? "" : thread(c)}
@@ -249,7 +246,7 @@
     window.addEventListener("ax-lang", () => { if (data) draw(); });
 
     meP.then(m => {
-      me = m && m.user ? { user:m.user, registered:!!m.registered, readOnly:!!m.readOnly, name:(m.profile && m.profile.name) || m.user.name || m.user.email } : null;
+      me = m && m.user ? { user:m.user, registered:!!m.registered, readOnly:!!m.readOnly, name:(m.profile && m.profile.username) || "Member" } : null;
       load();
     });
     if (location.hash === "#comments") setTimeout(() => $("comments").scrollIntoView(), 300);
@@ -259,7 +256,7 @@
     if (!me.user){ if (window.AXUserMenu){ AXUserMenu.set(null); fit(); } return; }   // signed out: Sign in, Get started
     const name = (me.profile && me.profile.name) || me.user.name || "";
     // the account button and its menu (js/usermenu.js); the points are only known on the platform's own pages
-    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, admin:!!me.admin, staff:!!(me.admin || (me.editor || []).length), member:!!(me.profile || me.admin) });
+    if (window.AXUserMenu) AXUserMenu.set({ name, email:me.user.email, picture:me.user.picture, full:!!me.fullAccess, paid:me.source === "plan" ? (me.plan === "pro" ? "Professional" : "Premium") : "", admin:!!me.admin, staff:!!(me.admin || (me.editor || []).length), member:!!(me.profile || me.admin) });
     fit();
     if (form){ form.ctName.value = form.ctName.value || name; form.ctMail.value = form.ctMail.value || me.user.email; }
   }).catch(() => {});
