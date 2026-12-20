@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "next build",
+    "vercel-build": "node scripts/vercel-build.mjs && next build",
     "start": "next start -H localhost",
     "lint": "eslint",
     "sims": "node scripts/build-sim-files.mjs"

@@ -37,6 +37,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
+import cloud
 import datastore as ds
 import roles
 
@@ -985,7 +986,10 @@ def announce(kind, ref, event, names, descs=None, by="", who=None, items=None):
         d["threads"].insert(0, t)
         _save(d)
     # reading every member's learner state can take a moment: the admin does not wait for it
-    threading.Thread(target=_tell_all, args=(t["id"], kind, event, names, by, who), daemon=True).start()
+    if cloud.ON:   # there, nothing runs any more once the answer is sent
+        _tell_all(t["id"], kind, event, names, by, who)
+    else:
+        threading.Thread(target=_tell_all, args=(t["id"], kind, event, names, by, who), daemon=True).start()
     return t["id"]
 
 

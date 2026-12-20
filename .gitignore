@@ -40,6 +40,10 @@ yarn-error.log*
 # AUTOLAXY: secrets and members' personal data
 /server/config.json
 /data/
+# made by scripts/vercel-build.mjs
+/public/css/
+/public/js/
+/public/assets/
 __pycache__/
 
 # typescript

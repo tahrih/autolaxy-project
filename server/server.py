@@ -4,6 +4,8 @@ Standard library only. Run from the project folder:
     python server/server.py
 Settings live in server/config.json (created from config.example.json on first run).
 """
+import gzip
+import hmac
 import http.cookies
 import json
 import os
@@ -14,9 +16,11 @@ import sys
 import threading
 import time
 import urllib.parse
+import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cloud  # noqa: E402
 import datastore as ds  # noqa: E402
 import pages  # noqa: E402
 import news  # noqa: E402
@@ -45,8 +49,7 @@ PUBLIC_PAGE_RE = re.compile(r"/([a-z0-9-]+\.html)?")  # home, admin.html and the
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SESSION_TTL = 30 * 24 * 3600  # members stay logged in for 30 days
 lock = threading.Lock()
-sessions = {}   # sha256(sid) -> {"user": {...}, "exp": ts}; also saved in data/sessions.json
-hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memory only, never written to disk)
+hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memory only, never written to disk; online: cloud.hit)
 
 # Rate limits: (requests, seconds). Stops guessing coupon codes, sign-in floods and spam.
 LIMITS = {
@@ -70,7 +73,20 @@ SIM_LOCKED = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Premi
 
 
 # ---------------------------------------------------------------- config & data
+def online_url():
+    """The address of the site online, from the host's settings: known also when Supabase does not answer."""
+    site = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
+    return os.environ.get("AUTOLAXY_BASE_URL") or (f"https://{site}" if site else "http://localhost:8000")
+
+
 def load_config():
+    if cloud.ON:   # no file there: the admins are kept with the data
+        cfg = ds.read("config.json", {})
+        cfg["base_url"] = online_url()
+        with ds.lock if cfg.get("admins") else threading.Lock():   # addresses typed in clear: replaced by their hashes
+            cfg["admins"] = admins_mod.load(None, cfg)
+        cfg.pop("admin_hashes", None)
+        return cfg
     if not os.path.exists(CONFIG_PATH):
         shutil.copy(os.path.join(SERVER_DIR, "config.example.json"), CONFIG_PATH)
         print("Created server/config.json from config.example.json")
@@ -94,11 +110,15 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
+    def parse_request(self):
+        ds.new_request()
+        return super().parse_request()
+
     # ---- helpers
     def cfg(self):
         # Re-read config.json when it changes, so new admins work without a restart.
         try:
-            m = os.path.getmtime(CONFIG_PATH)
+            m = ds.stamp("config.json") if cloud.ON else os.path.getmtime(CONFIG_PATH)
             if m != getattr(self.server, "cfg_mtime", None):
                 self.server.cfg, self.server.cfg_mtime = load_config(), m
         except (OSError, ValueError) as e:
@@ -114,13 +134,15 @@ class Handler(SimpleHTTPRequestHandler):
         return not p.startswith(PUBLIC_DIRS) or p.endswith("/")  # no folder listings
 
     def base_url(self):
-        return self.cfg().get("base_url", "http://localhost:8000").rstrip("/")
+        return (online_url() if cloud.ON else self.cfg().get("base_url", "http://localhost:8000")).rstrip("/")
 
     def https(self):
         return self.base_url().startswith("https://")
 
     def client_ip(self):
         # Behind a reverse proxy (HTTPS hosting) every request comes from the proxy; it passes the visitor's address on.
+        if os.environ.get("VERCEL"):   # written by Vercel itself, whatever the visitor sends
+            return self.headers.get("X-Real-Ip") or "unknown"
         fwd = self.headers.get("X-Forwarded-For")
         if self.cfg().get("behind_proxy") and fwd:
             return fwd.split(",")[-1].strip()
@@ -131,15 +153,19 @@ class Handler(SimpleHTTPRequestHandler):
         n, window = LIMITS[bucket]
         now = time.time()
         key = (bucket, who or self.client_ip())
-        with lock:
-            if len(hits) > 20000:
-                for k in [k for k, w in hits.items() if now - w[0] > 3600]:
-                    del hits[k]
-            w = hits.get(key)
-            if not w or now - w[0] > window:
-                w = hits[key] = [now, 0]
-            w[1] += 1
-            over = w[1] > n
+        if cloud.ON and bucket not in ("track", "state"):   # several servers count together (these two: not worth a call)
+            count, start = cloud.hit(bucket, key[1], window)
+            w, over = [start, count], count > n
+        else:
+            with lock:
+                if len(hits) > 20000:
+                    for k in [k for k, w in hits.items() if now - w[0] > 3600]:
+                        del hits[k]
+                w = hits.get(key)
+                if not w or now - w[0] > window:
+                    w = hits[key] = [now, 0]
+                w[1] += 1
+                over = w[1] > n
         if over:
             self.send_json({"error": "Too many attempts. Please wait a few minutes and try again."}, 429,
                            [("Retry-After", str(int(window - (now - w[0])) + 1))])
@@ -162,22 +188,37 @@ class Handler(SimpleHTTPRequestHandler):
         sid = self.cookies().get("ax_sid")
         if not sid:
             return None, None
-        key = ds._sid_hash(sid.value)
-        with lock:
-            s = sessions.get(key)
-            if s and s["exp"] > time.time():
-                return sid.value, s
-            if sessions.pop(key, None):
-                ds.save_sessions(sessions)
-        return None, None
+        s = ds.session(ds._sid_hash(sid.value))
+        return (sid.value, s) if s else (None, None)
+
+    def pack(self, body):
+        """A large answer, compressed when the visitor's browser can read it (Vercel refuses more than 4.5 MB)."""
+        if cloud.ON and len(body) > 1000000 and "gzip" in self.headers.get("Accept-Encoding", ""):
+            return gzip.compress(body, 5), [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
+        return body, []
+
+    def read_body(self, limit):
+        """The body of a request (our own pages compress large ones), or None when it is larger than limit."""
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            return None
+        data = self.rfile.read(n)
+        if self.headers.get("Content-Encoding", "").lower() == "gzip":
+            try:
+                data = zlib.decompressobj(31).decompress(data, limit + 1)
+            except zlib.error:
+                return None
+            if len(data) > limit:
+                return None
+        return data
 
     def send_json(self, obj, status=200, extra_headers=None):
-        body = json.dumps(obj).encode()
+        body, packed = self.pack(json.dumps(obj).encode())
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
-        for k, v in (extra_headers or []):
+        for k, v in [*packed, *(extra_headers or [])]:
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -261,11 +302,11 @@ class Handler(SimpleHTTPRequestHandler):
         return (ds.learner_state(email) or {}).get("plan") in ("premium", "pro")
 
     def send_html(self, text, status=200, extra_headers=None):
-        body = text.encode()
+        body, packed = self.pack(text.encode())
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        for k, v in (extra_headers or []):
+        for k, v in [*packed, *(extra_headers or [])]:
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -279,11 +320,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def read_json(self, limit=10000):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > limit:
+        data = self.read_body(limit)
+        if data is None:
             return None
         try:
-            return json.loads(self.rfile.read(n) or b"{}")
+            return json.loads(data or b"{}")
         except ValueError:
             return None
 
@@ -306,12 +347,7 @@ class Handler(SimpleHTTPRequestHandler):
     def start_session(self, user):
         ds.touch_user(user, force=True)
         sid = secrets.token_urlsafe(32)
-        with lock:
-            now = time.time()
-            for k in [k for k, v in sessions.items() if v["exp"] <= now]:
-                del sessions[k]
-            sessions[ds._sid_hash(sid)] = {"user": user, "exp": now + SESSION_TTL}
-            ds.save_sessions(sessions)
+        ds.set_session(ds._sid_hash(sid), {"user": user, "exp": time.time() + SESSION_TTL})
         return self.cookie("ax_sid", sid, SESSION_TTL)
 
     def delete_member(self, email):
@@ -323,14 +359,8 @@ class Handler(SimpleHTTPRequestHandler):
         community.forget(email)
         roles.forget(email)
         plans.forget(email)
-        self.drop_sessions(email)
+        ds.drop_sessions(email)
         return gone
-
-    def drop_sessions(self, email):
-        with lock:
-            for k in [k for k, v in sessions.items() if v["user"]["email"] == email]:
-                del sessions[k]
-            ds.save_sessions(sessions)
 
     @staticmethod
     def state(email):
@@ -397,6 +427,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True, "username": ds.check_username(q.get("u"), email)})
             except ValueError as e:
                 return self.send_json({"ok": False, "error": str(e), "suggestions": ds.suggest_usernames(*names, email=email)})
+        if path == "/api/cron" and cloud.ON:   # Vercel calls it once a day (vercel.json): no thread reads the feeds there
+            secret = os.environ.get("CRON_SECRET", "")
+            if len(secret) < 16 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()):
+                return self.send_json({"error": "Forbidden"}, 403)
+            return self.send_json({"feeds": news.run_due()})
         if path == "/api/config":
             return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME})   # never its keys
         if path == "/api/courses":
@@ -458,6 +493,8 @@ class Handler(SimpleHTTPRequestHandler):
         m = ds.UPLOAD_HTML_RE.fullmatch(urllib.parse.unquote(path).lower())
         if m:
             return self.send_upload_html(m.group(1))
+        if cloud.ON and re.fullmatch(r"/uploads/[\w.-]+", path, re.A):   # on Vercel next.config.ts answers these before
+            return self.redirect(f"{supa.conf()['url']}/storage/v1/object/public/{cloud.BUCKET}/{path[9:]}")
         return None if self.send_page(path) else super().do_GET()
 
     def send_upload_html(self, name):
@@ -485,9 +522,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/auth/logout":
             sid, _ = self.session()
             if sid:
-                with lock:
-                    sessions.pop(ds._sid_hash(sid), None)
-                    ds.save_sessions(sessions)
+                ds.set_session(ds._sid_hash(sid))
             return self.send_json({"ok": True}, extra_headers=[self.cookie("ax_sid", "", 0)])
         if path.startswith("/auth/"):
             return self.auth_post(path)
@@ -597,7 +632,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not user:
             return self.send_json({"error": "The sign-in could not be confirmed. Please try again."}, 401)
         if new_password:   # the other devices sign out
-            self.drop_sessions(user["email"])
+            ds.drop_sessions(user["email"])
         return self.send_json(self.me({"user": user}), extra_headers=[self.start_session(user), *headers])
 
     def member_post(self, path):
@@ -1034,7 +1069,10 @@ class Handler(SimpleHTTPRequestHandler):
                 data = sims.raw_file(q["raw"], lang)
                 if data is None:
                     return self.send_json({"error": "This simulator has no HTML file in this language."}, 404)
+                data, packed = self.pack(data)
                 self.send_response(200)
+                for k, v in packed:
+                    self.send_header(k, v)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Security-Policy", SIM_SANDBOX)
                 self.send_header("Content-Disposition", f'attachment; filename="{q["raw"]}.{lang}.html"')
@@ -1057,14 +1095,22 @@ class Handler(SimpleHTTPRequestHandler):
         if not who:
             return
         if path == "/api/admin/upload":
-            n = int(self.headers.get("Content-Length") or 0)
-            if not 0 < n <= ds.MAX_PDF:
+            q = self.query()
+            if q.get("sign"):   # {size, type}: a file too large for the online server goes straight to the storage
+                b = self.read_json() or {}
+                r = self.guarded(ds.sign_upload, b.get("size"), b.get("type"))
+                return None if r is Ellipsis else self.send_json(r)
+            if q.get("done"):
+                r = self.guarded(ds.finish_upload, q["done"])
+                return None if r is Ellipsis else self.send_json({"url": r})
+            data = self.read_body(ds.MAX_PDF)
+            if not data:
                 self.close_connection = True  # the body is not read
                 return self.send_json({"error": "Images can be at most 8 MB, HTML files 10 MB, PDF files 25 MB."}, 400)
             html = (self.query().get("kind") == "html"   # a lesson's HTML file (js/admin-app.js upload)
                     or self.headers.get("Content-Type", "").split(";")[0].strip().lower() == "text/html")
             try:
-                return self.send_json({"url": ds.save_upload(self.rfile.read(n), html)})
+                return self.send_json({"url": ds.save_upload(data, html)})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
         big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news", "/api/admin/challenges") else 40000 if path == "/api/admin/social" else 10000
@@ -1490,8 +1536,7 @@ def main():
         srv = ThreadingHTTPServer((host, port), Handler)
     except OSError:
         sys.exit(f"Port {port} is already in use. Is AUTOLAXY already running in another window?")
-    srv.cfg, srv.cfg_mtime = cfg, os.path.getmtime(CONFIG_PATH)
-    sessions.update(ds.load_sessions())  # members stay logged in across restarts
+    srv.cfg, srv.cfg_mtime = cfg, ds.stamp("config.json") if cloud.ON else os.path.getmtime(CONFIG_PATH)
     threading.Thread(target=read_feeds, daemon=True, name="news-feeds").start()
     print(f"AUTOLAXY running at {cfg.get('base_url', f'http://localhost:{port}')}")
     print("  Sign-in:          " + ("Supabase " + supa.conf()["url"] if supa.conf() else

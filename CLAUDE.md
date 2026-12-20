@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 AUTOLAXY ("Your Automotive Universe") — the Automotive e-Platform. The product spec is `../../The full structure of the project.docx`.
 
 This folder holds two apps:
-- **The platform** (everything described below): a static HTML/CSS/JS single-page app served by a Python server on port 8000. AI features call a local Ollama server.
+- **The platform** (everything described below; online it runs on Vercel, see "Online"): a static HTML/CSS/JS single-page app served by a Python server on port 8000. AI features call a local Ollama server.
 - **A Next.js 16 starter** (`app/`, `public/`, `package.json`, port 3000): its own pages are still the empty template. `rewrites` in `next.config.ts` pass `/`, `/*.html`, `/css`, `/js`, `/assets`, `/uploads`, `/api`, `/auth`, `/news`, `/sims`, `/robots.txt` and `/sitemap.xml` on to the platform server, so port 3000 shows the platform (`app/page.tsx` is hidden by the `/` rewrite, and a Next.js route under `/api` would be too; a new public folder must also be added there; `experimental.proxyClientMaxBodySize` (30 MB) caps what the proxy passes on, so raising the upload limits in `server.py` means raising it too). Read `AGENTS.md` before writing Next.js code. Commands: `npm run dev`, `npm run build`, `npm run lint` (skips `js/` and `archive/`).
 
 There is no test suite and no build step for the platform: check changes by running the app and using the affected pages. ESLint skips `js/`, so check the syntax first:
@@ -24,6 +24,15 @@ To test signed in, or anything that writes data, use a second server on a copy. 
 Some files have CRLF line endings in the working copy (e.g. `server/community.py`, `server/sims.py`): a script that replaces text must keep them.
 
 `data/`, `server/config.json` and `.env.local` are git-ignored (members' data, admins, Supabase keys); the templates are `server/config.example.json` and `.env.example`.
+
+## Online (Vercel + Supabase)
+
+On Vercel (`VERCEL` is set) or with `AUTOLAXY_STORE=supabase`, `cloud.ON` is true and the same server keeps its data in Supabase instead of `data/` and `uploads/`; on a computer nothing changes.
+- `next.config.ts` (`online`) sends pages and API to `/api/index?ax_path=<address>` → `api/index.py`: `server.Handler` behind Vercel's `handler` class (a `CloudError` → 503). `npm run vercel-build` copies css, js and assets to `public/` (git-ignored). A new public address of the server must be added to both rule lists of `next.config.ts`. `vercel.json`: what is left out of the function, and the daily `/api/cron` (feeds; `CRON_SECRET`), because no thread runs there.
+- `server/cloud.py` + `server/supabase.sql` (run once by hand in Supabase's SQL Editor; a change of the SQL must be run again there; only the service role key has rights). Each file of `data/` is a row of `ax_docs` with a version; a request gets what changed in one call (`ax_sync`), learner files one by one (`ax_get`; all at once from the 8th). Events are in `ax_events`, rate limits in `ax_hits`. Pictures and PDFs: storage bucket `autolaxy-uploads`; lessons' and simulators' HTML files: rows.
+- Several servers run at once: every "read, change, write" must be inside `with ds.lock` (online a lock in the database; the writes are saved together at its end, at most `TTL` = 30 s: no calls to other sites inside it). Never keep members' data in a module variable (use `ds.cached`/`ds.stamp`), never open files of `data/` directly (`ds.read/write`, `ds.read_text/write_text` (None deletes), `ds.exists`), and start no thread after an answer (`cloud.ON` in `community.announce`).
+- Vercel refuses bodies above 4.5 MB: `api()` of `js/admin-app.js` sends large texts gzipped (`read_body`), `pack` compresses large answers, `AXapp.upload` puts large pictures and PDFs straight into the storage (`ds.sign_upload`, checked by `ds.finish_upload`).
+- `python server/cloud.py check|push|pull` copies data between this computer and Supabase: it is the live site's data, ask before `push`.
 
 ## Run
 

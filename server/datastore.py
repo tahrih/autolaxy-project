@@ -9,11 +9,14 @@ import secrets
 import threading
 import time
 import unicodedata
+import zlib
 from datetime import datetime, timezone
+
+import cloud
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
-lock = threading.RLock()
+lock = cloud.lock if cloud.ON else threading.RLock()   # around every "read, change, write"; online it is in the database
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
@@ -43,36 +46,86 @@ def _free(action):
         time.sleep(wait)
 
 
-def read(name, default):
+def read_text(name):
+    """The text of a data file, or None when there is none."""
+    if cloud.ON:
+        return cloud.read_text(name)
+
     def load():
-        with open(_path(name), encoding="utf-8") as f:
+        with open(_path(name), encoding="utf-8", newline="") as f:
             return f.read()
     try:
-        return json.loads(_free(load))
-    except (OSError, ValueError):
+        return _free(load)
+    except OSError:
+        return None
+
+
+def write_text(name, text):
+    """Replaces a data file as a whole (text None: deletes it)."""
+    if cloud.ON:
+        return cloud.write_text(name, text)
+
+    def save():
+        if text is None:
+            if os.path.exists(_path(name)):
+                os.remove(_path(name))
+            return
+        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
+        tmp = _path(name) + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, _path(name))
+    _free(save)
+    _changes[name] = _changes.get(name, 0) + 1
+
+
+_changes = {}   # name -> how often this server wrote it: two changes in the same instant have the same file time
+
+
+def stamp(name):
+    """Changes whenever the file changes."""
+    if cloud.ON:
+        return cloud.stamp(name)
+    n = _changes.get(name, 0)
+    try:
+        return os.stat(_path(name)).st_mtime_ns, n
+    except OSError:
+        return 0, n
+
+
+def exists(name):
+    return cloud.exists(name) if cloud.ON else os.path.exists(_path(name))
+
+
+def new_request():
+    """server.py, at the start of each request."""
+    if cloud.ON:
+        cloud.new_request()
+
+
+def read(name, default):
+    try:
+        text = read_text(name)
+        return default if text is None else json.loads(text)
+    except ValueError:
         return default
 
 
 def write(name, obj):
-    text = json.dumps(obj, indent=1, ensure_ascii=False)
-
-    def save():
-        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
-        tmp = _path(name) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, _path(name))
-    _free(save)
+    write_text(name, json.dumps(obj, indent=1, ensure_ascii=False))
 
 
 def clean_str(v, n=200):
-    return str(v if v is not None else "").strip()[:n]
+    return str(v if v is not None else "").replace("\x00", "").strip()[:n]
 
 
 # ---------------------------------------------------------------- users
 def touch_user(user, force=False):
     """Record a signed-in user; refresh last_seen at most every 10 minutes."""
     now = int(time.time())
+    seen = None if force else read("users.json", {}).get(user["email"])
+    if seen and now - seen.get("last_seen", 0) < 600:
+        return   # most requests: nothing to write
     with lock:
         users = read("users.json", {})
         u = users.get(user["email"])
@@ -261,13 +314,29 @@ def _sid_hash(sid):
     return hashlib.sha256(sid.encode()).hexdigest()  # only a hash of the cookie value is stored
 
 
-def load_sessions():
-    now = time.time()
-    return {k: v for k, v in read("sessions.json", {}).items() if v.get("exp", 0) > now}
+def _sessions(d):
+    return d
 
 
-def save_sessions(sessions):
-    write("sessions.json", sessions)
+def session(key):
+    """The open session with this key (_sid_hash): {"user", "exp"}, or None."""
+    s = cached("sessions.json", _sessions).get(key)
+    return s if s and s.get("exp", 0) > time.time() else None
+
+
+def set_session(key, value=None):
+    """Opens a session, or ends it (value None)."""
+    with lock:
+        now = time.time()
+        d = {k: v for k, v in read("sessions.json", {}).items() if v.get("exp", 0) > now and k != key}
+        if value:
+            d[key] = value
+        write("sessions.json", d)
+
+
+def drop_sessions(email):
+    with lock:
+        write("sessions.json", {k: v for k, v in read("sessions.json", {}).items() if v["user"]["email"] != email})
 
 
 # ---------------------------------------------------------------- access (list + coupon grants)
@@ -427,33 +496,81 @@ def _html_bytes(data):
     return text.encode("utf-8")
 
 
+def _type(data):
+    """png, jpg, gif, webp or pdf, from the first bytes of a file, or None."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), "pdf" if data.startswith(b"%PDF-") else None)
+
+
+def _new_name(ext):
+    return f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
+
+
+def check_online_size(data):
+    """Vercel refuses answers above 4.5 MB: an HTML file is sent compressed, and must fit then."""
+    if cloud.ON and len(data) > cloud.MAX_BODY and len(zlib.compress(data, 5)) > cloud.MAX_BODY - 200000:
+        raise ValueError("This HTML file is too large for the online site. Make the pictures in it smaller, or upload them on their own.")
+
+
 def save_upload(data, html=False):
     """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name.
     html=True (admins' lesson editor only): an HTML file, served in a sandbox (server.py send_upload_html)."""
-    ext = None
     if html:
         data, ext = _html_bytes(data), "html"
-    if not ext:
-        ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
-    if not ext and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        ext = "webp"
-    if not ext and data.startswith(b"%PDF-"):
-        ext = "pdf"
+        check_online_size(data)
+    else:
+        ext = _type(data)
     if not ext:
         if re.match(rb"\s*(\xef\xbb\xbf)?\s*<(!doctype|html|head|body)\b", data[:2000], re.I):
             raise ValueError("HTML files can be added to a lesson with the editor's HTML button.")
         raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
     if ext not in ("pdf", "html") and len(data) > MAX_IMAGE:
         raise ValueError("Images can be at most 8 MB.")
+    name = _new_name(ext)
+    if cloud.ON:
+        if html:
+            cloud.write_text("uploads/" + name, data.decode("utf-8"))
+        else:
+            cloud.put_file(name, data)
+        return "/uploads/" + name
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    name = f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(data)
     return "/uploads/" + name
 
 
+def sign_upload(size, mime):
+    """Online, a picture or PDF too large to go through the server: where the browser can put it ({put, name}), to be
+    checked by finish_upload. {} on a computer: the usual way."""
+    if not cloud.ON:
+        return {}
+    ext = next((e for e, m in cloud.MIME.items() if m == mime), None)
+    if not ext:
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    if not isinstance(size, int) or not 0 < size <= (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        raise ValueError("Images can be at most 8 MB, HTML files 10 MB, PDF files 25 MB.")
+    name = _new_name(ext)
+    return {"name": name, "put": cloud.sign_upload(name)}
+
+
+def finish_upload(name):
+    """The browser put the file there: it stays only when its bytes and size are right."""
+    if not cloud.ON or not re.fullmatch(r"\d+-[0-9a-f]{12}\.(png|jpg|gif|webp|pdf)", name or ""):
+        raise ValueError("The file did not arrive. Please try again.")
+    got, ext = cloud.file_start(name), name.rsplit(".", 1)[1]
+    if not got:
+        raise ValueError("The file did not arrive. Please try again.")
+    if _type(got[0]) != ext or got[1] > (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        cloud.delete_file(name)
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    return "/uploads/" + name
+
+
 def upload_html(name):
     """The text of an uploaded HTML file (name as in UPLOAD_HTML_RE), or None."""
+    if cloud.ON:
+        return cloud.read_text("uploads/" + name)
     try:
         with open(os.path.join(UPLOAD_DIR, name), "rb") as f:
             return f.read().decode("utf-8", errors="replace")
@@ -776,7 +893,11 @@ def log_event(visitor, email, etype, props):
     for k, v in list((props or {}).items())[:6]:
         k = clean_str(k, 20)
         p[k] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else clean_str(v, 80)
-    line = json.dumps({"t": int(time.time()), "v": visitor, "u": email, "e": etype, "p": p}, ensure_ascii=False)
+    event = {"t": int(time.time()), "v": visitor, "u": email, "e": etype, "p": p}
+    if cloud.ON:
+        cloud.add_events([event])
+        return True
+    line = json.dumps(event, ensure_ascii=False)
     with lock:
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(_path("events.jsonl"), "a", encoding="utf-8") as f:
@@ -785,6 +906,9 @@ def log_event(visitor, email, etype, props):
 
 
 def _events(since):
+    if cloud.ON:
+        yield from cloud.events(since)
+        return
     try:
         with open(_path("events.jsonl"), encoding="utf-8") as f:
             for line in f:
@@ -1093,14 +1217,11 @@ _cache = {}
 
 def cached(name, fn):
     """What fn (a named function) makes of a data file, worked out once per change of the file."""
-    try:
-        m = os.stat(_path(name)).st_mtime_ns
-    except OSError:
-        m = 0
-    k = (DATA_DIR, name, fn.__qualname__)
-    if k not in _cache or _cache[k][0] != m:
-        _cache[k] = (m, fn(read(name, {})))
-    return _cache[k][1]
+    m, k = stamp(name), (DATA_DIR, name, fn.__qualname__)
+    hit = _cache.get(k)
+    if not hit or hit[0] != m:
+        hit = _cache[k] = (m, fn(read(name, {})))
+    return hit[1]
 
 
 def _by_email(users):
@@ -1568,16 +1689,18 @@ def delete_review(email, is_admin, cid, rid):
 
 # ---------------------------------------------------------------- learner progress for the admin
 def _all_states():
-    folder = os.path.join(DATA_DIR, "learners")
-    try:
-        names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    except OSError:
-        return []
+    if cloud.ON:
+        files = cloud.listing("learners/")
+    else:
+        try:
+            files = [("learners/" + n, None) for n in os.listdir(os.path.join(DATA_DIR, "learners")) if n.endswith(".json")]
+        except OSError:
+            return []
     out = []
-    for n in names:
-        s = read("learners/" + n, None)
+    for n, text in files:
+        s = json.loads(text) if text is not None else read(n, None)
         if isinstance(s, dict):
-            s["_who"] = n[:-5]  # the file name is the hash of the member's e-mail
+            s["_who"] = n[len("learners/"):-5]  # the file name is the hash of the member's e-mail
             out.append(s)
     return out
 
@@ -1659,10 +1782,7 @@ def delete_account(email):
         users = read("users.json", {})
         users.pop(email, None)
         write("users.json", users)
-        try:
-            os.remove(_path(_learner_file(email)))
-        except OSError:
-            pass
+        write_text(_learner_file(email), None)
         grants = read("grants.json", {})
         if grants.pop(email, None) is not None:
             write("grants.json", grants)
@@ -1699,7 +1819,9 @@ def delete_account(email):
                     u["email"] = tag  # keeps "one use per member" without keeping the address
         write("coupons.json", data)
         path = _path("events.jsonl")
-        if os.path.exists(path):
+        if cloud.ON:
+            cloud.forget_events(email)
+        elif os.path.exists(path):
             tmp = path + ".tmp"
             with open(path, encoding="utf-8") as f, open(tmp, "w", encoding="utf-8") as g:
                 for line in f:

@@ -15,11 +15,17 @@
     const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show");
     clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
   };
+  const MAX_BODY = 4 * 1024 * 1024;   // online, the server takes 4.5 MB at most in one go; also in server/cloud.py
   async function api(method, url, body, raw){
+    let data = raw || (body ? JSON.stringify(body) : undefined), zip = {};
+    if (data && (data.size || data.length) > 1e6 && (!raw || raw.type === "text/html") && window.CompressionStream){   // large texts travel compressed
+      data = await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"))).blob(); zip = { "Content-Encoding":"gzip" };
+    }
     const r = await fetch(url, { method, credentials:"same-origin",
-      headers:{ "X-Requested-With":"autolaxy", ...(raw ? { "Content-Type":raw.type || "application/octet-stream" } : body ? { "Content-Type":"application/json" } : {}) },
-      body: raw || (body ? JSON.stringify(body) : undefined) });
+      headers:{ "X-Requested-With":"autolaxy", ...(raw ? { "Content-Type":raw.type || "application/octet-stream" } : body ? { "Content-Type":"application/json" } : {}), ...zip },
+      body: data });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 413) throw new Error(T("This is too large to send. Make it smaller, or split it."));
     if (!r.ok) throw new Error(j.error || ("Server error " + r.status));
     return j;
   }
@@ -65,7 +71,18 @@
     setCleanup: f => { cleanup = f; },
     setGuard: f => { guard = f; lastHash = location.hash; },
     // an HTML file (lesson editor, js/richtext.js) is marked twice, by its type and by ?kind=html (server.py admin_post)
-    upload: async file => (await api("POST", "/api/admin/upload" + (file.type === "text/html" ? "?kind=html" : ""), null, file)).url,
+    upload: async file => {
+      const html = file.type === "text/html";
+      if (!html && file.size > MAX_BODY){   // online: straight to the storage, then checked by the server (server/datastore.py sign_upload)
+        const s = await api("POST", "/api/admin/upload?sign=1", { size:file.size, type:file.type });
+        if (s.put){
+          const r = await fetch(s.put, { method:"PUT", headers:{ "Content-Type":file.type, "x-upsert":"false" }, body:file }).catch(() => ({}));
+          if (!r.ok) throw new Error(T("The file did not arrive. Please try again."));
+          return (await api("POST", "/api/admin/upload?done=" + s.name)).url;
+        }
+      }
+      return (await api("POST", "/api/admin/upload" + (html ? "?kind=html" : ""), null, file)).url;
+    },
     me: () => me,
     isAdmin, can, loadApprovals,
     // the request to publish this item ({state pending|changes, note, name…}) or null; kind: course | sim | challenge | news

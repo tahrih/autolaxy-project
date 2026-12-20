@@ -190,7 +190,43 @@ Before you apply for AdSense: put the site online under your own domain, and rep
 
 ## When you put the site online
 
-- The server is a Python program that keeps running and saves members' data in `data/` and `uploads/`. It needs a machine of its own with a permanent disk, such as a VPS. Serverless hosts (Vercel) and plain shared hosting do not fit: they do not keep the program running, or lose the files it writes.
+There are two ways: on Vercel with the data in Supabase, or on a machine of your own (a VPS).
+
+### Vercel + Supabase
+
+Vercel runs the same server (`api/index.py`) without a disk: the files of `data/` are rows of a table in your Supabase
+project, pictures and PDFs are in its storage (`server/cloud.py`). `npm run dev` on your computer keeps using `data/`.
+
+1. **Supabase → SQL Editor**: paste `server/supabase.sql` and run it (once; only the secret key can read these tables).
+2. **Copy your data** from the project folder (stop the local server first). It refuses when there is data already:
+
+```powershell
+python server/cloud.py check
+python server/cloud.py push
+```
+
+3. **Vercel → Project → Settings → Environment Variables**: `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
+   `SUPABASE_SERVICE_ROLE_KEY` (the same as in `.env.local`), and `CRON_SECRET` (a long random text). With your own domain
+   also `AUTOLAXY_BASE_URL`, e.g. `https://autolaxy.com`.
+4. **Vercel → Settings → Functions**: choose the region nearest to your Supabase project (every page asks it).
+5. **Supabase → Authentication → URL Configuration**: *Site URL* = the address of the site; add `https://…/**` to the
+   *Redirect URLs*.
+6. Deploy again (a change of the variables needs a new deployment).
+
+Good to know:
+
+- After step 2 the site online and your computer each have their own data. `push --replace` writes your computer's over
+  the site's; `python server/cloud.py pull <new folder>` saves a backup of the site.
+- Admins online: the ones of your `config.json` are copied. To change them later:
+  `$env:AUTOLAXY_STORE = "supabase"; python server/admins.py add name@gmail.com`.
+- News feeds are read once a day (Vercel's free plan allows no more), or with the button in the admin site.
+- Pictures up to 8 MB and PDFs up to 25 MB; automation tools (`/api/v1/upload`) can send at most 4.5 MB; an HTML file must fit in
+  4 MB once compressed.
+- Vercel's free plan is for personal, non-commercial sites: a site with ads or paid plans needs a paid one.
+
+### A machine of your own
+
+- The server is a Python program that keeps running and saves members' data in `data/` and `uploads/`: it needs a permanent disk, such as a VPS. Plain shared hosting does not fit.
 - Set the Supabase keys there (section 2): `.env.local` and `server/config.json` are not in Git.
 - Change `base_url` to your real address, e.g. `"https://autolaxy.com"`. In Supabase, set it as *Site URL* and add `https://your-domain/**` to the *Redirect URLs*. The links in the e-mails use `base_url` too. With an `https://` address the server marks its cookies `Secure` (only sent over HTTPS) and tells browsers to always use HTTPS.
 - Serve it over **HTTPS** behind a reverse proxy such as Caddy (it gets the certificate for you): keep `"host": "127.0.0.1"`, point the proxy at `localhost:8000`, and set `"behind_proxy": true` so rate limits see each visitor's real address. Example Caddyfile:
