@@ -10,8 +10,8 @@ window.AdminDashboard = (function(){
   const FEATURES = {
     courses:["🎓", "Courses", "finished a lesson or a quiz"], sims:["🖥️", "Simulators", "ran a simulator"],
     challenges:["🏆", "Challenges", "finished a challenge"], community:["🌍", "Community", "read or wrote a discussion"],
-    news:["📰", "News", "read or shared an article"], ai:["🤖", "AI Assistant", "asked a question"], cv:["📄", "CV analyser", "analysed a CV"],
-    road:["🗺️", "Career roadmap", "opened a roadmap"], jobs:["💼", "Jobs", "searched for a job"], pricing:["💳", "Pricing", "chose a plan or used a coupon"] };
+    diamonds:["💎", "Rewards & Diamonds", "unlocked something with Diamonds"], news:["📰", "News", "read or shared an article"], ai:["🤖", "AI Assistant", "asked a question"], cv:["📄", "CV analyser", "analysed a CV"],
+    road:["🗺️", "Career roadmap", "opened a roadmap"], jobs:["💼", "Jobs", "searched for a job"], pricing:["💳", "Pricing", "wanted Premium or used a coupon"] };
   const fname = id => T(FEATURES[id][1]);
   const ITEMS = [["course", "Courses"], ["sim", "Simulators"], ["challenge", "Challenges"], ["news", "News"], ["space", "Communities"], ["thread", "Discussions"]];
   const DIMS = [["role", "Role"], ["level", "Level"], ["country", "Country"], ["lang", "Language"], ["method", "Sign-up method"]];
@@ -80,7 +80,8 @@ window.AdminDashboard = (function(){
   /* ================================================================ overview */
   function waiting(d){
     const w = d.waiting, say = (n, one, more) => esc(T(n === 1 ? one : more, num(n)));
-    const list = [[d.plans.soon, "#/plans?show=soon", "⏳", "{0} plan or access ends within 15 days", "{0} plans or accesses end within 15 days"],
+    const list = [[d.plans.orders, "#/plans", "💳", "{0} payment to check", "{0} payments to check"],
+      [d.plans.soon, "#/plans?show=soon", "⏳", "{0} plan or access ends within 15 days", "{0} plans or accesses end within 15 days"],
       [w.approvals, "#/approvals", "✅", "{0} item to approve", "{0} items to approve"],
       [w.reports, "#/community?tab=reports", "🚩", "{0} report to answer", "{0} reports to answer"],
       [w.queue, "#/community?tab=queue", "🔎", "{0} post to check", "{0} posts to check"],
@@ -102,8 +103,8 @@ window.AdminDashboard = (function(){
     const lazy = f.filter(x => idle(x)).sort((a, b) => b.able - a.able)[0];
     if (lazy) add("👀", lazy.used / lazy.able < .05 ? T("Many open this part, but almost nobody goes further: {0}. Make the first step easier.", fname(lazy.id))
       : T("Many open this part, but only {1} really use it: {0}. Make the first step easier.", fname(lazy.id), V.pct(lazy.used, lazy.able)), LIKES, "See the details");
-    const price = f.find(x => x.id === "pricing"), want = (d.chosen.premium || 0) + (d.chosen.pro || 0);
-    if (price.people >= 3 && want) add("💳", T("People who looked at the prices: {0}. Who chose a plan: {1}. Write to them first.", num(price.people), num(want)), "#/plans?show=wish", "See who they are");
+    const price = f.find(x => x.id === "pricing"), want = (d.chosen.month || 0) + (d.chosen.life || 0);
+    if (price && price.people >= 3 && want) add("💳", T("People who looked at the prices: {0}. Who wanted to pay for Premium: {1}.", num(price.people), num(want)), "#/plans", "See the plans");
     const none = f.filter(x => !x.people && !(x.late && d.since));
     if (sure && none.length) add("💤", none.length === 1 ? T("Nobody opened {0} in this period.", fname(none[0].id)) : T("Nobody opened these in this period: {0}.", none.map(x => fname(x.id)).join(", ")), LIKES, "See the details");
     const shut = f.filter(x => !x.public && x.guests >= 5).sort((a, b) => b.guests - a.guests)[0];

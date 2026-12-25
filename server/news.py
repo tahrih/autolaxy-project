@@ -373,9 +373,14 @@ def _clean_article(b, old=None, taken=(), past="refuse"):
          "lang": b.get("lang") if b.get("lang") in LANGS else "en", "status": status, "date": date,
          "author": _line(b.get("author"), 80), "source": source if source["name"] or source["url"] else None,
          "mins": _mins(html_text), "updated": now}
+    if "quiz" in b:   # the knowledge check under the article (server/diamonds.py pays it once); the answers never leave the server
+        a["quiz"] = ds._clean_questions([q for q in b["quiz"] or [] if isinstance(q, dict)], MAX_CHECK, "", "The knowledge check") if isinstance(b["quiz"], list) else []
     a.setdefault("created", now)
     a.setdefault("origin", "admin")
     return {k: v for k, v in a.items() if v is not None}
+
+
+MAX_CHECK = 5   # questions of an article's knowledge check
 
 
 def _visible(a, day=None):
@@ -385,9 +390,19 @@ def _visible(a, day=None):
 def _out(a, full=False):
     o = {k: a.get(k) for k in ("id", "title", "summary", "cat", "image", "lang", "date", "author", "source", "mins", "updated")}
     o["sample"] = a.get("origin") == "sample"
+    o["check"] = len(a.get("quiz") or [])   # how many questions its knowledge check has
     if full:
         o["html"] = a.get("html", "")
+        o["quiz"] = [{"q": q["q"], "options": q["options"]} for q in a.get("quiz") or []]   # never which answer is right
     return o
+
+
+def for_check(aid):
+    """A published article with the answers of its knowledge check (server/diamonds.py)."""
+    a = next((a for a in _data()["articles"] if a.get("id") == aid), None)
+    if not a or not _visible(a):
+        raise LookupError("This article does not exist.")
+    return a
 
 
 def _order(arts):
@@ -1030,8 +1045,10 @@ def share_links(url, title):
             ("email", "Email", f"mailto:?subject={q(title)}&body={q(post)}")]
 
 
-def render_article(aid, base, admin=False):
-    """The article page, or None. Drafts and scheduled articles only for admins (and never indexed)."""
+def render_article(aid, base, admin=False, ads=None):
+    """The article page, or None. Drafts and scheduled articles only for admins (and never indexed).
+    ads: AdSense's normal ads {client, article} (server/diamonds.py standard_ads). An article with a knowledge check, which gives
+    Diamonds, shows none: a reward and an ad are never on the same page."""
     esc = H.escape
     arts = _data()["articles"]
     a = next((x for x in arts if x.get("id") == aid), None)
@@ -1120,6 +1137,12 @@ def render_article(aid, base, admin=False):
     comments = ('<section class="nw-comments" id="comments" aria-labelledby="comH">'
                 f'<h2 id="comH">Comments{f" <span class=\"nw-cn\">{n}</span>" if n else ""}</h2>'
                 '<div id="comBox" aria-live="polite"><p class="cm-wait">Loading comments…</p></div></section>') if shareable else ""
+    check = '<section class="gm-check" id="checkBox" aria-labelledby="gmChH" hidden></section>' if a.get("quiz") and shareable else ""   # drawn by js/pages.js
+    ad = ""
+    if ads and ads.get("article") and shareable and not check:
+        head += f'\n<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={esc(ads["client"])}" crossorigin="anonymous"></script>'
+        ad = (f'<aside class="ad-box" aria-label="Advertisement"><span>Advertisement</span><ins class="adsbygoogle" style="display:block" data-ad-client="{esc(ads["client"])}" '
+              f'data-ad-slot="{esc(ads["article"])}" data-ad-format="auto" data-full-width-responsive="true"></ins></aside><script>(adsbygoogle = window.adsbygoogle || []).push({{}});</script>')
     nets = share_links(url, title)
     share_top = ('<div class="nw-icons" role="group" aria-label="Share this article">'
                  + "".join(f'<a class="nw-ic n-{n}" href="{esc(h)}" data-net="{n}" target="_blank" rel="noopener noreferrer" '
@@ -1146,12 +1169,14 @@ def render_article(aid, base, admin=False):
 <div class="nw-bar"><p class="nw-meta nw-byline">{meta}{comment_link}</p>{share_top}</div>
 </header>
 <div class="lesson-body rich nw-body" id="artBody" translate="no" lang="{esc(lang)}">{body}</div>
+{check}
 {share}
 {source}
 <section class="nw-ai"><div><h2>AI explanation</h2><p>Ask the local AI model to explain this article for your level.</p></div>
 <a class="btn" href="/#/ai?ask={ask}">Explain it simply</a></section>
 </div>
 </article>
+{ad}
 {comments}
 <p class="nw-back"><a href="/#/news">← All news</a></p>
 </div>

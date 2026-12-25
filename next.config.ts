@@ -9,7 +9,7 @@ const platform = `http://127.0.0.1:${process.env.AUTOLAXY_PORT || 8000}`;
 const online = [
   { source: "/", destination: "/api/index?ax_path=/" },
   {
-    source: "/:ax_path([a-z0-9-]+\\.html|robots\\.txt|sitemap\\.xml|news|uploads/[\\w.-]+\\.html|(?:api/(?!index)|auth/|news/|sims/).*)",
+    source: "/:ax_path([a-z0-9-]+\\.html|robots\\.txt|ads\\.txt|sitemap\\.xml|news|uploads/[\\w.-]+\\.html|(?:api/(?!index)|auth/|news/|sims/).*)",
     destination: "/api/index?ax_path=/:ax_path",
   },
   // pictures and PDFs: the storage bucket of Supabase (cloud.BUCKET)
@@ -30,7 +30,7 @@ const nextConfig: NextConfig = {
         { source: "/:page([a-z0-9-]+\\.html)", destination: `${platform}/:page` },
         { source: "/:dir(css|js|assets|uploads|api|auth|news|sims)/:path*", destination: `${platform}/:dir/:path*` },
         // news articles (/news/<id>) and what search engines read
-        { source: "/:file(robots\\.txt|sitemap\\.xml)", destination: `${platform}/:file` },
+        { source: "/:file(robots\\.txt|ads\\.txt|sitemap\\.xml)", destination: `${platform}/:file` },
       ],
       afterFiles: [],
       fallback: [],

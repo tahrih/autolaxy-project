@@ -46,9 +46,15 @@
   ICON.freply = ICON.reply;
   ICON.cert = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9.5 12 5l9.5 4.5L12 14zM6.5 11.5V16c1.5 1.6 3.3 2.3 5.5 2.3s4-.7 5.5-2.3v-4.5M21.5 9.5V15"/></svg>`;
   ICON.badge = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="5.5"/><path d="m8.7 13.6-1.7 7 5-2.6 5 2.6-1.7-7"/></svg>`;
+  ICON.paynew = ICON.payok = ICON.payno = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12.5H3zM3 10h18M6.5 15h4"/></svg>`;   // Premium paid with PayPal (server/plans.py; aid = the order, excerpt = why it was refused)
+  ICON.gem = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11L21.5 9.5 12 20.5 2.5 9.5zM2.5 9.5h19M12 20.5 8 9.5 12 4l4 5.5z"/></svg>`;
+  // Diamonds (server/diamonds.py: aid = why, title = the post, or an admin's reason, excerpt = how many)
+  const GEM = { post:"Your post was useful to others: {0} Diamonds", reply:"Your answer earned {0} Diamonds", answer:"Your answer was accepted: {0} Diamonds", votes:"Members liked what you wrote: {0} Diamonds",
+    back:"A reward was taken back: {0} Diamonds", weekly:"Weekly challenge completed: {0} Diamonds", achievement:"New achievement: {0} Diamonds" };
   const WHAT = { reply:"replied to your comment", like:"liked your comment", freply:"answered in a discussion you follow",
     fvote:"upvoted your post", faccept:"accepted your answer", fok:"approved your post", fno:"removed your post",
-    fspace:"opened the community you proposed", fpost:"posted in a community you joined" };
+    fspace:"opened the community you proposed", fpost:"posted in a community you joined",
+    paynew:"paid for Premium: please check the payment", payok:"confirmed your payment. Premium is open!", payno:"could not confirm your payment" };
   const ANN = { "course-new":"added a new course", "course-update":"updated a course you are taking",
     "sim-new":"added a new simulator", "sim-update":"updated a simulator" };
   // the editors' requests to publish (cid = what it is)
@@ -59,12 +65,12 @@
     aok: { course:"approved and published your course", sim:"approved and published your simulator", challenge:"approved and published your challenge", news:"approved and published your article" },
     adel: { course:"deleted the course you asked to publish", sim:"deleted the simulator you asked to publish", challenge:"deleted the challenge you asked to publish", news:"deleted the article you asked to publish" }
   };
-  const what = n => n.kind === "badge" ? "You completed this challenge and earned its badge." : n.kind === "cert" ? n.cid ? "You completed this course. Your certificate is ready." : "You completed this course. You can get your certificate now."
+  const what = n => n.kind === "gem" ? T(GEM[n.aid] || (+n.excerpt < 0 ? "An admin took Diamonds: {0}" : "You received {0} Diamonds"), +n.excerpt > 0 ? "+" + n.excerpt : n.excerpt) : n.kind === "badge" ? "You completed this challenge and earned its badge." : n.kind === "cert" ? n.cid ? "You completed this course. Your certificate is ready." : "You completed this course. You can get your certificate now."
     : n.kind === "fann" ? ANN[n.cid] || "posted an announcement"
     : n.kind === "fpost" && n.cid === "announcements" ? "posted in News & Announcements"
     : ASK[n.kind] ? ASK[n.kind][n.cid] || ASK[n.kind].course : WHAT[n.kind] || WHAT.reply;
   // where a notification leads: the comment under a news article, or the post in the community
-  const href = n => n.kind === "badge" ? `/#/badge/${encodeURIComponent(n.aid)}` : n.kind === "cert" ? `/#/${n.cid ? "certificate" : "course"}/${encodeURIComponent(n.aid)}`
+  const href = n => n.kind === "paynew" ? "/admin.html#/plans" : n.kind === "payok" || n.kind === "payno" ? "/#/pricing" : n.kind === "gem" ? "/#/diamonds?tab=history" : n.kind === "badge" ? `/#/badge/${encodeURIComponent(n.aid)}` : n.kind === "cert" ? `/#/${n.cid ? "certificate" : "course"}/${encodeURIComponent(n.aid)}`
     : n.kind === "aask" || n.kind === "areply" ? `/admin.html#/approvals?k=${encodeURIComponent(n.aid)}`
     : ASK[n.kind] ? `/admin.html#/requests?k=${encodeURIComponent(n.aid)}`
     : n.kind === "fspace" ? `/#/space/${encodeURIComponent(n.cid)}`
@@ -82,17 +88,17 @@
     const item = n => `<li><a class="nt-item kind-${n.kind}${n.read ? "" : " new"}" href="${href(n)}" data-id="${esc(n.id)}">
         <span class="nt-ic" aria-hidden="true">${ICON[n.kind] || ""}</span>
         <span class="nt-txt">
-          <span class="nt-what">${n.kind === "cert" || n.kind === "badge" ? `<b>${esc(T("Congratulations!"))}</b>` : n.by === "AUTOLAXY team" || n.by === "Anonymous member" ? `<b>${esc(T(n.by))}</b>` : `<b translate="no">${esc(n.by)}</b>`}${n.others ? ` <span>${esc(T(n.others === 1 ? "and 1 other" : "and {0} others", n.others))}</span>` : ""}
+          <span class="nt-what">${n.kind === "gem" ? "" : n.kind === "cert" || n.kind === "badge" ? `<b>${esc(T("Congratulations!"))}</b>` : n.by === "AUTOLAXY team" || n.by === "Anonymous member" ? `<b>${esc(T(n.by))}</b>` : `<b translate="no">${esc(n.by)}</b>`}${n.others ? ` <span>${esc(T(n.others === 1 ? "and 1 other" : "and {0} others", n.others))}</span>` : ""}
             <span>${esc(T(what(n)))}</span></span>
-          ${n.excerpt ? `<span class="nt-ex" translate="no">${n.kind === "fno" ? `${esc(T("Reason:"))} ` : n.kind === "aback" ? `${esc(T("Note:"))} ` : ""}“${esc(n.excerpt)}”</span>` : ""}
-          <span class="nt-meta"><span translate="no">${esc(n.title)}</span> · <time>${esc(ago(n.t))}</time></span>
+          ${n.excerpt && n.kind !== "gem" ? `<span class="nt-ex" translate="no">${n.kind === "fno" || n.kind === "payno" ? `${esc(T("Reason:"))} ` : n.kind === "aback" ? `${esc(T("Note:"))} ` : ""}“${esc(n.excerpt)}”</span>` : ""}
+          <span class="nt-meta">${n.title ? `<span translate="no">${esc(n.title)}</span> · ` : ""}<time>${esc(ago(n.t))}</time></span>
         </span>${n.read ? "" : `<span class="nt-dot"><span class="sr-only">${esc(T("New"))}</span></span>`}</a></li>`;
     panel.innerHTML = `<div class="nt-head"><b>${esc(T("Notifications"))}</b>
         ${data.unread ? `<button type="button" class="nt-all">${esc(T("Mark all as read"))}</button>` : ""}</div>
       ${data.items.length ? `<ul class="nt-list">${data.items.map(item).join("")}</ul>`
         : `<p class="nt-empty">${esc(T("No notifications yet. Answers in the discussions you follow, upvotes, and replies to your comments on news articles will show up here."))}</p>`}`;
   }
-  const show = d => { if (d){ data = d; drawBadge(); if (!panel.hidden) drawPanel(); } };
+  const show = d => { if (d){ data = d; if (window.AXDiamonds) AXDiamonds.balance(d.diamonds); drawBadge(); if (!panel.hidden) drawPanel(); } };
 
   async function refresh(){
     let d = null;

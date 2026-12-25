@@ -498,7 +498,10 @@ a.db-tile:hover,a.db-tile:focus-visible{border-color:var(--teal)}
 .pl-log td{background:var(--bg2)}
 .pl-log ul{margin:.4rem 0 0;padding-left:1.1rem}
 .pl-dialog{width:min(36rem,94vw)}
-.pl-kind{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;border:0;margin:.7rem 0 0;padding:0}
+.pl-old{margin-top:1rem}
+#plOrders{margin-top:1rem}
+#ceGems,#smGemsL{display:block;margin:.6rem 0 0 1.7rem;max-width:22rem}
+#ceGems[hidden],#smGemsL[hidden]{display:none}
 .us-filter{display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:.6rem}
 .us-filter select{width:auto;max-width:100%}
 @media (max-width:640px){.us-filter select{flex:1 1 9rem}}

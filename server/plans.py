@@ -1,16 +1,24 @@
-"""Paid plans: which member has Premium or Professional, since when, until when, and what they paid.
+"""Paid access: which member has Premium (full access), since when, until when, and what they paid.
 
-Payments are not connected to the platform: an admin enters a plan by hand (admin.html#/plans) when a member has paid, or
-gives one for free. While it runs, the member has full access (datastore.access_info, source "plan"); the day after its
-end it stops by itself. "Choose Premium" on the Pricing page is only a demo (the learner state's "plan"): it is listed
-apart as a wish, never as a paid plan.
+Two offers, paid with PayPal: one month, or for good (OFFERS). A member never opens Premium themselves: they start an order
+(#/pricing), pay on PayPal's site, and send the transaction ID; an admin compares it with their PayPal account and confirms
+or refuses (admin.html#/plans). Only the confirmation starts the plan. An admin can also enter a plan by hand, or give one.
+While it runs, the member has full access (datastore.access_info, source "plan"); it stops by itself after its last day.
+Everything else that costs something is unlocked with Diamonds (server/diamonds.py). "pro" is a plan of an earlier version.
 
 data/plans.json: {"plans": {email: {plan premium|pro, since, until (0 = no end), amount (paid for the current period, $),
                                     note, log: [{t, what given|renewed|changed|ended, plan, from, until, amount, note, by}]}},
-                  "past": [{t, plan, amount}]   payments of deleted accounts: they stay in the totals, without a name}
+                  "past": [{t, plan, amount}]   payments of deleted accounts: they stay in the totals, without a name,
+                  "offers": {month, life (prices, $), paypal (an e-mail address, or the name of a PayPal.me link; "" = not set up)},
+                  "orders": [{id, email, offer month|life, amount (the price when it was started), state open (started) | sent (the
+                              member says it is paid) | ok | no, t, tx (PayPal's transaction ID), sent, done, by, note (why it was refused)}]}
 Times are seconds; a plan ends at the end of its last day (UTC)."""
+import calendar
+import re
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urlencode
 
 import datastore as ds
 
@@ -18,11 +26,15 @@ KINDS = ("premium", "pro")
 SOON = 15           # days: "ends soon" in the dashboard, the Plans page and the sidebar
 MAX_AMOUNT = 100000
 LOG_KEEP = 60
+OFFERS = {"month": 9.99, "life": 299}   # the first prices, $
+ORDER_KEEP = 2000   # answered orders kept
+SELLING = False     # the Pricing page and its PayPal payments are hidden until Stripe is set up: True shows them again everywhere
+OPEN_DAYS = 30      # a started order without a payment is forgotten after this
 
 
 def _data():
     d = ds.read(ds.PLANS_FILE, {})
-    return {"plans": d.get("plans", {}), "past": d.get("past", [])}
+    return {"plans": d.get("plans", {}), "past": d.get("past", []), "offers": {"paypal": "", **OFFERS, **d.get("offers", {})}, "orders": d.get("orders", [])}
 
 
 def _day_end(text):
@@ -72,6 +84,158 @@ def save(body, by):
         ds.write(ds.PLANS_FILE, d)
 
 
+# ---------------------------------------------------------------- the two offers, and the members' orders
+PAYPAL_ME = re.compile(r"(?:https?://)?(?:www\.)?(?:paypal\.me|paypal\.com/paypalme)/([A-Za-z0-9]{1,20})/?", re.I)
+
+
+def offers():
+    """For the Pricing page: the prices, and whether PayPal is set up (never the account itself). None while nothing is sold."""
+    if not SELLING:
+        return None
+    o = _data()["offers"]
+    return {"month": o["month"], "life": o["life"], "paypal": bool(o["paypal"])}
+
+
+def save_offers(body):
+    out = {}
+    for k, name in (("month", "The price of one month"), ("life", "The price of full access for good")):
+        try:
+            out[k] = round(float(body.get(k)), 2)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: enter a number.")
+        if not 0.5 <= out[k] <= 10000:   # also refuses NaN
+            raise ValueError(f"{name}: enter a number from 0.50 to 10000.")
+    pp = ds.clean_str(body.get("paypal"), 120)
+    me = PAYPAL_ME.fullmatch(pp)
+    if pp and not me and not ds.EMAIL_RE.match(pp):
+        raise ValueError("PayPal: enter your PayPal.me link (paypal.me/yourname) or the e-mail address of your PayPal account.")
+    out["paypal"] = me[1] if me else pp.lower()
+    with ds.lock:
+        ds.write(ds.PLANS_FILE, {**_data(), "offers": out})
+
+
+def _pay_url(o, paypal):
+    """PayPal's own payment page, with the amount filled in."""
+    if "@" not in paypal:
+        return f"https://www.paypal.com/paypalme/{quote(paypal)}/{o['amount']:.2f}USD"
+    name = "AUTOLAXY Premium, " + ("1 month" if o["offer"] == "month" else "for good")
+    return "https://www.paypal.com/cgi-bin/webscr?" + urlencode({"cmd": "_xclick", "business": paypal, "item_name": f"{name} ({o['id']})", "custom": o["id"],
+                                                                "amount": f"{o['amount']:.2f}", "currency_code": "USD", "no_shipping": "1"})
+
+
+def _mine(d, email, now):
+    """The member's order that is not answered yet."""
+    return next((o for o in d["orders"] if o["email"] == email and (o["state"] == "sent" or (o["state"] == "open" and o["t"] > now - OPEN_DAYS * 86400))), None)
+
+
+def my_order(email):
+    """For the Pricing page: the order that waits, or the last one while it was refused (30 days): {id, offer, amount, state, tx, url, note}."""
+    d, now = _data(), int(time.time())
+    o = _mine(d, email, now) or next((o for o in d["orders"] if o["email"] == email and o["state"] in ("ok", "no")), None)
+    if not o or o["state"] == "ok" or (o["state"] == "no" and o["done"] < now - 30 * 86400):
+        return None
+    out = {k: o.get(k, "") for k in ("id", "offer", "amount", "state", "tx", "note")}
+    out["url"] = _pay_url(o, d["offers"]["paypal"]) if o["state"] == "open" and d["offers"]["paypal"] else ""
+    return out
+
+
+def order(email, offer, admins):
+    """The member wants to pay: nothing is opened yet. A started order they did not pay is replaced."""
+    if not SELLING:
+        raise ValueError("Payments are not open at the moment.")
+    if offer not in OFFERS:
+        raise ValueError("Choose one month or full access for good.")
+    with ds.lock:
+        d, now = _data(), int(time.time())
+        if not d["offers"]["paypal"]:
+            raise ValueError("Payment with PayPal is not set up yet. Please contact us.")
+        a = ds.access_info(email, admins)
+        if a["fullAccess"] and not a["until"]:
+            raise ValueError("You already have full access without an end date.")
+        cur = _mine(d, email, now)
+        if cur and cur["state"] == "sent":
+            raise ValueError("We are still checking your last payment.")
+        d["orders"] = [o for o in d["orders"] if o is not cur and not (o["state"] == "open" and o["t"] <= now - OPEN_DAYS * 86400)]
+        d["orders"].insert(0, {"id": "AX-" + "".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(6)), "email": email, "offer": offer,
+                               "amount": d["offers"][offer], "state": "open", "t": now})
+        kept = [o for o in d["orders"] if o["state"] in ("ok", "no")][:ORDER_KEEP]
+        d["orders"] = [o for o in d["orders"] if o["state"] in ("open", "sent") or o in kept]
+        ds.write(ds.PLANS_FILE, d)
+    return my_order(email)
+
+
+def paid(email, oid, tx):
+    """The member says the order is paid: PayPal's transaction ID, checked by an admin before anything opens."""
+    tx = re.sub(r"[\s#-]", "", ds.clean_str(tx, 60)).upper()
+    if not re.fullmatch(r"[A-Z0-9]{10,30}", tx):
+        raise ValueError("Enter the transaction ID from PayPal's receipt: 17 letters and digits.")
+    with ds.lock:
+        d, now = _data(), int(time.time())
+        o = _mine(d, email, now)
+        if not o or o["id"] != oid or o["state"] != "open":
+            raise LookupError("This order does not exist (any more). Start again.")
+        if any(x.get("tx") == tx and x["state"] in ("sent", "ok") for x in d["orders"]):
+            raise ValueError("This transaction ID was already used.")
+        o.update(state="sent", tx=tx, sent=now)
+        ds.write(ds.PLANS_FILE, d)
+    return my_order(email)
+
+
+def cancel(email, oid):
+    """The member gives up an order they did not pay."""
+    with ds.lock:
+        d = _data()
+        d["orders"] = [o for o in d["orders"] if not (o["email"] == email and o["id"] == oid and o["state"] == "open")]
+        ds.write(ds.PLANS_FILE, d)
+
+
+def _month_later(t):
+    """The same day of the next month (31 January: the last day of February), as YYYY-MM-DD."""
+    d = datetime.fromtimestamp(t, timezone.utc)
+    y, m = d.year + d.month // 12, d.month % 12 + 1
+    return f"{y}-{m:02d}-{min(d.day, calendar.monthrange(y, m)[1]):02d}"
+
+
+def decide(oid, ok, note, by):
+    """An admin found the payment in PayPal (the plan starts, or goes on after its end), or did not. Answers the order."""
+    note = ds.clean_str(note, 200)
+    with ds.lock:
+        d, now = _data(), int(time.time())
+        o = next((x for x in d["orders"] if x["id"] == oid and x["state"] == "sent"), None)
+        if not o:
+            raise ValueError("This payment was already answered.")
+        if not ok and len(note) < 3:
+            raise ValueError("Write why: the member sees it.")
+        if ok:
+            cur = d["plans"].get(o["email"])
+            live = ds.plan_active(cur, now)
+            if live and not cur["until"]:
+                raise ValueError("This member already has full access without an end date: refuse the order and give the money back.")
+            save({"email": o["email"], "plan": cur["plan"] if live else "premium", "amount": o["amount"], "note": f"PayPal {o['tx']} ({o['id']})",
+                  "until": _month_later(cur["until"] if live else now) if o["offer"] == "month" else ""}, by)
+            d = _data()
+            o = next(x for x in d["orders"] if x["id"] == oid)
+        o.update(state="ok" if ok else "no", done=now, by=by, note="" if ok else note)
+        ds.write(ds.PLANS_FILE, d)
+        notes = ds._notes()
+        ds._notify(notes, o["email"], "payok" if ok else "payno", ("AUTOLAXY team", "team"), o["id"], "", o["offer"], "" if ok else note)
+        ds.write("notifications.json", notes)
+        return o
+
+
+def tell_admins(emails, email, o):
+    """The bell of the admins: a payment to check."""
+    with ds.lock:
+        notes = ds._notes()
+        for e in emails:
+            ds._notify(notes, e, "paynew", (ds._display_name(email), ds._hash(email, 16)), o["id"], f"${o['amount']:.2f} · {o['id']}", o["offer"], "")
+        ds.write("notifications.json", notes)
+
+
+def waiting():
+    return sum(1 for o in _data()["orders"] if o["state"] == "sent")
+
+
 def end(email, by):
     """An admin stops a plan now (it stays in the list of ended plans)."""
     with ds.lock:
@@ -89,15 +253,21 @@ def forget(email):
     """Account deletion: the plan goes; its payments stay in the totals without a name."""
     with ds.lock:
         d = _data()
-        rec = d["plans"].pop(email, None)
+        rec, own = d["plans"].pop(email, None), [o for o in d["orders"] if o["email"] == email]
         if rec:
             d["past"] += [{"t": x["t"], "plan": x["plan"], "amount": x["amount"]} for x in rec["log"] if x["amount"]]
+        if own:
+            d["orders"] = [o for o in d["orders"] if o["email"] != email]
+        if rec or own:
             ds.write(ds.PLANS_FILE, d)
 
 
 def export(email):
-    rec = _data()["plans"].get(email)
-    return {**rec, "log": [{k: v for k, v in x.items() if k != "by"} for x in rec["log"]]} if rec else None
+    d = _data()
+    rec, own = d["plans"].get(email), [{k: v for k, v in o.items() if k not in ("by", "email")} for o in d["orders"] if o["email"] == email]
+    if not rec and not own:
+        return None
+    return {**({**rec, "log": [{k: v for k, v in x.items() if k != "by"} for x in rec["log"]]} if rec else {}), "orders": own}
 
 
 def _month(t):
@@ -106,8 +276,8 @@ def _month(t):
 
 def payload(admins):
     """The Plans page: one row per member who has, or had, a plan or another free access; admins are left out (they always
-    have full access). type: plan | coupon | list (full access given by an admin) | wish (chose a plan on the Pricing
-    page: a demo, nothing paid); state: active | ended. With the totals and the money of the last 12 months."""
+    have full access). type: plan | coupon | list (full access given by an admin); state: active | ended. With the orders,
+    the offers, the totals and the money of the last 12 months."""
     now = int(time.time())
     users = ds.read("users.json", {})
     d, grants, access = _data(), ds.read("grants.json", {}), set(ds.access_list())
@@ -115,7 +285,6 @@ def payload(admins):
     for c in ds.coupons():
         for u in c["uses"]:
             used[(u["email"], c["code"])] = u["at"]
-    wishes = {s["_who"]: s["plan"] for s in ds._all_states() if s.get("plan") in KINDS}
     rows = []
     for email in set(users) | set(d["plans"]) | set(grants) | access:
         if email in admins:
@@ -133,8 +302,6 @@ def payload(admins):
                 row["then"] = g["until"]
         elif g:
             row = {"type": "coupon", "state": "active" if g_live else "ended", "code": g.get("code", ""), "since": used.get((email, g.get("code"))), "until": g["until"]}
-        elif wishes.get(ds._hash(email)):
-            row = {"type": "wish", "state": "active", "plan": wishes[ds._hash(email)], "since": None, "until": 0}
         if not row:
             continue
         if p:
@@ -143,10 +310,13 @@ def payload(admins):
         if email in access and row["type"] == "plan":
             row["list"] = True   # full access stays after the plan
         row.update(email=email, name=u.get("name", ""), username=u.get("username", ""), picture=u.get("picture", ""), role=u.get("role", ""),
-                   country=u.get("country", ""), seen=u.get("last_seen"), member=bool(u.get("role")), wish=wishes.get(ds._hash(email), ""))
+                   country=u.get("country", ""), seen=u.get("last_seen"), member=bool(u.get("role")))
         rows.append(row)
     rows.sort(key=lambda r: (r["state"] != "active", r["until"] == 0, r["until"] if r["state"] == "active" else -r["until"], r["email"]))
-    return {"rows": rows, "now": now, "soon": SOON, "limit": _limit(now), "totals": _totals(rows, d, now), "money": _money(d, now),
+    who = lambda o: {**o, "name": (users.get(o["email"]) or {}).get("name", ""), "username": (users.get(o["email"]) or {}).get("username", "")}
+    pp = d["offers"]["paypal"]
+    return {"rows": rows, "selling": SELLING, "offers": {**d["offers"], "paypal": pp if not pp or "@" in pp else "paypal.me/" + pp}, "orders": [who(o) for o in d["orders"] if o["state"] == "sent"][::-1],
+            "answered": [who(o) for o in d["orders"] if o["state"] in ("ok", "no")][:30], "now": now, "soon": SOON, "limit": _limit(now), "totals": _totals(rows, d, now), "money": _money(d, now),
             "members": sorted(({"email": e, "name": u.get("name", "")} for e, u in users.items() if u.get("role") and e not in admins), key=lambda x: x["email"])}
 
 
@@ -169,7 +339,7 @@ def _totals(rows, d, now):
     return {"paying": sum(1 for r in plan if r["amount"]), "gifts": sum(1 for r in plan if not r["amount"]),
             "premium": sum(1 for r in plan if r["amount"] and r["plan"] == "premium"), "pro": sum(1 for r in plan if r["amount"] and r["plan"] == "pro"),
             "coupon": sum(1 for r in live if r["type"] == "coupon"), "list": sum(1 for r in live if r["type"] == "list"),
-            "wish": sum(1 for r in live if r["type"] == "wish"), "soon": sum(1 for r in live if _soon(r, now)),
+            "orders": sum(1 for o in d["orders"] if o["state"] == "sent"), "soon": sum(1 for r in live if _soon(r, now)),
             "ended": sum(1 for r in rows if r["state"] == "ended"),
             "month": round(sum(x["amount"] for x in log if _month(x["t"]) == month), 2), "money": round(sum(x["amount"] for x in log), 2)}
 

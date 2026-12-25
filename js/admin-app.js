@@ -94,6 +94,7 @@
     [/^\/?$/, () => location.replace("#/" + home())],
     [/^\/dashboard$/, () => AdminDashboard.page()],
     [/^\/plans$/, () => AdminPlans.page()],
+    [/^\/diamonds$/, () => AdminDiamonds.page()],
     [/^\/(users|courses|learning|coupons|messages|pages|approvals|requests)$/, tab => Admin.page(tab)],
     [/^\/course\/([\w-]+)$/, id => Admin.editor(id)],
     [/^\/page\/([\w-]+)$/, id => Admin.pageEditor(id)],
@@ -159,9 +160,12 @@
     }
   });
 
-  // plans and accesses that end within 15 days: the number next to "Plans" (js/admin-plans.js tells it too)
-  const plansSoon = n => { const b = document.getElementById("plNew15"); if (b){ b.hidden = !n; b.textContent = n; b.title = T("{0} end within 15 days", n); } };
+  // the number next to "Plans": the PayPal payments to check, or, without any, the accesses that end within 15 days (js/admin-plans.js tells it too)
+  const plansSoon = t => { const b = document.getElementById("plNew15"), n = t.orders || t.soon; if (b){ b.hidden = !n; b.textContent = n; b.title = t.orders ? T("Payments to check: {0}", n) : T("{0} end within 15 days", n); } };
   addEventListener("ax-plans", e => plansSoon(e.detail));
+  // members whose Diamonds look suspicious (js/admin-diamonds.js)
+  const gemFlags = n => { const b = document.getElementById("gmNew"); if (b){ b.hidden = !n; b.textContent = n; b.title = T("{0} to check", n); } };
+  addEventListener("ax-gem-counts", e => gemFlags(e.detail));
 
   async function boot(){
     try { me = await api("GET", "/api/me"); } catch(e){ me = null; }
@@ -184,9 +188,11 @@
     document.querySelector(".adm-brand").href = "#/" + home();
     const out = document.getElementById("admOut"); out.hidden = false;
     out.onclick = async () => { try { await api("POST", "/auth/logout"); } catch(e){} location.href = "/"; };
-    await Promise.all([loadCourses(), loadSims(), loadApprovals()]);
+    AX.gemPrices = { course:300, sim:100 };   // the standard prices in Diamonds (server/diamonds.py), shown in the editors
+    await Promise.all([loadCourses(), loadSims(), loadApprovals(), api("GET", "/api/config").then(c => { if (c.gemPrices) AX.gemPrices = c.gemPrices; }).catch(() => {})]);
     if (isAdmin()){
-      api("GET", "/api/admin/plans?counts=1").then(r => plansSoon(r.soon)).catch(() => {});   // the number next to "Plans"
+      api("GET", "/api/admin/plans?counts=1").then(plansSoon).catch(() => {});   // the number next to "Plans"
+      api("GET", "/api/admin/diamonds?counts=1").then(r => gemFlags(r.suspicious)).catch(() => {});
       api("GET", "/api/admin/messages").then(r => Admin.unread(r.messages)).catch(() => {});
       // the community: posts waiting for review, open reports and proposed communities (the number next to "Community")
       api("GET", "/api/admin/community?counts=1").then(c => dispatchEvent(new CustomEvent("ax-cm-counts", { detail:c.queue + c.reports + c.proposals }))).catch(() => {});

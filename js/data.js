@@ -1,4 +1,4 @@
-/* AUTOLAXY content data: categories, levels, jobs, career roadmaps, CV keywords, challenges, pricing.
+/* AUTOLAXY content data: categories, levels, jobs, career roadmaps, CV keywords, challenges.
    Courses are not here: admins create them in admin.html. Roadmap steps link to a published course with a matching title. */
 window.AX = window.AX || {};
 
@@ -77,33 +77,6 @@ AX.skillKeywords = {
 };
 
 AX.challenges = [];   // written in the admin site (server/challenges.py), filled from /api/challenges
-
-/* Fictional leaderboard opponents. */
-AX.leaders = [
-  ["Yasmine_ECU",420],["bitstuffer",395],["Kenji.adas",380],["lin_master",355],["Amira.EV",340],
-  ["torque_tom",310],["CANdace",290],["sae_level5",260],["volt_vera",230],["diag_dan",205]
-];
-
-AX.pricing = [
-  { id:"free", name:"Free", price:0, blurb:"Start learning with the essentials.", features:["Basic courses","Quizzes","Automotive news","Basic simulators","Community","Job portal","AI assistant: 10 questions a day"] },
-  { id:"premium", name:"Premium", price:9.99, blurb:"The full learning experience.", features:["Everything in Free","All advanced courses","All certificates","Advanced simulators","Unlimited AI assistant","Full CV analyser"] },
-  { id:"pro", name:"Professional", price:19.99, blurb:"For career changers and professionals.", features:["Everything in Premium","Advanced career roadmaps","Job matching priority","Downloadable reports","Early access to new simulators"] }
-];
-
-/* The plans side by side on the Pricing page, by topic: [feature, Free, Premium, Professional]; true = included,
-   false = not included, a word = how much. Keep it in line with the plans' features above. */
-AX.comparison = [
-  ["Learning", [
-    ["Basic courses", true, true, true], ["Advanced courses", "Limited", true, true], ["Quizzes", true, true, true],
-    ["Certificates", "Selected", true, true]]],
-  ["Simulators", [
-    ["Basic simulators", true, true, true], ["Advanced simulators", false, true, true], ["Early access to new simulators", false, false, true]]],
-  ["AI and careers", [
-    ["AI Learning Assistant", "Limited", true, true], ["AI CV Analyzer", "Limited", true, true], ["Career Roadmap", "Basic", "Advanced", "Advanced"],
-    ["Job portal", true, true, true], ["Job matching priority", false, false, true], ["Downloadable reports", false, false, true]]],
-  ["Community and news", [
-    ["Automotive news", true, true, true], ["Community", true, true, true]]]
-];
 
 /* Simulators: filled from the server (/api/sims; the admin site from /api/admin/sims). They are edited in the admin
    site; the built-in ones start from server/sims_seed.json (server/sims.py). */

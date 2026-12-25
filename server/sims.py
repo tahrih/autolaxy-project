@@ -1,7 +1,7 @@
 """Simulators (the Simulators page of the platform), edited in the admin site (admin.html#/sims).
 
 Every simulator is made of HTML files, one per language (en, es, fr, de), that the admin uploads and can download.
-A simulator: {id, icon, title, desc, intro, texts: {es|fr|de: {title, desc, intro}}, free, published, height, image,
+A simulator: {id, icon, title, desc, intro, texts: {es|fr|de: {title, desc, intro}}, free, gems (price in Diamonds of a Premium one, 0 = the standard price), published, height, image,
 files: {lang: {v, size} | {seed}}, updated}
 - title (name), desc (the cards) and intro (above the simulator) are the English texts; texts holds the other languages
   (an empty field shows the English text).
@@ -137,7 +137,7 @@ def _langs(s):
 
 def _public(s):
     langs = _langs(s)
-    out = {k: s.get(k) for k in ("id", "icon", "title", "desc", "intro", "texts", "free", "published", "height", "image")}
+    out = {k: s.get(k) for k in ("id", "icon", "title", "desc", "intro", "texts", "free", "gems", "published", "height", "image")}
     out["langs"] = langs
     out["src"] = f"/sims/{s['id']}.html?v={max([_version(s, l) for l in langs] or [0])}"
     return out
@@ -211,7 +211,7 @@ def save(b, original_id=None):
             height = 0
         s = {"id": sid, "icon": ds.clean_str(b.get("icon"), 16) or "🧪", "title": title,
              "desc": ds.clean_str(b.get("desc"), MAX_DESC), "intro": ds.clean_str(b.get("intro"), MAX_INTRO),
-             "texts": _texts(b.get("texts")), "free": bool(b.get("free")), "published": bool(b.get("published")),
+             "texts": _texts(b.get("texts")), "free": bool(b.get("free")), "gems": 0 if b.get("free") else ds.gem_price(b), "published": bool(b.get("published")),
              "height": 0 if height <= 0 else max(MIN_H, min(MAX_H, height)), "image": image,
              "files": (old or {}).get("files", {}), "updated": int(time.time())}
         if old and old["id"] != sid:   # new address: its uploaded files move with it

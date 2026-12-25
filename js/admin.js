@@ -342,7 +342,7 @@ window.Admin = (function(){
           ${admin ? `<td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>` : ""}
           <td>${flow.tag("course", c.id, c.published)}</td>
           <td>${c.langs.map(l => `<span class="tag" title="${esc(langName(l))}">${l.toUpperCase()}</span>`).join(" ")}</td>
-          <td><span>${esc(c.level)}</span><div class="small muted">${c.premium ? "Premium" : "Free"}</div></td>
+          <td><span>${esc(c.level)}</span><div class="small muted"><span>${c.premium ? "Premium" : "Free"}</span>${c.premium ? ` · <span translate="no">💎 ${num(c.gems || AX.gemPrices.course)}</span>` : ""}</div></td>
           <td class="num">${c.chapters.length}</td><td class="num">${lessons(c)}</td><td class="num">${quizzes(c)}</td><td class="small">${day(c.updated)}</td>
           <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/course/${esc(c.id)}" target="_blank" rel="noopener">View ↗</a>
             <a class="btn small" href="#/course/${esc(c.id)}">${flow.canChange(c.published) ? "Edit" : "Open"}</a>
@@ -487,7 +487,7 @@ window.Admin = (function(){
     let isNew = id === "new", origId = isNew ? null : id, c, list = [];
     if (isNew){
       try { list = (await A().api("GET", "/api/admin/courses")).courses; } catch(e){ /* only used for the skill suggestions */ }
-      c = { id:"", icon:"📘", category:"", image:"", level:"Beginner", premium:false, hours:2, skills:[], published:false,
+      c = { id:"", icon:"📘", category:"", image:"", level:"Beginner", premium:false, gems:0, hours:2, skills:[], published:false,
             versions:{ en:blankVersion() } };
     } else {
       A().render(`<p class="muted">Loading…</p>`);
@@ -755,7 +755,9 @@ window.Admin = (function(){
             <div class="sk-chips"></div>
             <div class="sk-add"><input id="ceSkill" maxlength="300" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ceSkillList" aria-autocomplete="list"><ul role="listbox" id="ceSkillList" aria-label="Skills" hidden></ul></div>
             <p class="small" role="status"></p><div class="sk-sug"></div></div>
-          <label class="check" style="margin-top:.8rem"><input type="checkbox" data-p="premium" ${c.premium ? "checked" : ""}> Premium course <span class="small muted">(free members only see chapter 1)</span></label>
+          <label class="check" style="margin-top:.8rem"><input type="checkbox" data-p="premium" ${c.premium ? "checked" : ""}> Premium course <span class="small muted">(chapter 1 is free for everyone)</span></label>
+          <label class="ce-gems" id="ceGems" ${c.premium ? "" : "hidden"}><span>Price in Diamonds</span><input type="number" data-p="gems" min="1" max="100000" step="1" value="${c.gems || ""}" placeholder="${AX.gemPrices.course}">
+            <span class="small muted">${esc(A().t("Members unlock the course for good with this many Diamonds. Empty: the standard price, {0}.", num(AX.gemPrices.course)))}</span></label>
           <p class="small muted" style="margin-top:1rem">Next: pick a chapter or lesson on the left. Every chapter you create is published with the course. Quizzes are optional: a chapter can have none, one or several.</p>
         </div>`;
         skillPicker(p.querySelector("#ceSkills"));
@@ -831,8 +833,8 @@ window.Admin = (function(){
         const ev = inp.type === "checkbox" || inp.tagName === "SELECT" ? "change" : "input";
         inp.addEventListener(ev, () => {
           const path = inp.dataset.p;
-          if (inp.type === "checkbox") set(path, inp.checked);
-          else if (path === "hours") set(path, +inp.value);
+          if (inp.type === "checkbox"){ set(path, inp.checked); if (path === "premium") p.querySelector("#ceGems").hidden = !inp.checked; }
+          else if (path === "hours" || path === "gems") set(path, +inp.value);
           else set(path, inp.value);
           if (path === "title" && !idTouched){
             c.id = V.title.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -1027,7 +1029,7 @@ window.Admin = (function(){
     };
     el.innerHTML = `
       <form class="card" id="cpNew" style="max-width:52rem"><h3>Create a coupon</h3>
-        <p class="small muted">A signed-in member types the code on the Pricing or Profile page and gets full access — every course, simulator and unlimited AI — for the time you choose.</p>
+        <p class="small muted">A signed-in member types the code in their Settings and gets full access — every course, simulator and unlimited AI — for the time you choose.</p>
         <div class="form-grid">
           <label>Code<span class="row" style="gap:.4rem;flex-wrap:nowrap"><input id="cCode" required maxlength="24" pattern="[A-Za-z0-9\\-]{3,24}" style="text-transform:uppercase;flex:1;min-width:0;width:auto" placeholder="e.g. STUDENT2027"><button type="button" class="ghost small" id="cGen" style="flex:0 0 auto">Generate</button></span></label>
           <label>Full access for (days)<input id="cDays" type="number" min="1" max="3650" value="30"></label>
@@ -1203,7 +1205,7 @@ window.Admin = (function(){
     };
     /* Top menu: the platform's links and the pages placed there, sorted together (first = leftmost), saved as a list of keys. */
     const NAV = { "#academy":"Academy", "#simulators":"Simulators", "#news":"News", "#community":"Community", "#ai":"AI Assistant",
-      "#jobs":"Jobs", "#challenges":"Challenges", "#pricing":"Pricing" };
+      "#jobs":"Jobs", "#challenges":"Challenges", "#diamonds":"Rewards & Diamonds", "#pricing":"Pricing" };
     const arrows = (attr, key, label, i, n) => `<td style="white-space:nowrap"><button type="button" class="ghost small" ${attr}="${esc(key)}:-1" ${i ? "" : "disabled"} aria-label="Move ${esc(label)} ${attr === "data-tmv" ? "left" : "up"}">↑</button>
         <button type="button" class="ghost small" ${attr}="${esc(key)}:1" ${i < n - 1 ? "" : "disabled"} aria-label="Move ${esc(label)} ${attr === "data-tmv" ? "right" : "down"}">↓</button></td>`;
     const navRow = (k, i, n) => `<tr class="pg-nav">${arrows("data-tmv", k, NAV[k], i, n)}

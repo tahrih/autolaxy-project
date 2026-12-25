@@ -43,7 +43,7 @@ Admins always have full access. The admin site is separate from the platform: ht
 | **Pages** | Change the about, contact, privacy, terms and disclaimer pages, or add your own. Each page has one text per language, its own address (`/about.html`), and a column at the bottom of the site. Hide a page, delete one you added, or put the original text of the first five back. |
 | **Messages** | What visitors sent with the contact form: reply by e-mail, mark as read, delete. The number next to the menu entry counts the unread ones. |
 | **Learner progress** | For each course and language version: how many members started and finished, how many completed each lesson and passed each quiz, and where the ones who did not finish stopped. Also the certificates issued, the average exam score and the course rating. |
-| **Coupons** | Create codes that give full access for a number of days (or with no end date), with an optional maximum number of uses and last redemption date. Pause or delete codes and see who used them. Members type the code on the Pricing or Profile page. |
+| **Coupons** | Create codes that give full access for a number of days (or with no end date), with an optional maximum number of uses and last redemption date. Pause or delete codes and see who used them. Members type the code in their Settings. |
 
 ### The course editor
 
@@ -67,7 +67,7 @@ Everything is saved in the `data` folder: `users.json`, `access.json`, `courses.
 ### What members get from the server
 
 - **Dashboard**: growth (visitors, new and active members, lessons), *What they like* (the parts of the platform from the most to the least used, every course, simulator, article… and those nobody opened, what people search for) and *Who they are* (role, level, country, language, sign-up method, what each group likes, where visitors come from, when they come). Your own visits and the editors' are left out unless you tick the box. To follow an advert, add `/?utm_source=linkedin&utm_campaign=summer` to your address in its link.
-- **Plans**: who has a plan, who pays, how many days are left, and who ends within 15 days. Payments are not connected: when a member pays you, enter the plan here (*Give a plan*); it stops by itself after its last day. Data: `plans.json`.
+- **Plans**: who has a plan, who pays, how many days are left, and who ends within 15 days. **Prices and PayPal** (hidden for now: `SELLING` in `server/plans.py`; the Pricing page too): enter your PayPal.me link or PayPal e-mail address and the two prices (1 month, for good). Members pay on PayPal and send the transaction ID; look for it in your PayPal account, then *Confirm* (Premium opens) or *Refuse* (with a reason). Nobody can open Premium themselves. You can also give a plan by hand (*Give a plan*). Data: `plans.json`.
 - **Challenges and badges**: write the challenges in the admin site (**Challenges**): title, description and questions in each language you want, the time, the share of right answers needed (70% unless you change it), the emoji and the colour of the badge. A member who passes one gets its badge once: it shows on their dashboard and profile, they get a notification, and they can download it (PDF or picture) or print it, a small portrait card (A6). Members keep their badges when a challenge is hidden or deleted. Saved in `data/challenges.json` and `data/badges.json`.
 - **Points**: a learner gets 5 points, once, for a finished chapter: every lesson done and every quiz of the chapter passed (70%). Single lessons and quizzes give no points. Passing the final exam gives 15 points, once; the certificate of a course without an exam gives none. Other points: challenge 15, community answer 10, community post 5, welcome 10.
 - **Skills and recommendations**: in Course details, choose up to 6 skills for a course (type to search, Enter to add, ✕ to remove; you can write new ones). Published courses that share a skill are recommended: on the dashboard (“Recommended for you”), on each course page, and in the career roadmap of the AI assistant. A course with no skill in common with others is never recommended.
@@ -188,6 +188,16 @@ The about, contact, privacy, terms and disclaimer pages, and the ones you add, a
 
 Before you apply for AdSense: put the site online under your own domain, and replace the sample news and job listings with real content. For visitors in Europe, switch on the consent message in AdSense (Privacy & messaging).
 
+### Ads and Diamonds
+
+Both are set in the admin site under **Diamonds** (group Members).
+
+- **Ordinary ads** (tab Ads): after Google approved the site, enter the publisher ID (`ca-pub-…`) and the IDs of two display ad units (below the news list, below an article). `/ads.txt` is then answered by the server. Leave "Auto ads" off in AdSense: ads must stay away from the pages with Diamonds. They never give a reward.
+- **Rewarded ads** (optional, off): only with Google's rewarded ad unit of AdSense (beta) or Google Ad Manager, once Google has enabled it for your account.
+- **Diamonds**: amounts, limits, store prices, challenges, achievements, PDF resources, members' balances, transactions, suspicious activity and the audit list. An article gives Diamonds only when it has questions (News, open the article, "Knowledge check").
+- Every published Premium course and simulator is in the store by itself. Set its price in its editor or in the tab **Store**; empty = the standard price.
+- The privacy and terms texts about Diamonds and rewarded ads are in `server/pages_seed.json`. If you already changed your pages, they are kept in `data/pages.json`: copy the new paragraphs there in the admin site (Pages).
+
 ## When you put the site online
 
 There are two ways: on Vercel with the data in Supabase, or on a machine of your own (a VPS).
@@ -241,5 +251,6 @@ autolaxy.com {
 
 ## Limits of this prototype
 
-- The server checks identity, the full-access list and the final exam. Premium features are then unlocked in the browser, so a technical user could unlock them locally; the same goes for the order of the chapters. Points and quiz scores are reported by the browser, and the questions of quizzes and exams are sent to it with their answers. Real payments will need the premium content itself served by the server.
+- The server checks identity, the full-access list and the final exam. The text of Premium chapters and the Premium simulators are only sent to members who have them. Some smaller limits (e.g. AI questions per day) are kept in the browser; the same goes for the order of the chapters. Points and quiz scores are reported by the browser, and the questions of quizzes and exams are sent to it with their answers. Real payments will need the premium content itself served by the server.
+- Diamonds are counted by the server only, but a lesson counts as read after its reading time, quiz answers are visible to a technical user, and the end of a rewarded ad is reported by the browser. The limits per day and week and the list of suspicious activity keep the effect small. Premium chapters are not sent to members without access.
 - Data is kept in JSON files, which suits a few thousand members. A database (the Supabase step in the project plan) is the next step for more.

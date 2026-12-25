@@ -4,6 +4,7 @@
 (function(){
   let KEY = "autolaxy:v1:guest";
   let pendingPoints = 0, timer = null, inFlight = false, dirty = false;   // sync with the server (below)
+  const gems = () => (window.AXDiamonds && AXDiamonds.get()) || {};
   let account = null; // { user:{email,name,picture,provider}, admin, fullAccess } from /api/me
   const blank = () => ({
     user:null, plan:"free", points:0,
@@ -22,7 +23,7 @@
   function load(){
     try { state = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); }
     catch(e){ state = blank(); }
-    delete state.threads; delete state.votes;   // the forum lives on the server now
+    delete state.plan; delete state.threads; delete state.votes;   // the forum lives on the server now
     foldLangs();
   }
   /* Progress is shared by the language versions of a course (key: the course id). Until December 2026 each version had
@@ -67,12 +68,12 @@
   /* ---- sync with the server ---- */
   const payload = extra => ({
     state:{ points:state.points, progress:state.progress, challenges:state.challenges, flags:state.flags, notes:state.notes,
-            bookmarks:state.bookmarks, roadmap:state.roadmap, plan:state.plan, skills:(state.user && state.user.skills) || [] },
+            bookmarks:state.bookmarks, roadmap:state.roadmap, skills:(state.user && state.user.skills) || [] },
     account:account.user.email,   // the server refuses it when another account has signed in meanwhile (other tab)
     pointsDelta:pendingPoints, ...extra });
   function adopt(s){
     const mine = state.progress;
-    ["progress", "challenges", "flags", "notes", "bookmarks", "roadmap", "plan", "earned"].forEach(k => { state[k] = s[k] ?? blank()[k]; });
+    ["progress", "challenges", "flags", "notes", "bookmarks", "roadmap", "earned"].forEach(k => { state[k] = s[k] ?? blank()[k]; });
     // The open lesson or quiz page holds its course's progress object: that same object is updated, never replaced,
     // otherwise what the learner does next on the page would be written to a copy nobody saves.
     Object.keys(mine).forEach(k => { state.progress[k] = Object.assign(mine[k], state.progress[k]); });
@@ -128,6 +129,7 @@
     useAccount(me){
       const prev = account && account.user.email;
       account = me && me.user ? me : null;
+      if (window.AXDiamonds) AXDiamonds.set(account ? account.diamonds : null, account ? account.user.email : "");   // js/diamonds.js
       KEY = "autolaxy:v1:" + (account ? account.user.email : "guest");
       if (!account || account.user.email !== prev){ pendingPoints = 0; dirty = false; }
       load();
@@ -152,7 +154,12 @@
     canEdit: right => !!(account && (account.admin || (account.editor || []).includes(right))),
     isStaff: () => !!(account && (account.admin || (account.editor || []).length)),
     hasFullAccess: () => !!(account && account.fullAccess),
-    isPremium: () => S.hasFullAccess() || state.plan === "premium" || state.plan === "pro",
+    // Premium = full access: given by an admin, after a PayPal payment (server/plans.py), a coupon, or for free
+    isPremium: () => S.hasFullAccess(),
+    // a Premium course or simulator is open with Premium, or when it was unlocked with Diamonds (server/diamonds.py)
+    hasCourse: c => !c.premium || S.isPremium() || (gems().courses || []).includes(c.id),
+    hasSim: s => !!s.free || S.isPremium() || (gems().sims || []).includes(s.id),
+    unlocked: kind => (gems().own || []).includes(kind),
     addPoints(n, why){
       state.points += n; if (account) pendingPoints += n; S.save();
       if (window.toast) toast(`+${n} points — ${why}`);

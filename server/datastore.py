@@ -23,7 +23,7 @@ CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 LEVELS = ("Beginner", "Intermediate", "Advanced")
 EVENTS = {"page_view", "course_open", "lesson_done", "quiz", "exam_pass", "sim_open", "ai_question",
-          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share", "plan_choose", "search"}
+          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share", "plan_choose", "search", "gem_unlock"}
 
 
 def _path(name):
@@ -614,6 +614,17 @@ def courses(include_drafts=False):
     return cs if include_drafts else [c for c in cs if c.get("published")]
 
 
+def gem_price(b):
+    """The price in Diamonds typed in the editor of a Premium course or simulator; empty = 0 = the standard price."""
+    try:
+        n = int(b.get("gems") or 0)
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n <= 100000:
+        raise ValueError("Price in Diamonds: enter a whole number from 1 to 100000, or leave it empty for the standard price.")
+    return n
+
+
 def course_outlines(cs):
     """The courses as visitors who are not members get them (the cards of the home page): the same structure, without
     the lessons' text and with every quiz and exam question left empty (their number stays)."""
@@ -627,6 +638,21 @@ def course_outlines(cs):
                                                              for q in ch.get("quizzes", [])]}
                                                 for ch in v.get("chapters", [])]}
         out.append(c)
+    return out
+
+
+def locked_courses(cs, has):
+    """The courses as a member gets them: a Premium course they do not have (has(course) false) comes without the text of its
+    lessons, quizzes and exam after the first chapter, which is free to try. Their number stays."""
+    out = []
+    for orig in cs:
+        if not orig.get("premium") or has(orig):
+            out.append(orig)
+            continue
+        thin = course_outlines([orig])[0]
+        for lang, v in thin["versions"].items():
+            v["chapters"] = orig["versions"][lang].get("chapters", [])[:1] + v["chapters"][1:]
+        out.append({**thin, "locked": True})
     return out
 
 
@@ -751,6 +777,7 @@ def _clean_course(b):
     return {
         "id": "c-" + slug, "image": image, "category": clean_str(b.get("category"), 60) or "Automotive Fundamentals",
         "level": b.get("level") if b.get("level") in LEVELS else "Beginner", "premium": bool(b.get("premium")),
+        "gems": gem_price(b) if b.get("premium") else 0,   # its price in Diamonds, set by the admin (0: the standard price, server/diamonds.py)
         "hours": max(0.5, min(200.0, float(b.get("hours") or 1))), "icon": clean_str(b.get("icon"), 16) or "📘",
         "skills": _clean_skills(b.get("skills")),
         "published": publish, "versions": versions, "custom": True,
@@ -927,7 +954,6 @@ def _events(since):
 # finds the same progress on every device. Files: data/learners/<hash of e-mail>.json
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 KEY_RE = re.compile(r"^[\w@.:|-]{1,120}$")
-PLANS = ("free", "premium", "pro")
 
 
 def _hash(email, n=32):
@@ -989,7 +1015,7 @@ class TooSoon(Exception):
 
 def _blank_state():
     return {"points": 0, "progress": {}, "challenges": {}, "flags": {}, "notes": {}, "bookmarks": {},
-            "roadmap": None, "skills": [], "plan": "free", "updated": 0}
+            "roadmap": None, "skills": [], "updated": 0}
 
 
 def _clean_state(s):
@@ -1038,7 +1064,6 @@ def _clean_state(s):
     if isinstance(s.get("roadmap"), str) and KEY_RE.match(s["roadmap"]):
         out["roadmap"] = s["roadmap"]
     out["skills"] = [clean_str(x, 60) for x in (s.get("skills") or [])[:80] if clean_str(x, 60)]
-    out["plan"] = s.get("plan") if s.get("plan") in PLANS else "free"
     out["points"] = int(_num(s.get("points"), 0, 1e7) or 0)
     return out
 
@@ -1110,7 +1135,7 @@ def _merge_state(old, new):
         for k, v in new[field].items():
             if v["t"] >= m[field].get(k, {}).get("t", 0):
                 m[field][k] = v
-    for k in ("roadmap", "skills", "plan"):
+    for k in ("roadmap", "skills"):
         m[k] = new[k]
     return m
 
@@ -1690,7 +1715,7 @@ def delete_review(email, is_admin, cid, rid):
 # ---------------------------------------------------------------- learner progress for the admin
 def _all_states():
     if cloud.ON:
-        files = cloud.listing("learners/")
+        files = [f for f in cloud.listing("learners/") if f[0].count("/") == 1]   # not learners/w/: the wallets (server/diamonds.py)
     else:
         try:
             files = [("learners/" + n, None) for n in os.listdir(os.path.join(DATA_DIR, "learners")) if n.endswith(".json")]

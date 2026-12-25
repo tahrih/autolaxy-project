@@ -22,7 +22,7 @@
     [/^\/simulators$/, simulatorsPage], [/^\/sim\/([\w-]+)$/, simPage],
     [/^\/community$/, communityPage], [/^\/community\/new$/, composePage], [/^\/space\/([\w-]+)$/, spacePage],
     [/^\/thread\/([\w-]+)$/, threadPage], [/^\/member\/(\w+)$/, memberPage],
-    [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage], [/^\/badge\/([\w-]+)$/, badgePage],
+    [/^\/ai$/, aiPage], [/^\/jobs$/, jobsPage], [/^\/diamonds$/, () => AXGems.page(gemPage())], [/^\/challenges$/, challengesPage], [/^\/challenge\/([\w-]+)$/, challengePage], [/^\/badge\/([\w-]+)$/, badgePage],
     [/^\/auth$/, authLinkPage], [/^\/confirm$/, confirmPage], [/^\/get-started$/, profilePage], [/^\/forgot$/, forgotPage], [/^\/reset$/, resetPage],
     [/^\/pricing$/, pricingPage], [/^\/profile$/, profilePage], [/^\/dashboard$/, dashboardPage], [/^\/settings$/, settingsPage], [/^\/help$/, helpPage],
     [/^\/search$/, searchPage], [/^\/verify(?:\/([\w-]+))?$/, verifyPage],
@@ -30,6 +30,8 @@
   ];
 
   /* ---------- server API ---------- */
+  // the Pricing page and every link to it are hidden while nothing is sold (SELLING in server/plans.py)
+  const selling = () => !!serverCfg.offers;
   let serverCfg = { google:false, github:false, email:false, offline:false };
   let oauthBack = null;   // the return from Google/GitHub through Supabase (?code= or ?error=), finished by authLinkPage
   async function api(method, url, body){
@@ -219,9 +221,9 @@
 
   /* The account button of the top bar and its menu (Profile, Dashboard, Settings, Help, Sign out: js/usermenu.js). */
   function updateChip(){
-    const u = st().user, plan = AX.pricing.find(p => p.id === st().plan);
+    const u = st().user;
     AXUserMenu.set(u ? { name:u.name, email:u.email, picture:u.picture, points:st().points, full:Store.hasFullAccess(), admin:Store.isAdmin(), staff:Store.isStaff(), member:isMember(),
-      plan: plan ? plan.name : "Free", paid: paidPlan() ? paidPlan().name : "" } : null);
+      paid: paidPlan() } : null);
     if (window.AXNotify) AXNotify.refresh();   // the bell: shown and filled for members (js/notify.js)
     confirmBar();
   }
@@ -265,6 +267,25 @@
     return `<div class="notice"><a href="#/profile">Log in or create a free account</a> to ${what}.</div>`;
   }
   function notFound(){ setTitle("Not found"); render(head("Page not found", `<a href="#/">Back to the home page</a>`)); }
+
+  /* ---------- Diamonds (js/diamonds.js, js/diamonds-page.js; the server decides every reward: server/diamonds.py) ---------- */
+  // what the page #/diamonds needs from here; reload: after an unlock, the courses come with their text and the account knows it
+  // a Premium course or simulator the member has not unlocked: what it costs in Diamonds (set in its editor, server/diamonds.py price)
+  const accessTag = (x, premium, mine) => `<span class="tag ${premium ? "premium" : "free"}">${premium ? "Premium" : "Free"}</span>${premium && !mine && x.gems ? `<span class="tag gm-tag" translate="no" title="${esc(I18N.t("Price in Diamonds"))}">${AXDiamonds.gem()}${x.gems.toLocaleString(I18N.locale())}</span>` : ""}`;
+  const gemPage = () => { const my = seq; return { render, head, setTitle, track, still:() => still(my), reload:() => loadCourses() }; };
+  AXGems.init(() => loadCourses());
+  // the rewards in an answer of the server (a post, a vote, a certificate): the balance and the notes
+  const gems = r => { if (r && r.got){ AXDiamonds.balance(r.balance); AXDiamonds.show(r.got); } };
+  /* A lesson or quiz is opened: the time it takes counts from now, and a line says what it earns (nothing when it was done before). */
+  function gemHint(what, text){
+    const el = document.getElementById("gemHint"), c = course(what.course);
+    if (!st().user || !c || c.published === false) return;
+    AXDiamonds.open(what).then(o => {
+      if (!o || o.done || !el || !el.isConnected) return;
+      el.hidden = false;
+      el.innerHTML = AXDiamonds.gem() + `<span translate="no">${esc(I18N.t(o.full ? "You reached your limit of Diamonds for now. Completed another day, this still earns its Diamonds." : text).replace("{0}", o.amount))}</span>`;
+    });
+  }
 
   /* ---------- home ---------- */
   function home(){
@@ -358,7 +379,7 @@ ${featured.length ? `<section class="section">
 <section class="section">
   <div class="h-head row"><div><p class="h-kicker">Hands-on</p><h2>Learn by doing</h2></div><a class="h-more" href="#/simulators">See all simulators →</a></div>
   <div class="h-sims">
-    ${liveSims().slice(0, 8).map(s => `<a class="h-sim" href="#/sim/${esc(s.id)}"><span class="h-si" aria-hidden="true">${esc(s.icon)}</span><span class="h-sim-t">${simText(s, "title")}</span><span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span></a>`).join("")}
+    ${liveSims().slice(0, 8).map(s => `<a class="h-sim" href="#/sim/${esc(s.id)}"><span class="h-si" aria-hidden="true">${esc(s.icon)}</span><span class="h-sim-t">${simText(s, "title")}</span><span class="h-sim-a">${accessTag(s, !s.free, Store.hasSim(s))}</span></a>`).join("")}
   </div>
 </section>
 
@@ -444,9 +465,9 @@ ${featured.length ? `<section class="section">
   function courseCard(c, common, why){
     const shared = Array.isArray(common) ? skillSet(common) : null;   // recommended cards: the skills in common stand out
     return `<div class="course-box"><a class="card" href="#/course/${c.id}">
-      ${c.premium && !Store.isPremium() ? `<span class="lock" title="Premium">🔒</span>` : ""}
+      ${!Store.hasCourse(c) ? `<span class="lock" title="Premium">🔒</span>` : ""}
       ${c.image ? thumb(c) : `<span class="icon">${esc(c.icon)}</span>`}<h3 title="${esc(c.title)}">${esc(c.title)}</h3>
-      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span><span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span><span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${langTag(c)}</div>
+      <div class="tags">${c.custom && !c.published ? `<span class="tag" style="color:var(--amber)">Draft</span>` : ""}<span class="tag ${c.level.toLowerCase()}">${c.level}</span>${accessTag(c, c.premium, Store.hasCourse(c))}<span class="tag">${c.hours} h</span>${c.chapters ? "" : `<span class="tag">Outline</span>`}${langTag(c)}</div>
       ${why ? `<p class="rec-why" translate="no">${esc(I18N.t(...why))}</p>` : ""}
       ${c.bio ? `<p class="c-bio" translate="no">${esc(c.bio)}</p>` : ""}
       <div class="c-meta">
@@ -507,7 +528,7 @@ ${featured.length ? `<section class="section">
   }
 
   /* Two reasons can close a chapter: the course is Premium, or a chapter before it is not finished yet. */
-  function canOpenChapter(c, ci){ return !c.premium || Store.isPremium() || ci === 0; }
+  function canOpenChapter(c, ci){ return Store.hasCourse(c) || ci === 0; }
   const chapterOpen = (c, ci) => canOpenChapter(c, ci) && Store.chapterOpen(c, ci);
   const lessonOpen = (c, ci, li) => canOpenChapter(c, ci) && Store.lessonOpen(c, ci, li);
   const allChaptersDone = c => c.chapters.every((_, ci) => Store.chapterDone(c, ci));
@@ -524,11 +545,11 @@ ${featured.length ? `<section class="section">
     const go = (href, text) => `<a class="btn big" href="${href}">${text} <span aria-hidden="true">›</span></a>`;
     if (p.certifiedAt) return box("Well done!", "You finished this course.", go(`#/certificate/${c.id}`, "View certificate"));
     if (!steps.length) return "";
-    if (allDone && mustConfirm() && !(c.premium && !Store.isPremium())) return box("One step before your certificate", "Confirm your name", go(confirmHref(), "Confirm my name"));
+    if (allDone && mustConfirm() && Store.hasCourse(c)) return box("One step before your certificate", "Confirm your name", go(confirmHref(), "Confirm my name"));
     if (allDone) return hasExam ? box("Last step", "Final exam", go(`#/exam/${c.id}`, "Start the exam"))
-      : c.premium && !Store.isPremium() ? "" : box("You completed every lesson.", "Your certificate is ready.", `<button type="button" class="big" id="getCertTop">Get my certificate</button>`);
+      : !Store.hasCourse(c) ? "" : box("You completed every lesson.", "Your certificate is ready.", `<button type="button" class="big" id="getCertTop">Get my certificate</button>`);
     const n = steps.filter(s => s.done).length, href = nextStep(c), s = steps.find(x => x.href === href); if (!s) return "";
-    if (!canOpenChapter(c, s.ci)) return box("You finished the free preview.", "The next chapters are Premium.", go("#/pricing", "Upgrade"));
+    if (!canOpenChapter(c, s.ci)) return box("You finished the free preview.", "The next chapters are Premium.", `<span class="row">${AXGems.offer("course", c.id, true)}${selling() ? go("#/pricing", "Open everything") : ""}</span>`);
     const name = s.name ? `<span translate="no">${esc(s.name)}</span>` : `Quiz ${s.quiz}`;
     return box(n ? `<span>${s.quiz ? "Next quiz" : "Next lesson"}</span> · <span>${n} of ${steps.length} done</span>` : `<span>${s.quiz ? "First quiz" : "First lesson"}</span>`, name, go(href, n || Store.percent(c) ? "Continue" : "Start the course"));
   }
@@ -539,7 +560,7 @@ ${featured.length ? `<section class="section">
     busy(true);
     // signed-in members get their certificate from the server, with an ID anyone can check
     if (st().user && !serverCfg.offline){
-      try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:c.id, lang:c.lang }); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
+      try { await Store.flush(); const r = await api("POST", "/api/certificate", { course:c.id, lang:c.lang }); gems(r.gems); if (r.certificate){ p.cert = r.certificate.id; p.certifiedAt = p.certifiedAt || r.certificate.date; } }
       catch(err){ busy(false); toast(err.message); return; }
     }
     if (!p.certifiedAt){ p.certifiedAt = today(); p.exam = null; track("exam_pass", { course:c.id }); }
@@ -607,7 +628,7 @@ ${featured.length ? `<section class="section">
   /* Every chapter done, no certificate yet: the invitation to the final exam (or to take the certificate), shown on the
      page of the lesson or quiz that finished the course, so nobody has to go back to the course page. "" otherwise. */
   function finishBox(c){
-    if (Store.courseProgress(c.id).certifiedAt || !allChaptersDone(c) || (c.premium && !Store.isPremium())) return "";
+    if (Store.courseProgress(c.id).certifiedAt || !allChaptersDone(c) || !Store.hasCourse(c)) return "";
     const n = examQuestions(c).length, exam = `#/exam/${c.id}`, name = mustConfirm();
     const a = n ? Store.attempts(Store.courseProgress(c.id), "exam") : null;
     const btn = name ? `<a class="btn big" href="${confirmHref(n ? exam : "#/course/" + c.id)}">Confirm my name</a>`
@@ -667,7 +688,7 @@ ${featured.length ? `<section class="section">
         </div>` : `
         <div class="card"><h3>🎓 Certificate</h3>
           ${p.certifiedAt ? `<p>Course completed.</p><a class="btn" href="#/certificate/${id}">View certificate</a>`
-            : allDone ? `<p>You completed every lesson.</p>${c.premium && !Store.isPremium() ? `<a class="btn" href="#/pricing">Upgrade to get the certificate</a>`
+            : allDone ? `<p>You completed every lesson.</p>${!Store.hasCourse(c) ? AXGems.offer("course", c.id, true) || (selling() ? `<a class="btn" href="#/pricing">See the prices</a>` : "")
               : mustConfirm() ? `<p class="small">Confirm your name to get it: it is printed on your certificate.</p><a class="btn" href="${confirmHref()}">Confirm my name</a>` : `<button id="getCert">Get my certificate</button>`}`
             : `<p class="muted">Complete every lesson to earn your certificate.</p>`}
         </div>`);
@@ -679,7 +700,7 @@ ${featured.length ? `<section class="section">
     const nLessons = c.chapters ? c.chapters.reduce((n, ch) => n + ch.lessons.length, 0) : 0;
     const nQuizzes = c.chapters ? c.chapters.reduce((n, ch) => n + Store.quizzesOf(ch).length, 0) : 0;
     const facts = [
-      `<span class="tag ${c.level.toLowerCase()}">${c.level}</span>`, `<span class="tag ${c.premium?'premium':'free'}">${c.premium?'Premium':'Free'}</span>`,
+      `<span class="tag ${c.level.toLowerCase()}">${c.level}</span>`, accessTag(c, c.premium, Store.hasCourse(c)),
       `<span class="c-fact">⏱ <span>${count(c.hours, "1 hour", "{0} hours")}</span></span>`,
       ...(c.chapters ? [`<span class="c-fact">📚 <span>${count(c.chapters.length, "1 chapter", "{0} chapters")}</span> · <span>${count(nLessons, "1 lesson", "{0} lessons")}</span>${nQuizzes ? ` · <span>${count(nQuizzes, "1 quiz", "{0} quizzes")}</span>` : ""}</span>`] : []),
       ...(c.chapters && hasExam ? [`<span class="c-fact">🎓 <span>Final exam and certificate</span></span>`] : c.chapters ? [`<span class="c-fact">🎓 <span>Certificate</span></span>`] : [])
@@ -695,7 +716,7 @@ ${featured.length ? `<section class="section">
         ${c.chapters ? `<div><h3>How it works</h3><p class="small"><span>Lessons, quizzes and chapters open one after the other.</span> <span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p></div>` : ""}
       </div>`;
     const tabs = [["content", "Course content", `
-        ${c.premium && !Store.isPremium() && c.chapters ? `<div class="notice">Premium course: chapter 1 is a free preview. <a href="#/pricing">Upgrade</a> to unlock everything and earn the certificate.</div>` : ""}
+        ${!Store.hasCourse(c) && c.chapters ? `<div class="notice"><span>Premium course: chapter 1 is a free preview. Unlock it to open every chapter and earn the certificate.</span> <span class="row gm-ask">${AXGems.offer("course", c.id, true)}${selling() ? `<a href="#/pricing">Open everything instead</a>` : ""}</span></div>` : ""}
         ${c.lang !== I18N.lang ? `<div class="notice small"><span>This course is not available in your language yet. It is shown in:</span>
           <b translate="no">${esc(I18N.name(c.lang))}</b>. <button type="button" class="ghost small" data-lang="${c.lang}"><span>Switch to</span> <span translate="no">${esc(I18N.name(c.lang))}</span></button></div>` : ""}
         ${c.custom && !c.published ? `<div class="notice small">Draft: everything is open so that you can check it. Once the course is published, each lesson, quiz and chapter opens when the one before it is finished.</div>` : ""}${body}`],
@@ -906,6 +927,7 @@ ${featured.length ? `<section class="section">
       <article class="lesson-body rich" id="lessonBody">${lessonHtml(c, l)}</article>
       <div class="step-nav">${prevLink(prevStep(c, ci, "lesson", li))}
         <button id="done">${p.lessons[key] ? "✓ Completed — next" : "Mark complete and continue"}</button></div>
+      <p class="gm-hint" id="gemHint" hidden></p>
       <div id="finish"></div>
       <div class="row" style="margin-top:.8rem">
         <a class="btn ghost" href="#/course/${id}">Back to course</a>
@@ -934,7 +956,8 @@ ${featured.length ? `<section class="section">
       refreshNotes = k => { if (k === nkey){ clearTimeout(nt); ta.value = ""; del.hidden = true; msg.textContent = ""; } show(); };
       cleanup = () => { saveNote(); saveNote = null; refreshNotes = null; };
     }
-    const done = document.getElementById("done");
+    const done = document.getElementById("done"), what = { kind:"lesson", course:id, lang:c.lang, key };
+    if (!p.lessons[key]) gemHint(what, "Complete this lesson to earn {0} Diamonds.");
     // the course is finished: the exam is offered here, in place of the button that would leave for the course page
     const finish = just => {
       const box = p.lessons[key] && (just || next() === `#/course/${id}`) ? finishBox(c) : "";
@@ -946,14 +969,14 @@ ${featured.length ? `<section class="section">
     finish(false);
     done.onclick = () => {
       const first = !p.lessons[key];
-      if (first){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); }
+      if (first){ p.lessons[key] = true; Store.rewardChapter(c, ci); track("lesson_done", { course:id }); if (c.published !== false) AXDiamonds.claim(what); }
       Store.save(); if (!(first && finish(true))) location.hash = next();
     };
   }
 
   function lockedPage(c){
     setTitle("Premium");
-    render(head("🔒 Premium content", `This part of “${esc(c.title)}” is included in Premium.`) + `<a class="btn" href="#/pricing">See plans</a> <a class="btn ghost" href="#/course/${c.id}">Back to course</a>`);
+    render(head("🔒 Premium content", `This part of “${esc(c.title)}” is included in Premium.`) + `<div class="row">${AXGems.offer("course", c.id, true)}${selling() ? `<a class="btn ghost" href="#/pricing">Open everything</a>` : ""}<a class="btn ghost" href="#/course/${c.id}">Back to course</a></div>`);
   }
 
   function closedPage(c){
@@ -1081,7 +1104,9 @@ ${featured.length ? `<section class="section">
       return countdown(app.querySelector(".att-cd"), a.until, () => again(false));
     }
     const order = shuffled(qz.questions.map((_, i) => i));   // the questions in a new order; answers are saved by their place in the quiz
-    render(top + attemptBar(`#/course/${id}`, "Leave the quiz", a, prev) + reviewLessons(c, ci) +
+    const what = { kind:"quiz", course:id, lang:c.lang, key };
+    if (!wasPassed) setTimeout(() => gemHint(what, "Pass this quiz to earn {0} Diamonds."));
+    render(top + attemptBar(`#/course/${id}`, "Leave the quiz", a, prev) + `<p class="gm-hint" id="gemHint" hidden></p>` + reviewLessons(c, ci) +
       `<div>${quizForm(order.map(i => qz.questions[i]), (score, form, choices) => {
         const best = Math.max(score, p.quizzes[key] || 0), firstPass = score >= 0.7 && !wasPassed;
         p.quizzes[key] = best; track("quiz", { course:id, score:Math.round(score*100) });
@@ -1091,7 +1116,7 @@ ${featured.length ? `<section class="section">
         const before = p.answers[key] || {};
         p.answers[key] = { t, score, picks, log:[...(before.log || []), { t, s:score }].slice(-20), since:before.since || 0 };
         if (score < 0.7) Store.failAttempt(p, key); else Store.save();   // a retake after a pass counts too (from its reset)
-        if (firstPass) Store.rewardChapter(c, ci);
+        if (firstPass){ Store.rewardChapter(c, ci); if (c.published !== false) AXDiamonds.claim({ ...what, picks }); }
         const now = score >= 0.7 ? null : Store.attempts(p, key);
         const next = afterQuiz(c, ci, qi), more = next !== `#/course/${id}`;   // after the result: passing may open the next step
         const finish = score >= 0.7 && (firstPass || !more) ? finishBox(c) : "";   // the last step of the course: on to the exam
@@ -1111,7 +1136,7 @@ ${featured.length ? `<section class="section">
 
   function examPage(id){
     const c = course(id); if (!c || !c.chapters) return otherLanguageCourse(id) || notFound();
-    if (c.premium && !Store.isPremium()) return lockedPage(c);
+    if (!Store.hasCourse(c)) return lockedPage(c);
     const p = Store.courseProgress(id);
     const qs = examQuestions(c).sort(() => Math.random() - .5);
     if (!qs.length || !allChaptersDone(c)){ location.hash = "#/course/" + id; return; }
@@ -1136,7 +1161,7 @@ ${featured.length ? `<section class="section">
         if (st().user && !serverCfg.offline){
           try {
             const r = await api("POST", "/api/certificate", { course:id, lang:c.lang, answers:qs.map((q, i) => ({ ...q.ref, a:choices[i] })) });
-            score = r.score; pass = r.pass; cert = r.certificate; fromServer = true;
+            score = r.score; pass = r.pass; cert = r.certificate; fromServer = true; gems(r.gems);
             if (Array.isArray(r.tries)) Store.failAttempt(p, "exam", r.tries);   // the server's times of the failed attempts
           } catch(err){
             if (err.status === 429 && err.data && Array.isArray(err.data.tries)){   // every attempt already used (e.g. on another device)
@@ -1187,7 +1212,7 @@ ${featured.length ? `<section class="section">
     const hasExam = examQuestions(c).length > 0;
     // A4 landscape when printed (js/certificate.js); the <style> leaves with the page, so other pages print as usual
     render(`<style>${AXCert.PAGE}</style>` + AXCert.html({ name, title:c.title, level:c.level,
-        date:fmtDate(p.certifiedAt), hours:c.hours, id:certId, link, lang:c.lang || I18N.lang }) + `
+        date:fmtDate(p.certifiedAt), hours:c.hours, id:certId, link, lang:c.lang || I18N.lang, gold:Store.unlocked("cert") }) + `
     <div class="row no-print" style="justify-content:center"><button type="button" id="cPdf">Download PDF</button><button type="button" class="ghost" onclick="print()">🖨 Print</button>
       <button type="button" class="ghost" id="cRev" hidden>★ <span>Review this course</span></button>
       ${link ? `<button type="button" class="ghost" id="copyLink">🔗 Copy the check link</button>` : ""}<a class="btn ghost" href="#/profile">My profile</a></div>
@@ -1208,7 +1233,7 @@ ${featured.length ? `<section class="section">
     if (cl) cl.onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch(e){ prompt("Copy this link:", link); } };
     const gl = document.getElementById("getLink");
     if (gl) gl.onclick = async () => {
-      try { const r = await api("POST", "/api/certificate", { course:id, lang:c.lang }); p.cert = r.certificate.id; Store.save(); certificatePage(id); }
+      try { const r = await api("POST", "/api/certificate", { course:id, lang:c.lang }); gems(r.gems); p.cert = r.certificate.id; Store.save(); certificatePage(id); }
       catch(err){ toast(err.message); }
     };
   }
@@ -1310,7 +1335,7 @@ ${featured.length ? `<section class="section">
       ${cats.length > 1 ? `<nav class="nw-tabs" aria-label="Categories">${["", ...cats].map(c =>
         `<a class="${c ? newsCC(c) : "cc-all"}${c === cat ? " on" : ""}" href="${esc(newsHref(c, 1))}"${c === cat ? ` aria-current="page"` : ""}>${c ? esc(c) : "All"}</a>`).join("")}</nav>` : ""}
       <div id="list">${!items.length ? `<p class="nw-empty">No news yet. Come back soon.</p>`
-        : cards + pager("News pages", n => newsHref(cat, n), page, pages)}</div></div>`);
+        : cards + pager("News pages", n => newsHref(cat, n), page, pages)}</div>${items.length ? AXGems.newsAd(serverCfg.ads) : ""}</div>`);
   }
 
   function aiError(err){
@@ -1321,7 +1346,7 @@ ${featured.length ? `<section class="section">
   /* Edited in the admin site (admin.html#/sims, server/sims.py). The file runs in a sandboxed frame without a box of its
      own: js/sim-frame.js tells its height (unless the admin set one) and the badges it gives (SIM_FLAGS, js/store.js). */
   const SIM_FLAGS = ["canFault", "evRun", "diagClear", "gatewayDone", "archFeature", "fusaAll", "adasRun", "autosarGen"];
-  const simTags = s => `<span class="tag ${s.free ? "free" : "premium"}">${s.free ? "Free" : "Premium"}</span>${s.published ? "" : ` <span class="tag">Hidden</span>`}`;
+  const simTags = s => `${accessTag(s, !s.free, Store.hasSim(s))}${!s.free && Store.hasSim(s) && !Store.isPremium() ? ` <span class="tag ok">Unlocked</span>` : ""}${s.published ? "" : ` <span class="tag">Hidden</span>`}`;
   function simulatorsPage(){
     setTitle("Simulators");
     const list = AX.sims || [];
@@ -1337,11 +1362,11 @@ ${featured.length ? `<section class="section">
     setTitle(simText(s, "title", false));
     const title = `<span aria-hidden="true">${esc(s.icon)}</span> ${simText(s, "title")}`, crumbs = `<a href="#/simulators">Simulators</a>`;
     const intro = simText(s, "intro") || simText(s, "desc");
-    if (!s.free && !Store.isPremium()){
-      render(head(title, simText(s, "desc"), crumbs) + `<div class="notice">Advanced simulators are part of Premium. <a href="#/pricing">See plans</a> — in this prototype you can switch plans for free.</div>`);
+    if (!Store.hasSim(s)){
+      render(head(title, simText(s, "desc"), crumbs) + `<div class="notice"><span>This is a Premium simulator. Unlock it to use it as often as you like.</span></div><div class="row">${AXGems.offer("sim", s.id, true)}${selling() ? `<a class="btn ghost" href="#/pricing">Open everything</a>` : ""}</div>`);
       return;
     }
-    // Premium files are checked by the server too: it needs the account, and the plan chosen in this browser saved
+    // Premium files are checked by the server too: it needs the account
     if (!s.free && !st().user){
       render(head(title, intro, crumbs) + `<div class="notice"><span>The Premium simulators need an account.</span> <a href="#/profile">Log in</a></div>`);
       return;
@@ -1750,6 +1775,7 @@ ${featured.length ? `<section class="section">
           track("post", { cat:f.cfSpace.value });
           if (r.status === "published"){ countPost(); Store.addPoints(5, "discussion started"); }
           else toast(I18N.t("Your post is waiting for review. You will get a notification when an admin has checked it."));
+          gems(r.gems);
           location.hash = "#/thread/" + r.id;
         } catch(err){ b.disabled = false; toast(err.message); }
       };
@@ -1863,7 +1889,7 @@ ${featured.length ? `<section class="section">
       <div class="card" style="margin-top:1rem"><h3>Your answer</h3>${replyBox}
         <details class="cm-more small"><summary>Be kind and stay on topic. Read the community rules.</summary>${rulesList()}</details></div>
       </div>`);
-    const act = async (fn, after) => { try { const r = await fn(); after ? after(r) : drawThread(r); } catch(err){ toast(err.message); } };
+    const act = async (fn, after) => { try { const r = await fn(); gems(r && r.gems); after ? after(r) : drawThread(r); } catch(err){ toast(err.message); } };
     app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
       if (!s.user){ toast(I18N.t("Log in to vote")); return; }
       act(() => api("POST", "/api/community/vote", { thread:t.id, reply:b.dataset.v || null }));
@@ -1954,7 +1980,7 @@ ${featured.length ? `<section class="section">
         <button data-tab="road" role="tab">🗺️ Career Roadmap</button>
       </div>
       <div id="tab"></div>`);
-    const left = () => { const n = AI.left(); document.getElementById("aiLeft").textContent = n === Infinity ? "Unlimited (Premium)" : `${n} AI requests left today (Free plan)`; };
+    const left = () => { const n = AI.left(); document.getElementById("aiLeft").textContent = n === Infinity ? "Unlimited (Premium)" : `${n} AI requests left today`; };
     AI.status().then(s => {
       const dot = document.getElementById("aiDot"); if (!dot) return;
       dot.className = "dot " + (s.ok ? "on" : "off");
@@ -1998,7 +2024,7 @@ ${featured.length ? `<section class="section">
     let ctrl = null;
     const sendQ = async q => {
       q = q.trim(); if (!q || ctrl) return;
-      if (!AI.allow()){ chatHistory.push({ role:"user", content:q }, { role:"assistant", content:"You have used today's free AI requests. Upgrade to Premium for unlimited questions." }); paint(); return; }
+      if (!AI.allow()){ chatHistory.push({ role:"user", content:q }, { role:"assistant", content:selling() ? "You have used today's free AI requests. With Premium, questions are unlimited." : "You have used today's AI requests. Come back tomorrow." }); paint(); return; }
       left(); track("ai_question", {});
       chatHistory.push({ role:"user", content:q }, { role:"assistant", content:"…" }); paint();
       const bot = chatHistory[chatHistory.length-1], msgs = [{ role:"system", content:AI.systemPrompt(document.getElementById("lv").value) }, ...chatHistory.slice(-9, -1)];
@@ -2101,10 +2127,27 @@ ${featured.length ? `<section class="section">
           <h3>🤖 AI career advice</h3>
           <button id="aiCv">Write personal advice with AI</button>
           <div class="report" id="aiCvOut" style="margin-top:.8rem"></div>
+          <hr style="border-color:var(--line);margin:1rem 0">
+          <h3>📄 <span>Full CV evaluation</span></h3>
+          <p class="small">Scores, strengths, gaps, rewritten sentences and keywords for the job you want.</p>
+          ${Store.isPremium() || Store.unlocked("cv") ? `<label for="cvJob">Target job</label><select id="cvJob" style="max-width:26rem">${AX.roles.map(x => `<option value="${esc(x.title)}" ${r.paths[0] && r.paths[0].role === x ? "selected" : ""}>${esc(x.title)}</option>`).join("")}</select>
+            <p style="margin-top:.6rem"><button id="cvFull">Evaluate my CV</button></p><div class="report" id="cvFullOut" style="margin-top:.8rem"></div>`
+            : `<div class="row"><span class="gm-lock">🔒 <span>Locked</span></span>${AXGems.offer("cv") || (selling() ? `<a class="btn ghost" href="#/pricing">See the prices</a>` : "")}</div>`}
         </div>`;
+      const full = document.getElementById("cvFull");
+      if (full) full.onclick = async () => {   // the instructions come from the server, for those who unlocked them (server/diamonds.py cv_prompt)
+        const out = document.getElementById("cvFullOut"), job = document.getElementById("cvJob").value;
+        full.disabled = true; out.textContent = I18N.t("Reading your CV…");
+        try {
+          const p = await AXDiamonds.api("/cv", {}), lang = { en:"English", es:"Spanish", fr:"French", de:"German" }[I18N.lang];
+          if (!(await AI.status()).ok) throw new Error("Ollama");
+          await AI.chat([{ role:"system", content:p.prompt.replace("{lang}", lang) }, { role:"user", content:`Target job: ${job}\n\nCV:\n${text.slice(0, 9000)}` }], t => { out.innerHTML = AXRich.clean(md(t)); });
+        } catch(err){ if (err.status) out.textContent = I18N.t(err.message); else out.innerHTML = aiError(err); }
+        full.disabled = false;
+      };
       document.getElementById("aiCv").onclick = async e => {
         const out = document.getElementById("aiCvOut");
-        if (!AI.allow()){ out.innerHTML = `Daily AI limit reached on the Free plan. <a href="#/pricing">Upgrade</a> for the full CV analyser.`; return; }
+        if (!AI.allow()){ out.innerHTML = selling() ? `<span>You have used today's free AI requests. With Premium, questions are unlimited.</span> <a href="#/pricing">See the prices</a>` : `<span>You have used today's AI requests. Come back tomorrow.</span>`; return; }
         left(); e.target.disabled = true; out.textContent = "Reading your CV…";
         try {
           await AI.status();
@@ -2225,9 +2268,8 @@ ${featured.length ? `<section class="section">
 
   function challengesPage(){
     setTitle("Challenges");
-    const me = st().user ? st().user.name : "You", qs = n => n === 1 ? "1 question" : `${n} questions`;
-    const board = [...AX.leaders.map(([n,s]) => ({ n, s })), { n:me, s:myChallengeTotal(), me:true }].sort((a,b) => b.s - a.s);
-    render(head("Challenges & Certifications", "Answer fast and accurately to climb the leaderboard and earn a badge for every challenge you pass.") + `
+    const qs = n => n === 1 ? "1 question" : `${n} questions`;
+    render(head("Challenges & Certifications", "Answer fast and accurately, and earn a badge for every challenge you pass.") + `
       <div class="split"><div>${AX.challenges.length ? `<div class="grid">${AX.challenges.map(c => {
         const best = st().challenges[c.id], won = earnedBadge(c.id);
         return `<a class="card ch-card" href="#/challenge/${esc(c.id)}"><span class="ch-medal${won ? "" : " off"}">${AXBadge.medal(c)}</span><h3 translate="no">${esc(c.title)}</h3>
@@ -2235,10 +2277,10 @@ ${featured.length ? `<section class="section">
           <div class="tags">${c.published ? "" : `<span class="tag" style="color:var(--amber)">Draft</span>`}${c.lang !== I18N.lang ? `<span class="tag" translate="no">${c.lang.toUpperCase()}</span>` : ""}<span class="tag">${qs(c.questions.length)}</span><span class="tag">${c.minutes} min</span></div>
           <p class="ch-state">${won ? `<b class="ok-text">✓ <span>Badge earned</span></b>` : best !== undefined ? "Badge not earned yet" : "Not attempted yet"}${best !== undefined ? ` <span class="small muted">· <span>Your best:</span> <b>${best} pts</b></span>` : ""}</p></a>`; }).join("")}</div>`
         : `<p class="muted">There is no challenge at the moment.</p>`}</div>
-      <aside class="card sidebar"><h3>🏆 Leaderboard — December 2026</h3>
-        <table class="lb small"><tr><th>#</th><th>Player</th><th>Points</th></tr>
-        ${board.map((r, i) => `<tr class="${r.me?'me':''}"><td>${i+1}</td><td>${esc(r.n)}${r.me?" (you)":""}</td><td>${r.s}</td></tr>`).join("")}</table>
-        <p class="small muted">Other players are sample entries in this prototype.</p></aside></div>`);
+      <aside class="card sidebar"><p><span>Your challenge points:</span> <b translate="no">${myChallengeTotal()}</b></p>
+        ${AXDiamonds.on() ? `<h3>🏆 <span>Leaderboard — this month</span></h3><div id="chBoard"><p class="small muted">Loading…</p></div>
+        <p class="small"><a href="#/diamonds?tab=board">See the whole leaderboard</a></p>` : ""}</aside></div>`);
+    const cb = document.getElementById("chBoard"); if (cb) AXGems.board(cb, "month", 10);
   }
 
   function challengePage(id){
@@ -2329,76 +2371,85 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- pricing ----------
-     The three plans (AX.pricing), the coupon code, the plans compared by topic (AX.comparison) and the offers for
+     What Diamonds unlock, the two PayPal offers with the member's order, the coupon code and the offers for
      companies. Visitors get "Get started"; members switch plans here (a demo: payments are not connected). */
+  /* Learning is free; Premium courses and simulators are unlocked one by one with Diamonds, at the price the admin gave each of them.
+     Whoever wants everything pays full access with PayPal: one month, or for good. Nobody opens it for themselves: the member sends
+     PayPal's transaction ID and an admin confirms the payment (server/plans.py, admin.html#/plans). */
   function pricingPage(){
-    if (cleanup){ cleanup(); cleanup = null; }   // drawn again after a plan switch or a coupon
+    if (!selling()){ location.replace(isMember() ? "#/diamonds?tab=store" : "#/"); return; }   // hidden for now
+    if (cleanup){ cleanup(); cleanup = null; }   // drawn again after a coupon
     setTitle("Pricing");
-    const paid = paidPlan(), plan = paid ? paid.id : st().plan || "free", full = Store.hasFullAccess(), member = isMember();
-    const icon = d => `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-    const CHECK = icon('<path d="m5 12.5 4.5 4.5L19 7.5"/>'), DASH = icon('<path d="M7.5 12h9"/>');
-    // $9.99 / month: the dollars large, the sign small, the cents over "/ month" (the condensed figures of the news headlines)
-    const money = n => { const [i, d] = n.toFixed(2).split(".");
-      return `<span class="pr-cur">$</span><span class="pr-int">${i}</span><span class="pr-tail">${n ? `<span class="pr-dec">.${d}</span>` : ""}<span class="pr-per">/ month</span></span>`; };
-    const action = p => {
-      const lead = p.id === "premium" ? "" : " ghost";
-      if (paid && p.id === plan) return `<button type="button" class="pr-btn ghost" disabled>Current plan</button>`;
-      if (paid && p.price > paid.price) return contact ? `<a class="btn pr-btn ghost" href="${esc(contact.getAttribute("href"))}">Contact us</a>` : "";
-      if (full) return `<p class="pr-btn pr-incl">${CHECK}<span>Included</span></p>`;
-      if (!member) return `<a class="btn pr-btn${lead}" href="${st().user ? "#/profile" : "#/get-started"}">Get started</a>`;
-      if (p.id === plan) return `<button type="button" class="pr-btn ghost" disabled>Current plan</button>`;
-      return `<button type="button" class="pr-btn${lead}" data-plan="${p.id}">Choose ${p.name}</button>`;
-    };
-    const cell = v => v === true ? `<td class="yes">${CHECK}<span class="sr-only">Included</span></td>`
-      : v === false ? `<td class="no">${DASH}<span class="sr-only">Not included</span></td>` : `<td><span class="pr-word">${v}</span></td>`;
-    const contact = document.querySelector('#mainNav [data-page="contact"], .sitefoot [data-page="contact"]');
+    const my = seq, full = Store.hasFullAccess(), until = (Store.account() || {}).until, forGood = full && !until, member = isMember(), offers = serverCfg.offers || { month:9.99, life:299, paypal:false };
+    const icon = d => `<svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`, CHECK = icon('<path d="m5 12.5 4.5 4.5L19 7.5"/>');
+    // $9.99: the dollars large, the sign small, the cents over how long it lasts (the condensed figures of the news headlines)
+    const money = (n, per) => { const [i, d] = n.toFixed(2).split(".");
+      return `<span class="pr-cur">$</span><span class="pr-int">${i}</span><span class="pr-tail">${n && d !== "00" ? `<span class="pr-dec">.${d}</span>` : ""}<span class="pr-per">${per}</span></span>`; };
+    const contact = document.querySelector('#mainNav [data-page="contact"], .sitefoot [data-page="contact"]'), write = contact ? esc(contact.getAttribute("href")) : "";
+    let order = null;
+    const pay = (id, lead) => forGood ? `<p class="pr-btn pr-incl">${CHECK}<span>Included</span></p>`
+      : !member ? `<a class="btn pr-btn${lead}" href="${st().user ? "#/profile" : "#/get-started"}">Get started</a>`
+      : offers.paypal ? `<button type="button" class="pr-btn${lead}" data-offer="${id}" ${order && order.state === "sent" ? "disabled" : ""}>Pay with PayPal</button>`
+      : write ? `<a class="btn pr-btn${lead}" href="${write}">Contact us</a>` : "";
+    const ALL = ["Every Premium course","Every simulator","All certificates","Unlimited AI assistant","Full CV analyser"];
+    const cards = () => [
+      ["gems", "Diamonds", "Learn for free and unlock what you want, one by one.", money(0, "always"), member ? `<a class="btn pr-btn ghost" href="#/diamonds?tab=store">Open the store</a>` : `<a class="btn pr-btn ghost" href="${st().user ? "#/profile" : "#/get-started"}">Get started</a>`,
+        ["Free courses with quizzes and certificates","Community, news and jobs","You earn Diamonds by learning","Premium courses and simulators: each has its price in Diamonds","AI assistant: 10 questions a day"]],
+      ["month", "Premium for 1 month", "Everything open for one month. It ends by itself.", money(offers.month, "for 1 month"), pay("month", ""), ALL],
+      ["life", "Premium for good", "Everything open, without an end date.", money(offers.life, "once"), pay("life", " ghost"), [...ALL, "New Premium content too"]]];
     const BIZ = [
       [icon('<path d="M2.5 9 12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v4.6c1.5 1.4 3.4 2.1 5.5 2.1s4-.7 5.5-2.1V11M21.5 9v5"/>'), "Corporate training", "Training packages for engineering teams."],
       [icon('<rect x="3" y="7.5" width="18" height="12" rx="2"/><path d="M8.5 7.5V6a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v1.5M3 13h18"/>'), "Featured job ads", "Reach automotive talent worldwide."],
       [icon('<path d="M4 10v4h3l6 4.5v-13L7 10z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>'), "Sponsored content", "Educational content for automotive technology companies."]
     ];
-    render(`<div class="pr-page">` + head("Plans & Pricing", "Start free. Upgrade when you want advanced courses, simulators and unlimited AI.") + `
-      ${full ? `<div class="notice ok"><b>⭐ ${paid ? `You have the ${paid.name} plan.` : "You have full access."}</b> <span>${accessText()}</span></div>` : ""}
-      <div class="pr-plans no-reserve">${AX.pricing.map(p => { const mine = member && (paid || !full) && p.id === plan; return `
-        <article class="pr-plan${p.id === "premium" ? " lead" : ""}${mine ? " mine" : ""}" aria-labelledby="pr-${p.id}">
-          ${mine ? `<span class="pr-badge">Your plan</span>` : ""}
-          <h2 id="pr-${p.id}">${p.name}</h2>
-          <p class="pr-blurb">${p.blurb}</p>
-          <p class="pr-price">${money(p.price)}</p>
-          ${action(p)}
-          <ul class="pr-feats">${p.features.map(f => /^Everything in /.test(f) ? `<li class="pr-base">${f}</li>` : `<li>${CHECK}<span>${f}</span></li>`).join("")}</ul>
-        </article>`; }).join("")}</div>
-      <p class="pr-fine"><span>Prototype: payments are not connected yet. Switching plans here is free and only unlocks features in this browser.</span>
-        <span>Annual subscriptions will get a discount. Prices are initial hypotheses, not yet market-validated.</span></p>
+    render(`<div class="pr-page">` + head("Pricing", "Learn for free and unlock with Diamonds, or open everything at once.") + `
+      ${full ? `<div class="notice ok"><b>⭐ <span>${paidPlan() ? "You have Premium." : "You have full access."}</span></b> <span>${accessText()}</span></div>` : ""}
+      <div class="pr-plans no-reserve" id="prCards"></div>
+      <div id="prOrder" aria-live="polite"></div>
+      <p class="pr-fine"><span>${offers.paypal ? "Both are single payments: nothing renews by itself. Premium opens once an admin has confirmed your payment." : "Payment with PayPal opens soon. Write to us if you want Premium now."}</span></p>
       ${full || serverCfg.offline ? "" : `<form class="pr-coupon" id="cpF">
         <label for="cpC" class="pr-cp-t">${icon('<path d="M3.5 12.2V5a1.5 1.5 0 0 1 1.5-1.5h7.2L20.5 11.8a1.5 1.5 0 0 1 0 2.1l-6.6 6.6a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.4"/>')}<span>Have a coupon code?</span></label>
         <span class="pr-cp-f"><input id="cpC" required maxlength="24" autocomplete="off" placeholder="e.g. WELCOME30"><button>Redeem</button></span>
         <span class="small" id="cpM" role="status"></span></form>`}
-      <section class="pr-compare" aria-labelledby="prCmp">
-        <h2 id="prCmp">Compare the plans</h2>
-        <table class="pr-table"><colgroup><col class="f"><col><col><col></colgroup>
-          <thead><tr><td></td>${AX.pricing.map(p => `<th scope="col"${p.id === "premium" ? ' class="lead"' : ""}>${p.name}<span class="pr-th-price">${p.price ? "$" + p.price.toFixed(2) : "$0"}</span></th>`).join("")}</tr></thead>
-          ${AX.comparison.map(([group, rows]) => `<tbody><tr class="pr-group"><th scope="rowgroup" colspan="4">${group}</th></tr>
-            ${rows.map(r => `<tr><th scope="row">${r[0]}</th>${r.slice(1).map(cell).join("")}</tr>`).join("")}</tbody>`).join("")}
-        </table>
-      </section>
       <section class="pr-biz" aria-labelledby="prBiz">
         <div class="pr-biz-head"><h2 id="prBiz">For companies</h2><p>Work with AUTOLAXY to train your teams or reach automotive talent.</p>
-          ${contact ? `<a class="btn ghost" href="${esc(contact.getAttribute("href"))}">Contact us</a>` : ""}</div>
+          ${write ? `<a class="btn ghost" href="${write}">Contact us</a>` : ""}</div>
         <ul class="pr-biz-list">${BIZ.map(([ic, t, d]) => `<li>${ic}<h3>${t}</h3><p>${d}</p></li>`).join("")}</ul>
       </section></div>`);
-    document.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => { st().plan = b.dataset.plan; Store.save(); track("plan_choose", { plan:b.dataset.plan }); toast(`You are now on the ${AX.pricing.find(p => p.id === b.dataset.plan).name} plan`); pricingPage(); updateChip(); });
-    bindCoupon(pricingPage);
-    // the plans' names stay visible under the top bar while the comparison is read
-    const bar = document.querySelector(".topbar"), page = app.querySelector(".pr-page");
-    const fit = () => page.style.setProperty("--pr-top", bar.offsetHeight + "px");
-    const ro = new ResizeObserver(fit); ro.observe(bar); fit();
-    cleanup = () => ro.disconnect();
+    const $ = id => document.getElementById(id), usd = n => "$" + Number(n).toFixed(2);
+    const send = async (what, body) => { order = (await api("POST", "/api/order/" + what, body)).order; if (still(my)) draw(); };
+    function draw(){
+      $("prCards").innerHTML = cards().map(([id, name, blurb, price, act, feats]) => `
+        <article class="pr-plan${id === "month" ? " lead" : ""}" aria-labelledby="pr-${id}"><h2 id="pr-${id}">${id === "gems" ? AXDiamonds.gem() + " " : ""}<span>${name}</span></h2>
+          <p class="pr-blurb">${blurb}</p><p class="pr-price">${price}</p>${act}
+          <ul class="pr-feats">${feats.map(f => `<li>${CHECK}<span>${f}</span></li>`).join("")}</ul></article>`).join("");
+      app.querySelectorAll("[data-offer]").forEach(b => { b.onclick = async () => {
+        b.disabled = true; track("plan_choose", { plan:b.dataset.offer });
+        try { await send("new", { offer:b.dataset.offer }); $("prOrder").scrollIntoView({ block:"center", behavior:"smooth" }); } catch(e){ b.disabled = false; toast(I18N.t(e.message)); } }; });
+      const o = order, box = $("prOrder"); if (!o){ box.innerHTML = ""; return; }
+      const what = o.offer === "month" ? "Premium for 1 month" : "Premium for good", me = !/cgi-bin/.test(o.url);
+      box.innerHTML = o.state === "sent" ? `<section class="card pr-order"><h2>We are checking your payment</h2><p><span>${what}</span> · <b translate="no">${usd(o.amount)}</b> · <span translate="no">${esc(o.tx)}</span></p>
+          <p class="small muted">Premium opens as soon as an admin has found it in PayPal. You get a notification.</p></section>`
+        : o.state === "no" ? `<section class="card pr-order"><h2>Your payment was not confirmed</h2><p><b>Reason:</b> <span translate="no">${esc(o.note)}</span></p><p class="small muted"><span translate="no">${esc(o.id)} · ${esc(o.tx)}</span></p>
+          ${write ? `<p><a href="${write}">Contact us</a></p>` : ""}</section>`
+        : `<section class="card pr-order"><div class="item-top"><h2>${what}</h2><button type="button" class="ghost small del" id="poNo">Cancel</button></div>
+          <ol><li><b>${esc(I18N.t("Pay {0} with PayPal.").replace("{0}", usd(o.amount)))}</b>${me ? `<p class="small">${esc(I18N.t("Write this code in PayPal’s message field: {0}").replace("{0}", o.id))}</p>` : ""}
+              ${o.url ? `<p><a class="btn" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">Open PayPal ↗</a></p>` : ""}</li>
+            <li><b>Then send us the transaction ID.</b><p class="small muted">It is on PayPal’s receipt and in its e-mail: 17 letters and digits.</p>
+              <form class="row" id="poF"><input id="poT" required minlength="10" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Transaction ID" placeholder="e.g. 5TY05013RG002845M"><button>Send</button></form></li></ol>
+          <p class="small bad-text" id="poM" role="alert"></p></section>`;
+      if (o.state !== "open") return;
+      const fail = e => { $("poM").textContent = I18N.t(e.message); };
+      $("poNo").onclick = () => send("cancel", { id:o.id }).catch(fail);
+      $("poF").onsubmit = e => { e.preventDefault(); send("paid", { id:o.id, tx:$("poT").value }).catch(fail); };
+    }
+    draw(); bindCoupon(pricingPage);
+    if (member && !forGood) api("GET", "/api/order").then(r => { if (r.order && still(my)){ order = r.order; draw(); } }).catch(() => {});
   }
 
   /* ---------- coupon codes ---------- */
-  // the plan an admin entered for this member (server/plans.py), or null
-  const paidPlan = () => { const a = Store.account() || {}; return a.source === "plan" ? AX.pricing.find(p => p.id === a.plan) || null : null; };
+  // the name of the plan an admin confirmed or gave (server/plans.py), or "" ("pro": a plan of an earlier version)
+  const paidPlan = () => { const a = Store.account() || {}; return a.source === "plan" ? a.plan === "pro" ? "Professional" : "Premium" : ""; };
   function accessText(){
     const a = Store.account() || {};
     if (a.source === "plan") return a.until ? `Your plan runs until ${new Date(a.until*1000).toLocaleDateString(I18N.locale(), { day:"numeric", month:"long", year:"numeric", timeZone:"UTC" })}.` : "Your plan has no end date.";
@@ -2466,7 +2517,7 @@ ${featured.length ? `<section class="section">
     if (!serverCfg.offline) Promise.all([api("GET", "/api/community/feed?per=500"), cmLoad()]).then(([r]) => { if (still(my)){ forum = r.threads; run(); } }).catch(() => {});
     const both = (...xs) => xs.map(x => x + " " + I18N.t(x)).join(" ");   // the English text and its translation both match
     const pages = [["Academy","#/academy"],["Simulators","#/simulators"],["News","#/news"],["Community","#/community"],["AI Assistant","#/ai"],
-      ["Jobs","#/jobs"],["Challenges","#/challenges"],["Pricing","#/pricing"],["My profile","#/profile"],["Dashboard","#/dashboard"],["Settings","#/settings"],["Help center","#/help"],["Check a certificate","#/verify"]];
+      ["Jobs","#/jobs"],["Challenges","#/challenges"],...(selling() ? [["Pricing","#/pricing"]] : []),["My profile","#/profile"],["Dashboard","#/dashboard"],["Settings","#/settings"],["Help center","#/help"],["Check a certificate","#/verify"]];
     // the information pages, with their titles in every language, are the links in the top menu and the footer
     const info = [...document.querySelectorAll("#mainNav [data-page], .sitefoot [data-page]")].map(a => ({ href:a.getAttribute("href"), label:a.textContent, all:Object.values(JSON.parse(a.dataset.l)).join(" ") }));
     function run(){
@@ -2681,6 +2732,7 @@ ${featured.length ? `<section class="section">
         <div class="row"><button>Save changes</button><button type="button" class="ghost" id="pfCancel">Cancel</button></div>
       </form>
       <div class="stats pf-stats">
+        ${AXDiamonds.on() ? `<a class="card gm-stat" href="#/diamonds"><div class="stat">${AXDiamonds.gem()}<span data-gems translate="no">${AXDiamonds.num(AXDiamonds.get().balance)}</span></div><div class="muted small">Diamonds</div></a>` : ""}
         <div class="card"><div class="stat">${s.points}</div><div class="muted small">Reputation points</div></div>
         <div class="card"><div class="stat">${certs.length}</div><div class="muted small">Certificates</div></div>
         <div class="card"><div class="stat">${got}<small>/${badges.length + won.length}</small></div><div class="muted small">Badges</div></div>
@@ -2900,9 +2952,8 @@ ${featured.length ? `<section class="section">
   const bigAvatar = u => u.picture ? `<img class="pf-av" src="${esc(u.picture)}" alt="" width="96" height="96" referrerpolicy="no-referrer">`
     : `<span class="pf-av" aria-hidden="true" translate="no">${esc(String(u.name || u.email || "?").trim().charAt(0).toUpperCase())}</span>`;
   function planTag(){
-    if (Store.hasFullAccess()) return `<span class="tag premium">⭐ ${paidPlan() ? paidPlan().name : "Full access"}</span>`;
-    const p = AX.pricing.find(x => x.id === st().plan) || AX.pricing[0];
-    return `<span class="tag ${p.id === "free" ? "free" : "premium"}">${p.name}</span>`;
+    if (Store.hasFullAccess()) return `<span class="tag premium">⭐ ${paidPlan() || "Full access"}</span>`;
+    return `<span class="tag free">Free</span>`;
   }
   const certList = certs => certs.length ? `<ul class="pf-certs">${certs.map(c => `<li><span aria-hidden="true">🎓</span>
       <a href="#/certificate/${c.id}" translate="no">${esc(c.title)}</a></li>`).join("")}</ul>` : `<p class="small">Pass a final exam to earn your first certificate.</p>`;
@@ -2933,6 +2984,7 @@ ${featured.length ? `<section class="section">
       ["🤖", "AI Assistant", "#/ai", "Ask a question or check your CV"], ["🌍", "Community", "#/community", "Ask and help other members"]];
     render(head(`Hi, ${esc(u.name.split(" ")[0])}`, "Your learning at a glance: pick up where you left off.") + `
       <div class="stats">${stat(s.points, "Reputation points")}${stat(going.length, "Courses in progress")}${stat(lessons, "Lessons done")}${stat(quizzes, "Quizzes passed")}${stat(certs.length, "Certificates")}</div>
+      ${AXDiamonds.on() ? `<section class="section db-sec gm no-reserve" id="gmBox" aria-label="Rewards & Diamonds"><p class="small muted">Loading…</p></section>` : ""}
       <section class="section db-sec"><h2>Continue learning</h2>
         ${going.length ? `<div class="db-list">${going.map(c => { const pct = Math.round(Store.percent(c) * 100); return `<div class="db-course card">
             ${c.image ? `<img class="db-th" src="${esc(c.image)}" alt="" loading="lazy">` : `<span class="db-th" aria-hidden="true">${esc(c.icon)}</span>`}
@@ -2955,6 +3007,7 @@ ${featured.length ? `<section class="section">
       <section class="section"><h2>Keep practising</h2>
         <div class="db-quick">${tiles.map(([i, t, h, d]) => `<a class="card db-tile" href="${h}"><span class="h-si" aria-hidden="true">${i}</span><b>${t}</b><span class="small muted">${d}</span></a>`).join("")}</div>
       </section>`);
+    const gb = document.getElementById("gmBox"), my = seq; if (gb) AXGems.box(gb, () => still(my));
   }
 
   /* ---------- settings: account, plan, preferences and data ---------- */
@@ -2989,9 +3042,9 @@ ${featured.length ? `<section class="section">
   function settingsPage(){
     setTitle("Settings");
     if (needMember()) return;
-    const s = st(), u = s.user, plan = AX.pricing.find(p => p.id === s.plan) || AX.pricing[0];
+    const s = st(), u = s.user;
     const via = methodName(u.provider);
-    const secs = [["setAccount", "Account"], ["setPw", "Password"], ["setPlan", "Plan & access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
+    const secs = [["setAccount", "Account"], ["setPw", "Password"], ["setPlan", "Access"], ["setPrefs", "Preferences"], ["setData", "Your data"], ["setDelete", "Delete my account"]];
     const theme = AXTheme.choice();
     render(head("Settings", "Your account, preferences and data.") + `
       <div class="set-layout">
@@ -3013,9 +3066,9 @@ ${featured.length ? `<section class="section">
             <p class="small muted" style="margin-top:.6rem">If you log in with Google or GitHub, this gives you a password too: then you can also log in with your e-mail address or username.</p>
             <p id="pwMsg" role="status"></p>
           </section>
-          <section class="card set-sec" id="setPlan"><h2>Plan & access</h2>
+          <section class="card set-sec" id="setPlan"><h2>Access</h2>
             ${Store.hasFullAccess() ? `<p>${planTag()}</p><p class="small muted">${accessText()}</p>`
-              : `<p><span>Your plan:</span> ${planTag()}</p><a class="btn ghost small" href="#/pricing">See the plans</a>${couponBox()}`}
+              : `<p>${planTag()}</p><p class="row"><a class="btn ghost small" href="#/diamonds?tab=store">Open the store</a>${selling() ? `<a class="btn ghost small" href="#/pricing">See the prices</a>` : ""}</p>${couponBox()}`}
             ${Store.isAdmin() ? `<p><a class="btn small" href="/admin.html" target="_blank" rel="noopener">Admin area ↗</a></p>` : ""}
           </section>
           <section class="card set-sec" id="setPrefs"><h2>Preferences</h2>
@@ -3033,7 +3086,7 @@ ${featured.length ? `<section class="section">
             <p class="small">Download everything AUTOLAXY keeps about you: your profile, progress, certificates, posts and reviews.</p>
             <button type="button" class="ghost" id="exp">⬇ Download my data</button>
             <hr>
-            <p class="small muted">Starts your learning again from zero: course progress, points, badges and notes. Certificates you already received stay valid.</p>
+            <p class="small muted">Starts your learning again from zero: course progress, points, badges and notes. Certificates you already received stay valid, and your Diamonds stay as they are.</p>
             <button type="button" class="danger" id="wipe">Reset my progress</button>
           </section>
           <section class="card set-sec set-danger" id="setDelete"><h2>Delete my account</h2>
@@ -3101,10 +3154,11 @@ ${featured.length ? `<section class="section">
   }
 
   /* ---------- help center: short answers about how the platform works (keep them true when the rules change) ---------- */
-  const HELP = [
+  const HELP = () => [
     ["Getting started", [
       ["How do I create an account?", "Choose Get started at the top right. Fill in your name, a username, your e-mail address and a password, or sign up with Google or GitHub. Then open the link we send you by e-mail to activate your account.", ["Log in or sign up", "#/get-started"]],
-      ["Is AUTOLAXY free?", "Yes, you can start for free: the free courses, quizzes, the basic simulators, the community and the news. Premium courses, the advanced simulators and unlimited AI help come with a paid plan or a coupon code.", ["See the plans", "#/pricing"]]]],
+      ["Is AUTOLAXY free?", "Yes, you can start for free: the free courses, quizzes, the basic simulators, the community and the news. Premium courses and simulators are unlocked one by one with Diamonds, which you earn by learning. You can also open everything at once with Premium, for one month or for good.", ["See the prices", "#/pricing"]].map((x, i) => selling() ? x : ["", "Yes: the free courses, quizzes, the basic simulators, the community and the news are free. Premium courses and simulators are unlocked one by one with Diamonds, which you earn by learning.", ["Open the store", "#/diamonds?tab=store"]][i] || x),
+      ...(!selling() ? [] : [["How do I pay for Premium?", "Open Pricing, choose one month or full access for good, and pay with PayPal. Then send us the transaction ID from PayPal’s receipt. Premium opens once an admin has confirmed the payment, and you get a notification. Nothing renews by itself.", ["See the prices", "#/pricing"]]])]],
     ["Courses", [
       ["How do courses work?", "A course is made of chapters. In each chapter you read the lessons one after the other, then take its quizzes. The next chapter opens when the one before is finished. A quiz is passed with 70% or more.", ["Go to the Academy", "#/academy"]],
       ["What happens if I fail a quiz or the exam?", "You have 3 attempts. After 3 failed attempts, you wait a moment (2 minutes for a quiz, 5 minutes for the final exam) and get 3 new ones. Leaving before you submit uses no attempt."],
@@ -3112,6 +3166,8 @@ ${featured.length ? `<section class="section">
     ["Points and certificates", [
       ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam, 15 for each challenge you complete, and in the community 5 for each post and 10 for each answer that is published at once."],
       ["How do I earn a badge?", "Pass a challenge: its page says how many right answers you need. The badge then shows on your dashboard and profile, and you can download it or print it. You can take a challenge as often as you like.", ["See the challenges", "#/challenges"]],
+      ["What are Diamonds?", "Diamonds are AUTOLAXY’s virtual reward: you earn them by completing lessons, quizzes and courses, answering the questions of news articles, coming back every day, and helping others in the community. You use them to unlock Premium features. They have no cash value and cannot be sold, given away or paid out.", ["See my Diamonds", "#/diamonds"]],
+      ["Why did I not get Diamonds?", "Each lesson, quiz, course and article pays once, after the time it takes to read it. There are limits per day and per week, shown on the Earn tab. Lessons you completed before Diamonds existed do not pay.", ["See how to earn", "#/diamonds?tab=earn"]],
       ["How do I get a certificate?", "Confirm your name first, on the site (Profile, then Check and confirm my name): it is printed on your certificates. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
       ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],
     ["Community", [
@@ -3139,7 +3195,7 @@ ${featured.length ? `<section class="section">
     render(head("Help center", "Quick answers about AUTOLAXY, and where to ask when you need more.") + `
       <div class="help-search"><input id="hQ" type="search" placeholder="Search the help" aria-label="Search the help" autocomplete="off" class="search-big"></div>
       <div class="help-ways">${ways.map(([i, t, h, d]) => `<a class="card db-tile" href="${esc(h)}"><span class="h-si" aria-hidden="true">${i}</span><b>${t}</b><span class="small muted">${d}</span></a>`).join("")}</div>
-      <div id="hList">${HELP.map(([group, qs]) => `<section class="section help-group"><h2>${group}</h2><div class="faq-list">${qs.map(([q, a, link]) => `
+      <div id="hList">${HELP().map(([group, qs]) => `<section class="section help-group"><h2>${group}</h2><div class="faq-list">${qs.map(([q, a, link]) => `
         <details class="faq-item" id="hq${++n}"><summary>${q}</summary><div class="faq-a"><p>${a}</p>${link ? `<p><a href="${link[1]}"><span>${link[0]}</span> <span aria-hidden="true">→</span></a></p>` : ""}</div></details>`).join("")}</div></section>`).join("")}</div>
       <p class="muted" id="hNone" hidden>No answer matches your search. Try another word, or ask the AI assistant.</p>`);
     const inp = document.getElementById("hQ");

@@ -7,7 +7,8 @@ window.AXCert = (function(){
   /* Long course titles get a smaller font so that they keep to two lines at most. */
   const fit = title => title.length > 95 ? "xl" : title.length > 60 ? "l" : "";
 
-  /* d: {name, title, level, date (text), hours (the course's duration; none = not shown), id, link (or ""), lang} */
+  /* d: {name, title, level, date (text), hours (the course's duration; none = not shown), id, link (or ""), lang,
+     gold (the gold design, unlocked with Diamonds: only the colours differ, the certificate is the same)} */
   /* "has successfully completed the beginner course of <b>2.5 hours</b>": translated here, whole, because the bold part is
      not at the same place in every language (pages are drawn again when the language changes). */
   function done(d){
@@ -17,7 +18,7 @@ window.AXCert = (function(){
     return `<p class="cert-line" translate="no">${esc(T(`${start} of ${h}`)).replace(esc(T(h)), m => `<b>${m}</b>`)}</p>`;
   }
   function html(d){
-    return `<div class="cert-wrap"><article class="cert"${d.lang ? ` lang="${esc(d.lang)}"` : ""}><div class="cert-in">
+    return `<div class="cert-wrap${d.gold ? " gold" : ""}"><article class="cert"${d.lang ? ` lang="${esc(d.lang)}"` : ""}><div class="cert-in">
       <div class="cert-head"><img src="/assets/favicon.png" alt="" class="cert-logo" draggable="false">
         <div><p class="cert-brand" translate="no">AUTOLAXY</p><p class="cert-motto">Your Automotive Universe</p></div></div>
       <p class="cert-kicker">CERTIFICATE OF COMPLETION</p>
@@ -78,12 +79,13 @@ window.AXCert = (function(){
       // the white paper and the double frame (bw: the border's width, then the two inner shadows of .cert-in)
       x.fillStyle = "#fff"; x.fillRect(0, 0, W, H);
       const f = box(".cert-in"), frame = (from, to, color) => { const m = (from + to) / 2 * u; x.lineWidth = (to - from) * u; x.strokeStyle = color; x.strokeRect(f.x + m, f.y + m, f.w - 2 * m, f.h - 2 * m); };
+      const [dark, mid, light] = copy.classList.contains("gold") ? ["#8A6414", "#C99A2E", "#F0CF78"] : ["#127A66", "#1DB89A", "#2fe0bd"];   // as css .cert-wrap.gold
       const bw = parseFloat(getComputedStyle(q(".cert-in")).borderTopWidth) / u;
-      frame(0, bw, "#127A66"); frame(bw, bw + .6, "#FCFDFC"); frame(bw + .6, bw + .75, "#1DB89A");
+      frame(0, bw, dark); frame(bw, bw + .6, "#FCFDFC"); frame(bw + .6, bw + .75, mid);
       // the seal
       const s = box(".cert-seal"), sx = s.x + s.w / 2, sy = s.y + s.h / 2, r = s.w / 2, disc = (rad, fill) => { x.beginPath(); x.arc(sx, sy, rad, 0, 7); x.fillStyle = fill; x.fill(); };
       const gx = s.x + s.w * .35, gy = s.y + s.h * .3, g = x.createRadialGradient(gx, gy, 0, gx, gy, Math.hypot(s.w * .65, s.h * .7));
-      g.addColorStop(0, "#2fe0bd"); g.addColorStop(.7, "#127A66"); disc(r + .65 * u, "#1DB89A"); disc(r + .45 * u, "#FCFDFC"); disc(r, g);
+      g.addColorStop(0, light); g.addColorStop(.7, dark); disc(r + .65 * u, mid); disc(r + .45 * u, "#FCFDFC"); disc(r, g);
       // pictures and lines
       copy.querySelectorAll("img").forEach(i => { if (!i.naturalWidth) return; const b = at(i.getBoundingClientRect()), c = parseFloat(getComputedStyle(i).borderTopLeftRadius) || 0;
         x.save(); if (c && x.roundRect){ x.beginPath(); x.roundRect(b.x, b.y, b.w, b.h, c); x.clip(); } x.drawImage(i, b.x, b.y, b.w, b.h); x.restore(); });

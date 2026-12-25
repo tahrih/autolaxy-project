@@ -253,6 +253,10 @@
   }
 
   meP.then(me => {
+    if (window.AXDiamonds){   // Diamonds (js/diamonds.js), and the knowledge check under an article
+      if (me.user) AXDiamonds.set(me.diamonds, me.user.email);
+      if ($("checkBox") && art) AXDiamonds.checkBox($("checkBox"), art, me);
+    }
     if (!me.user){ if (window.AXUserMenu){ AXUserMenu.set(null); fit(); } return; }   // signed out: Sign in, Get started
     const name = (me.profile && me.profile.name) || me.user.name || "";
     // the account button and its menu (js/usermenu.js); the points are only known on the platform's own pages

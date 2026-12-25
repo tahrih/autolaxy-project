@@ -33,6 +33,7 @@ import admins as admins_mod  # noqa: E402
 import roles  # noqa: E402
 import plans  # noqa: E402
 import insights  # noqa: E402
+import diamonds  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -55,7 +56,7 @@ hits = {}       # (bucket, client ip or account) -> [window_start, count]  (memo
 LIMITS = {
     "track": (TRACK_LIMIT, 60), "redeem": (8, 600), "auth": (30, 600), "login": (10, 600), "state": (240, 60),
     "post": (12, 600), "comment": (10, 600), "vote": (120, 600), "review": (10, 600), "exam": (30, 600), "challenge": (60, 600), "verify": (60, 60),
-    "account": (10, 600), "contact": (5, 3600), "report": (20, 3600), "apikey": (300, 600), "apibad": (20, 600),
+    "gem": (240, 600), "gembuy": (30, 600), "order": (20, 3600), "account": (10, 600), "contact": (5, 3600), "report": (20, 3600), "apikey": (300, 600), "apibad": (20, 600),
 }
 
 
@@ -258,8 +259,10 @@ class Handler(SimpleHTTPRequestHandler):
             body, ctype = news.sitemap(base), "application/xml; charset=utf-8"
         elif path == "/news/feed.xml":
             body, ctype = news.rss(base), "application/rss+xml; charset=utf-8"
+        elif path == "/ads.txt" and diamonds.ads_txt():
+            body, ctype = diamonds.ads_txt(), "text/plain; charset=utf-8"
         elif m:
-            body, ctype = news.render_article(m.group(1), base, self.can_edit("news")), "text/html; charset=utf-8"
+            body, ctype = news.render_article(m.group(1), base, self.can_edit("news"), diamonds.standard_ads()), "text/html; charset=utf-8"
             if body is None:
                 self.send_error(404)
                 return True
@@ -285,7 +288,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(404)
         if not email:   # members only
             return self.send_html(SIM_SIGN_IN, 401)
-        if not s.get("free") and not admin and not self.premium(email):   # (admin here: anyone who may edit it)
+        if not s.get("free") and not admin and not self.premium(email) and not diamonds.unlocked(email)["sim"](s):   # (admin here: anyone who may edit it)
             return self.send_html(SIM_LOCKED, 403)
         q = self.query()
         text = sims.page(s, q.get("lang", "en"), q.get("theme", "dark"), q.get("file"))
@@ -294,12 +297,29 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_html(text, 200, [("Content-Security-Policy", SIM_SANDBOX)])
 
     def premium(self, email):
-        """Full access (admin, a plan, access list, coupon) or a Premium/Pro plan chosen on the Pricing page (a demo)."""
-        if not email:
-            return False
-        if ds.access_info(email, self.cfg()["admins"])["fullAccess"]:
-            return True
-        return (ds.learner_state(email) or {}).get("plan") in ("premium", "pro")
+        """Full access: an admin, a plan an admin confirmed, the access list, or a coupon."""
+        return bool(email) and ds.access_info(email, self.cfg()["admins"])["fullAccess"]
+
+    def has_course(self, email):
+        """has(course): may this member take all of a Premium course (their access, or a Diamonds unlock)?"""
+        if self.can_edit("courses") or self.premium(email):
+            return lambda c: True
+        return diamonds.unlocked(email)["course"]
+
+    def gems(self, fn, *a):
+        """Rewards that follow something else (a post, a certificate): a problem there never undoes or hides what was done."""
+        try:
+            return fn(*a)
+        except Exception as e:
+            self.log_message("diamonds: %s: %s", type(e).__name__, e)
+            return None
+
+    def community_gems(self, tid, me, before=None):
+        """After something happened in a discussion: gives its authors what they earned, tells them, and answers {balance, got}
+        of the person who did it."""
+        got = self.gems(diamonds.community_check, tid, self.cfg()["admins"], before) or {}
+        self.gems(diamonds.tell, got, me)
+        return {"balance": self.gems(diamonds.balance, me), "got": got.get(me, [])} if me and got.get(me) else None
 
     def send_html(self, text, status=200, extra_headers=None):
         body, packed = self.pack(text.encode())
@@ -342,7 +362,7 @@ class Handler(SimpleHTTPRequestHandler):
         admin = u["email"] in admins
         r = roles.role_of(u["email"])   # given by the admins (server/roles.py); an admin has every right anyway
         return {"user": u, "admin": admin, "registered": prof is not None, "profile": prof, "readOnly": not admin and r["role"] == "reader", "editor": [] if admin else r["rights"],
-                **ds.access_info(u["email"], admins)}
+                **ds.access_info(u["email"], admins), **diamonds.summary(u["email"] if prof else None)}
 
     def start_session(self, user):
         ds.touch_user(user, force=True)
@@ -359,6 +379,7 @@ class Handler(SimpleHTTPRequestHandler):
         community.forget(email)
         roles.forget(email)
         plans.forget(email)
+        diamonds.forget(email)
         ds.drop_sessions(email)
         return gone
 
@@ -433,16 +454,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "Forbidden"}, 403)
             return self.send_json({"feeds": news.run_due()})
         if path == "/api/config":
-            return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME})   # never its keys
+            return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME, "ads": diamonds.standard_ads(), "offers": plans.offers(), "gemPrices": diamonds.config()["prices"]})   # never its keys
         if path == "/api/courses":
-            cs = ds.courses()   # visitors who are not members get the cards only: no lesson text, no questions
+            cfg = diamonds.config()
+            cs = [{**c, "gems": diamonds.price("course", c, cfg) if cfg["on"] else 0} for c in ds.courses()]   # visitors who are not members get the cards only: no lesson text, no questions
             member = self.registered()
-            return self.send_json({"courses": cs if member else ds.course_outlines(cs), "home": ds.home_courses(), "homeCount": ds.home_count(),
+            return self.send_json({"courses": ds.locked_courses(cs, self.has_course(member)) if member else ds.course_outlines(cs), "home": ds.home_courses(), "homeCount": ds.home_count(),
                                    "popular": insights.popular(self.cfg()["admins"]) if member else []})
         if path == "/api/news":
             return self.send_json({"articles": news.public_list(), "homeCount": news.home_count()})
         if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
-            return self.send_json({"sims": sims.public_list(self.can_edit("sims"))})
+            cfg = diamonds.config()
+            return self.send_json({"sims": [{**x, "gems": diamonds.price("sim", x, cfg) if cfg["on"] else 0} for x in sims.public_list(self.can_edit("sims"))]})
         if path == "/api/challenges":   # members only, like the Challenges page (those who write them also get the drafts)
             return self.send_json({"challenges": challenges.public_list(self.can_edit("challenges")) if self.registered() else []})
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
@@ -476,11 +499,24 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/state":
                 return self.send_json({"state": self.state(email)})
             if path == "/api/notifications":   # replies to and likes of the member's comments (js/notify.js)
-                return self.send_json(ds.notifications(email))
+                return self.send_json({**ds.notifications(email), "diamonds": diamonds.balance(email)})
             if self.limited("account", email):
                 return
-            return self.send_json({**ds.export_account(email), **challenges.export(email), **community.export(email), **roles.export(email), "plan": plans.export(email)}, extra_headers=[
+            return self.send_json({**ds.export_account(email), **challenges.export(email), **community.export(email), **roles.export(email), "plan": plans.export(email), **diamonds.export(email)}, extra_headers=[
                 ("Content-Disposition", 'attachment; filename="autolaxy-my-data.json"')])
+        if path == "/api/order":   # the member's PayPal order that waits (server/plans.py)
+            email = self.registered()
+            return self.send_json({"order": plans.my_order(email)} if email else {"error": "Please sign in first."}, 200 if email else 401)
+        if path in ("/api/diamonds", "/api/diamonds/board", "/api/diamonds/history"):   # server/diamonds.py
+            email = self.registered()
+            if not email:
+                return self.send_json({"error": "Please sign in first."}, 401)
+            q, admins = self.query(), self.cfg()["admins"]
+            if path == "/api/diamonds/board":
+                editors = {e for e, r in roles.all_roles().items() if r.get("role") == "editor"}
+                return self.send_json(diamonds.leaderboard(email, q.get("p"), admins, editors))
+            r = self.guarded(*((diamonds.history, email, q.get("after", "")) if path.endswith("history") else (diamonds.overview, email, self.premium(email))))
+            return None if r is Ellipsis else self.send_json(r)
         if path.startswith("/api/admin/"):
             return self.admin_get(path)
         if self.send_seo(path):
@@ -537,7 +573,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if self.guarded(ds.add_message, body) is Ellipsis else self.send_json({"ok": True})
         if path.startswith("/api/admin/"):
             return self.admin_post(path)
-        if path.startswith(("/api/state", "/api/certificate", "/api/community/", "/api/reviews", "/api/account", "/api/news/", "/api/notifications", "/api/challenge")):
+        if path.startswith(("/api/state", "/api/certificate", "/api/community/", "/api/reviews", "/api/account", "/api/news/", "/api/notifications", "/api/challenge", "/api/diamonds/", "/api/order/")):
             return self.member_post(path)
         if path in ("/api/profile", "/api/redeem"):
             _, s = self.session()
@@ -662,12 +698,19 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             r = g(challenges.grade, email, body.get("id"), str(body.get("lang", "en")), body.get("picks"), self.can_edit("challenges"))
             return None if r is Ellipsis else self.send_json({**r, "earned": challenges.badges_for(email)})
+        if path.startswith("/api/diamonds/"):
+            return self.diamonds_post(path[len("/api/diamonds/"):], email, body)
+        if path.startswith("/api/order/"):
+            return self.order_post(path[len("/api/order/"):], email, body)
         if path == "/api/certificate":
             if self.limited("exam", email):
                 return
             if not ds.name_confirmed(email):   # checked before grading: no attempt is used
                 return self.send_json({"error": "Confirm your name first: it is printed on your certificates.", "confirm": True}, 403)
             cid, lang = str(body.get("course", "")), str(body.get("lang", "en"))
+            c = next((c for c in ds.courses() if c["id"] == cid), None)
+            if c and c.get("premium") and not self.has_course(email)(c):
+                return self.send_json({"error": "This course is part of Premium."}, 403)
             try:
                 r = g(ds.grade_exam, email, cid, lang, body.get("answers"), admin)
             except ds.TooSoon as e:  # every try used: the member waits (tries: the times, for the browser's countdown)
@@ -678,7 +721,8 @@ class Handler(SimpleHTTPRequestHandler):
             tries = ds.exam_tries(email, cid, lang)
             return self.send_json({"score": score, "pass": cert is not None, "tries": tries,
                                    "left": ds.attempts(tries, ds.EXAM_WAIT)[0] if cert is None else ds.TRIES,
-                                   "certificate": cert and {"id": cert["id"], "date": cert["date"], "score": cert.get("score")}})
+                                   "certificate": cert and {"id": cert["id"], "date": cert["date"], "score": cert.get("score")},
+                                   "gems": self.gems(diamonds.course_done, email, cid) if cert else None})
         if path.startswith("/api/community/"):
             return self.community_post(path, email, admin, body)
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments(?:/(\w{1,20})/like)?", path)
@@ -746,13 +790,61 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             q = self.query()
             if m:
+                before = self.thread_now(m.group(1))
                 if self.guarded(community.delete, email, admin, m.group(1), q.get("reply") or None) is Ellipsis:
                     return
+                self.community_gems(m.group(1), None, before)
                 return self.send_json({"ok": True})
             if self.guarded(ds.delete_review, email, admin, q.get("course", ""), q.get("id", "")) is Ellipsis:
                 return
             return self.send_json({"reviews": ds.reviews_for(q.get("course", ""), email)})
         return self.send_json({"error": "Not found"}, 404)
+
+    def order_post(self, what, email, body):
+        """POST /api/order/new {offer month|life}, paid {id, tx}, cancel {id}: Premium paid with PayPal (server/plans.py). An admin
+        confirms the payment; nothing here opens Premium."""
+        if not self.registered():
+            return self.send_json({"error": "Finish creating your account first."}, 403)
+        if self.limited("order", email):
+            return
+        if not isinstance(body, dict):
+            return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        oid = str(body.get("id") or "")
+        calls = {"new": lambda: plans.order(email, body.get("offer"), self.cfg()["admins"]), "paid": lambda: plans.paid(email, oid, body.get("tx")), "cancel": lambda: plans.cancel(email, oid)}
+        if what not in calls:
+            return self.send_json({"error": "Not found"}, 404)
+        r = self.guarded(calls[what])
+        if r is Ellipsis:
+            return
+        if what == "paid":
+            plans.tell_admins(self.admin_emails(), email, r)
+        return self.send_json({"order": r})
+
+    def diamonds_post(self, what, email, body):
+        """POST /api/diamonds/<what>: checkin; open, claim {kind lesson|quiz, course, lang, key, picks} or {kind news, id, picks};
+        unlock {item}; hide {on}; cv; ad/start; ad/done {id, result}. Never an amount: server/diamonds.py decides everything."""
+        if not self.registered():
+            return self.send_json({"error": "Finish creating your account first."}, 403)
+        if self.limited("gembuy" if what in ("unlock", "ad/start", "ad/done") else "gem", email):
+            return
+        if not isinstance(body, dict):
+            return self.send_json({"error": "Request too large or not valid JSON."}, 400)
+        calls = {"checkin": lambda: diamonds.checkin(email), "open": lambda: diamonds.opened(email, body, self.has_course(email)),
+                 "claim": lambda: diamonds.claim(email, body, self.has_course(email)), "unlock": lambda: diamonds.unlock(email, str(body.get("item") or ""), self.premium(email)),
+                 "hide": lambda: diamonds.set_hidden(email, body.get("on") is True), "cv": lambda: {"prompt": diamonds.cv_prompt(email, self.premium(email))},
+                 "ad/start": lambda: diamonds.ad_start(email), "ad/done": lambda: diamonds.ad_done(email, str(body.get("id") or ""), body.get("result"))}
+        if what not in calls:
+            return self.send_json({"error": "Not found"}, 404)
+        r = self.guarded(calls[what])
+        if r is Ellipsis:
+            return
+        if what == "unlock":
+            r = {**r, **diamonds.summary(email)}
+        return self.send_json(r)
+
+    @staticmethod
+    def thread_now(tid):
+        return next((t for t in community._data()["threads"] if t["id"] == tid), None)
 
     def with_reviews(self, r):
         """The admin's community page also answers the reports of course reviews."""
@@ -805,7 +897,7 @@ class Handler(SimpleHTTPRequestHandler):
         admins, g, host = self.cfg()["admins"], self.guarded, self.own_host()
         if action == "post":
             r = g(community.create, email, admin, body, host)
-            return None if r is Ellipsis else self.send_json(r)
+            return None if r is Ellipsis else self.send_json({**r, "gems": self.community_gems(r["id"], email)})
         if action == "propose":
             r = g(community.propose, email, body)
             return None if r is Ellipsis else self.send_json({"id": r})
@@ -824,10 +916,11 @@ class Handler(SimpleHTTPRequestHandler):
         r = g(fn)
         if r is Ellipsis:
             return
+        gems = self.community_gems(str(body.get("thread") or ""), email) if action != "follow" else None
         t = g(community.thread_out, str(body.get("thread") or ""), email, admin, admins)
         if t is Ellipsis:
             return
-        return self.send_json({**t, "result": r if isinstance(r, dict) else None})
+        return self.send_json({**t, "result": r if isinstance(r, dict) else None, "gems": gems})
 
     def track(self):
         if self.limited("track"):
@@ -1044,7 +1137,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/plans":   # ?counts=1: only the number of the sidebar
             if q.get("counts"):
-                return self.send_json({"soon": plans.payload(self.cfg()["admins"])["totals"]["soon"]})
+                return self.send_json({"soon": plans.payload(self.cfg()["admins"])["totals"]["soon"], "orders": plans.waiting()})
             return self.send_json(self.plans_payload())
         if path == "/api/admin/courses":
             return self.send_json({"courses": ds.courses(include_drafts=True), "home": ds.home_courses(), "homeCount": ds.home_count(), "popular": insights.popular(self.cfg()["admins"])})
@@ -1083,6 +1176,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(sims.admin_all())
         if path == "/api/admin/challenges":
             return self.send_json(challenges.admin_all())
+        if path == "/api/admin/diamonds":   # ?view=, server/diamonds.py; ?counts=1: the number of the sidebar
+            if q.get("counts"):
+                return self.send_json({"suspicious": sum(1 for r in ds.read(diamonds.BOARD, {}).values() if r["fl"] and not r["fz"])})
+            admins, view = self.cfg()["admins"], q.get("view", "config")
+            views = {"config": diamonds.admin_config, "stats": diamonds.stats, "wallets": lambda: {"wallets": diamonds.wallets(admins)},
+                     "suspicious": lambda: {"wallets": diamonds.suspicious(admins)}, "member": lambda: diamonds.member(q.get("email", "")), "audit": lambda: {"log": diamonds.audit()},
+                     "tx": lambda: diamonds.ledger(q.get("from", ""), q.get("to", ""), q.get("kind", ""), q.get("email", ""))}
+            r = self.guarded(views.get(view, diamonds.admin_config))
+            return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/news":
             if q.get("id"):
                 a = self.guarded(news.admin_get, q["id"])
@@ -1113,7 +1215,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"url": ds.save_upload(data, html)})
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news", "/api/admin/challenges") else 40000 if path == "/api/admin/social" else 10000
+        big = 6000000 if path in ("/api/admin/courses", "/api/admin/pages", "/api/admin/news", "/api/admin/challenges") else 40000 if path == "/api/admin/social" else 400000 if path == "/api/admin/diamonds" else 10000
         body = self.read_json(3 * sims.MAX_HTML if path == "/api/admin/sims" else big)  # one HTML file of a simulator
         if body is None or not isinstance(body, dict):
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
@@ -1145,6 +1247,12 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/admin/challenges":
             r = self.guarded(self.admin_challenges, body)
             return None if r is Ellipsis else self.send_json(r)
+        if path == "/api/admin/diamonds":   # {save: section, value} | {adjust: {email, amount, reason}} | {freeze: {email, on, reason}} | {reviewed: email}
+            by, part = self.me_email(), lambda k: body[k] if isinstance(body.get(k), dict) else {}
+            a, f = part("adjust"), part("freeze")
+            r = (self.guarded(diamonds.save, str(body["save"]), body.get("value"), by) if body.get("save") else self.guarded(diamonds.adjust, a.get("email"), a.get("amount"), a.get("reason"), by) if a
+                 else self.guarded(diamonds.freeze, f.get("email"), f.get("on") is True, f.get("reason"), by) if f else self.guarded(diamonds.reviewed, body.get("reviewed"), by))
+            return None if r is Ellipsis else self.send_json(r)
         if path == "/api/admin/social":   # {links: [{net, url, name}]}, in the footer's order
             if self.guarded(social.save, body.get("links")) is Ellipsis:
                 return
@@ -1155,8 +1263,14 @@ class Handler(SimpleHTTPRequestHandler):
                 fn, who = (ds.keep_review, ()) if body["action"] == "review-keep" else (ds.delete_review, (None, True))
                 r = self.guarded(fn, *who, str(body.get("course") or ""), body.get("id"))
                 return None if r is Ellipsis else self.send_json(self.with_reviews(community.admin_all(admins)))
+            tid = str(body.get("thread") or "")
+            before = self.thread_now(tid) if tid else None
             r = self.guarded(community.moderate, body, admins)
-            return None if r is Ellipsis else self.send_json(self.with_reviews(r))
+            if r is Ellipsis:
+                return
+            if before and body.get("action") in ("approve", "restore", "dismiss", "reject", "remove", "delete"):   # what its author earned
+                self.community_gems(tid, None, before)
+            return self.send_json(self.with_reviews(r))
         try:
             if path == "/api/admin/access":
                 email = (body.get("email") or "").strip().lower()
@@ -1165,7 +1279,12 @@ class Handler(SimpleHTTPRequestHandler):
                 ds.set_access(email, True)
                 return self.send_json(self.access_payload())
             if path == "/api/admin/plans":   # a member's plan: given, renewed or changed (server/plans.py)
-                plans.save(body, self.me_email())
+                if "offers" in body:    # {offers: {month, life, paypal}}
+                    plans.save_offers(body["offers"] if isinstance(body["offers"], dict) else {})
+                elif "order" in body:   # {order: id, ok, note}: a payment a member announced, found in PayPal or not
+                    plans.decide(str(body["order"]), body.get("ok") is True, body.get("note"), self.me_email())
+                else:
+                    plans.save(body, self.me_email())
                 return self.send_json(self.plans_payload())
             if path == "/api/admin/courses":
                 return self.send_json(self.admin_courses(body))
@@ -1227,6 +1346,7 @@ class Handler(SimpleHTTPRequestHandler):
             return {"preview": event and {"event": event, "items": items, "told": community.told(event, me, who)}}
         c = ds.save_course(body, body.get("originalId") or None)
         roles.rename("course", body.get("originalId"), c["id"])
+        diamonds.rename("course", body.get("originalId"), c["id"])
         self.answered("course", c["id"], c["published"])   # published by an admin: an editor's request is answered
         out = {"course": c, "courses": ds.courses(include_drafts=True)}
         if body.get("announce"):
@@ -1270,6 +1390,7 @@ class Handler(SimpleHTTPRequestHandler):
             r = sims.save(body["sim"], body.get("originalId") or None)
             sid = ds.clean_str((body["sim"] or {}).get("id"), 40).lower() if isinstance(body["sim"], dict) else ""
             roles.rename("sim", body.get("originalId"), sid)
+            diamonds.rename("sim", body.get("originalId"), sid)
             self.answered("sim", sid, isinstance(body["sim"], dict) and body["sim"].get("published"))
             return r
         raise ValueError("Nothing to do.")
@@ -1351,6 +1472,7 @@ class Handler(SimpleHTTPRequestHandler):
                 raise PermissionError("This course is published: only an admin can change it.")
             c = ds.save_course({**body, "published": False}, body.get("originalId") or None)
             roles.rename("course", body.get("originalId"), c["id"])
+            diamonds.rename("course", body.get("originalId"), c["id"])
             return {"course": c, "courses": ds.courses(include_drafts=True)}
         if path == "/api/admin/sims":
             if "submit" in body:
@@ -1375,6 +1497,7 @@ class Handler(SimpleHTTPRequestHandler):
                     raise PermissionError("This simulator is published: only an admin can change it.")
                 r = sims.save({**body["sim"], "published": False}, body.get("originalId") or None)
                 roles.rename("sim", body.get("originalId"), ds.clean_str(body["sim"].get("id"), 40).lower())
+                diamonds.rename("sim", body.get("originalId"), ds.clean_str(body["sim"].get("id"), 40).lower())
                 return r
             raise PermissionError("Only an admin can publish, order or announce simulators.")
         if path == "/api/admin/challenges":

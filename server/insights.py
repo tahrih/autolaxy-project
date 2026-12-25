@@ -34,13 +34,16 @@ FEATURES = [
     ("cv", r"/ai/cv$", {"cv_analyse"}, None, False),
     ("road", r"/ai/road(/|$)", set(), r"/ai/road/.", False),
     ("jobs", r"/jobs(/|$)", {"job_search"}, None, False),
+    ("diamonds", r"/diamonds(/|$)", {"gem_unlock"}, None, False),
     ("pricing", r"/pricing(/|$)", {"plan_choose", "coupon"}, None, True),
 ]
+if not plans.SELLING:
+    FEATURES = [f for f in FEATURES if f[0] != "pricing"]
 FEATURES = [(i, re.compile(p), ev, re.compile(a) if a else None, pub) for i, p, ev, a, pub in FEATURES]
 BY_EVENT = {e: f[0] for f in FEATURES for e in f[2]}
 # Counted only since js/visit.js exists (reading an article, the tabs of the AI page, choosing a plan): what happened before
 # that says nothing about how much they are used. "dev" in a page view marks the start of that time.
-LATE = {"news", "cv", "road", "pricing"}
+LATE = {"news", "cv", "road", "pricing", "diamonds"}
 COURSE_PATH = re.compile(r"^/(?:course|lesson|quiz|exam)/([\w-]+)")
 DIMS = ("role", "level", "country", "lang", "method")
 
@@ -256,7 +259,7 @@ def _count(span, team, tz, admins):
     certs = [c for c in ds.certificates().values() if team or c["email"] not in staff]
     cert_from = day_of(start)
     joined = {e for e, u in members.items() if (u.get("first_seen") or 0) >= start}
-    plan_rows = {r["email"]: r for r in plans.payload(admins)["rows"] if r["state"] == "active" and r["type"] != "wish"}
+    plan_rows = {r["email"]: r for r in plans.payload(admins)["rows"] if r["state"] == "active"}
 
     def learned(email):
         s = states.get(ds._hash(email)) or {}
@@ -304,7 +307,7 @@ def _count(span, team, tz, admins):
         "cv": top(cv_top), "specs": top(specs), "jobCountries": top(spec_countries),
         "shares": [{**r, "title": titles.get(r["key"], "")} for r in top(shares)], "nets": top(nets),
         "words": [{**r, "none": missing[r["key"]]} for r in top(words, 15)], "missing": top(missing, 10),
-        "chosen": {k: len(v) for k, v in chosen.items() if k in plans.KINDS},
+        "chosen": {k: len(v) for k, v in chosen.items() if k in plans.OFFERS},
         "sources": sorted(({"key": k, "count": len(v), "joined": len(v & (joined | joined_by))} for k, v in came.items()), key=lambda x: -x["count"])[:10],
         "devices": [{"key": k, "count": len(v)} for k, v in sorted(devices.items(), key=lambda x: -len(x[1]))],
         "campaigns": sorted(({"key": k, "count": len(v), "joined": len(v & (joined | joined_by))} for k, v in campaigns.items()), key=lambda x: -x["count"])[:10],
