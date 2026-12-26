@@ -712,7 +712,7 @@ ${news.length ? `<section class="section">
       <div class="c-about-grid">
         ${c.skills.length ? `<div><h3>Skills you build</h3><div class="c-skills">${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div></div>` : ""}
         <div><h3>Level</h3><p><span class="tag ${c.level.toLowerCase()}">${c.level}</span> <span class="small">${AX.levels[c.level]}</span></p></div>
-        <div><h3>Jobs that use them</h3><p class="small">${count(jobs, "1 matching listing.", "{0} matching listings.")} <a href="#/jobs">See jobs</a></p></div>
+        ${!AX.jobs.length ? "" : `<div><h3>Jobs that use them</h3><p class="small">${count(jobs, "1 matching listing.", "{0} matching listings.")} <a href="#/jobs">See jobs</a></p></div>`}
         ${c.chapters ? `<div><h3>How it works</h3><p class="small"><span>Lessons, quizzes and chapters open one after the other.</span> <span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p></div>` : ""}
       </div>`;
     const tabs = [["content", "Course content", `
@@ -2196,7 +2196,7 @@ ${news.length ? `<section class="section">
           <span class="small muted"> · ${x.done ? "completed" : x.pct ? Math.round(x.pct*100) + "% done" : "not started"}</span>` : `<span class="small muted">Course coming soon</span>`}</li>`).join("")}</ol>
         ${teach.length ? `<h3 style="margin-top:1.4rem">Courses that teach these key skills</h3>${recCards(teach)}` : ""}
         ${Store.isPremium() ? `<button id="aiRoad" style="margin-top:1rem">🤖 Personal advice for this roadmap</button><div class="report" id="aiRoadOut" style="margin-top:.8rem"></div>` : ""}
-        <p style="margin-top:1rem"><a href="#/jobs">See ${r.title} jobs →</a></p>`;
+        ${AX.jobs.length ? `<p style="margin-top:1rem"><a href="#/jobs">See ${r.title} jobs →</a></p>` : ""}`;
       const b = document.getElementById("aiRoad");
       if (b) b.onclick = async () => {
         const out = document.getElementById("aiRoadOut"); b.disabled = true; out.textContent = "Planning…";
@@ -2213,11 +2213,13 @@ ${news.length ? `<section class="section">
   /* ---------- jobs ---------- */
   function jobsPage(){
     setTitle("Jobs");
-    const mine = Store.mySkills();
+    const mine = Store.mySkills(), title = ["Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY."];
+    if (!AX.jobs.length) return render(head(...title) + `<div class="card"><h2>No job listings yet</h2>
+      <p>Listings will appear here. Until then, choose the role you want and follow its career roadmap, step by step.</p>
+      <div class="row"><a class="btn" href="#/ai?tab=road">Career roadmaps</a><a class="btn ghost" href="#/academy">Go to the Academy</a></div></div>`);
     const countries = [...new Set(AX.jobs.map(j => j.country))].sort(), specs = [...new Set(AX.jobs.map(j => j.spec))].sort();
     const f = { text:"", country:"", spec:"", type:"", level:"", remote:false, sort:mine.length ? "match" : "new" };
-    render(head("Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY.") + `
-      <div class="notice small">Sample listings with fictional companies, to show how matching works. The live portal will aggregate jobs from authorised job APIs.</div>
+    render(head(...title) + `
       ${mine.length ? `<div class="card" style="margin-bottom:1rem"><b>Your skills used for matching:</b> ${mine.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>`
         : `<div class="notice">Finish courses or run the <a href="#/ai">CV Analyzer</a> to get AI job matching.</div>`}
       <div class="filters">
@@ -2244,8 +2246,7 @@ ${news.length ? `<section class="section">
           <div class="tags"><span class="tag">${j.type}</span><span class="tag">${j.level}</span>${j.remote?`<span class="tag free">Remote</span>`:""}<span class="tag">${esc(j.spec)}</span></div>
           <div>${j.skills.map(s => `<span class="skill-chip ${mine.length && !mine.includes(s) ? 'miss' : ''}">${esc(s)}</span>`).join("")}</div>
           <button class="ghost small" style="margin-top:.6rem" data-j="${j.id}">View details</button>
-          <div class="small muted" id="d-${j.id}" hidden style="margin-top:.5rem">Sample listing: the live portal links to the employer's application page.
-            ${j.skills.filter(s => !mine.includes(s)).length ? `To strengthen your application, study: ${AX.courses.filter(c => c.skills.some(s => j.skills.includes(s) && !mine.includes(s))).map(c => `<a href="#/course/${c.id}">${esc(c.title)}</a>`).join(", ")}.` : "You have every listed skill."}</div>
+          <div class="small muted" id="d-${j.id}" hidden style="margin-top:.5rem">${j.skills.filter(s => !mine.includes(s)).length ? `To strengthen your application, study: ${AX.courses.filter(c => c.skills.some(s => j.skills.includes(s) && !mine.includes(s))).map(c => `<a href="#/course/${c.id}">${esc(c.title)}</a>`).join(", ")}.` : "You have every listed skill."}</div>
         </div>`).join("") || `<p class="muted">No jobs match these filters.</p>`;
       document.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { const d = document.getElementById("d-" + b.dataset.j); d.hidden = !d.hidden; });
     };

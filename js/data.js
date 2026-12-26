@@ -18,28 +18,12 @@ AX.levels = {
 };
 
 /* News articles come from the server (/api/news): written in the admin site, sent by automation tools or imported
-   from feeds. The sample articles are in server/news_seed.json. */
+   from feeds.  */
 AX.news = [];
 
-/* Fictional sample job listings. */
-AX.jobs = [
-  { id:"j1", title:"Automotive Embedded Software Engineer", company:"Voltera Systems (sample)", country:"Germany", city:"Stuttgart", remote:false, type:"Full-time", level:"Entry", spec:"Embedded Software", skills:["C","Embedded C","AUTOSAR","CAN"] },
-  { id:"j2", title:"ADAS Validation Engineer", company:"SensoDrive (sample)", country:"France", city:"Paris", remote:false, type:"Full-time", level:"Mid", spec:"ADAS", skills:["ADAS","Testing","Python","CANoe"] },
-  { id:"j3", title:"CAN Network Engineer", company:"Netcar Engineering (sample)", country:"Morocco", city:"Casablanca", remote:false, type:"Full-time", level:"Entry", spec:"Networks", skills:["CAN","LIN","CANoe","Diagnostics"] },
-  { id:"j4", title:"Functional Safety Engineer (ISO 26262)", company:"SafeMotion (sample)", country:"Germany", city:"Munich", remote:true, type:"Full-time", level:"Senior", spec:"Functional Safety", skills:["ISO 26262","Functional safety","FMEA","HARA"] },
-  { id:"j5", title:"AUTOSAR Classic Developer", company:"Corestack Automotive (sample)", country:"India", city:"Bengaluru", remote:false, type:"Full-time", level:"Mid", spec:"AUTOSAR", skills:["AUTOSAR","Embedded C","RTE","CAN"] },
-  { id:"j6", title:"EV Battery Systems Engineer", company:"Cellpath Mobility (sample)", country:"United States", city:"Detroit", remote:false, type:"Full-time", level:"Mid", spec:"Electric Vehicles", skills:["EV","Battery management","BMS","High voltage"] },
-  { id:"j7", title:"Diagnostics Engineer (UDS)", company:"Tracecode (sample)", country:"United Kingdom", city:"Coventry", remote:true, type:"Full-time", level:"Entry", spec:"Diagnostics", skills:["UDS","OBD-II","Diagnostics","CAN"] },
-  { id:"j8", title:"Automotive Cybersecurity Engineer", company:"Shieldline (sample)", country:"Canada", city:"Toronto", remote:true, type:"Full-time", level:"Mid", spec:"Cybersecurity", skills:["Cybersecurity","ISO 21434","CAN","Automotive Ethernet"] },
-  { id:"j9", title:"Graduate Programme — Vehicle Systems", company:"Northgate Motors (sample)", country:"United Kingdom", city:"Birmingham", remote:false, type:"Graduate", level:"Entry", spec:"System Engineering", skills:["Vehicle systems","Automotive basics","E/E architecture"] },
-  { id:"j10", title:"Internship — HIL Test Automation", company:"Benchworks (sample)", country:"Germany", city:"Wolfsburg", remote:false, type:"Internship", level:"Entry", spec:"Testing", skills:["Python","Testing","HIL"] },
-  { id:"j11", title:"Vehicle System Architect", company:"Axion Auto (sample)", country:"Japan", city:"Nagoya", remote:false, type:"Full-time", level:"Senior", spec:"System Engineering", skills:["E/E architecture","System architecture","Automotive Ethernet","ISO 26262"] },
-  { id:"j12", title:"Mechanical Design Engineer — Chassis", company:"Framewise (sample)", country:"China", city:"Shanghai", remote:false, type:"Full-time", level:"Mid", spec:"Mechanical", skills:["CAD","Chassis","Vehicle systems"] },
-  { id:"j13", title:"Automotive Project Manager", company:"Leadlane (sample)", country:"France", city:"Lyon", remote:true, type:"Full-time", level:"Senior", spec:"Project Management", skills:["Automotive SPICE","Vehicle systems"] },
-  { id:"j14", title:"Internship — Automotive Software", company:"Atlas Auto Tech (sample)", country:"Morocco", city:"Tangier", remote:false, type:"Internship", level:"Entry", spec:"Embedded Software", skills:["C","Python","Git"] },
-  { id:"j15", title:"Perception Engineer (Camera)", company:"Opticore (sample)", country:"United States", city:"Remote", remote:true, type:"Full-time", level:"Mid", spec:"ADAS", skills:["ADAS","Camera","Python","C++","Perception"] },
-  { id:"j16", title:"Junior Validation Engineer — Powertrain", company:"Torquelab (sample)", country:"India", city:"Pune", remote:false, type:"Full-time", level:"Entry", spec:"Testing", skills:["Powertrain","Testing","CANoe"] }
-];
+/* Job listings: none yet (the invented samples were removed). One listing:
+   { id, title, company, country, city, remote, type: Full-time|Internship|Graduate, level: Entry|Mid|Senior, spec, skills:[…] } */
+AX.jobs = [];
 
 /* Career paths: target roles with a step-by-step roadmap tied to courses. */
 AX.roles = [
