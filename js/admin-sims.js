@@ -39,6 +39,24 @@ window.AdminSims = (function(){
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
+  /* The HTML files of every simulator, as they were uploaded: <address>/<address>.<language>.html in one ZIP file. */
+  async function zipAll(sims, button){
+    const want = sims.flatMap(s => s.langs.map(l => ({ s, l }))), files = [], label = button.textContent;
+    button.disabled = true;
+    try {
+      for (let i = 0; i < want.length; i += 6){   // a few at a time
+        button.textContent = A().t("Preparing… {0} of {1}", i, want.length);
+        files.push(...await Promise.all(want.slice(i, i + 6).map(async ({ s, l }) => {
+          const r = await fetch(`/api/admin/sims?raw=${encodeURIComponent(s.id)}&lang=${l}`, { credentials:"same-origin" });
+          if (!r.ok) throw new Error(A().t("The file of “{0}” could not be read. Please try again.", s.title));
+          return { name:`autolaxy-simulators/${s.id}/${s.id}.${l}.html`, data:new Uint8Array(await r.arrayBuffer()) };
+        })));
+      }
+      AXlist.save(await AXlist.zip(files), "autolaxy-simulators.zip");
+    } catch(e){ toast(e.message); }
+    button.disabled = false; button.textContent = label;
+  }
+
   /* ================================================================ list */
   async function list(){
     A().setTitle("Simulators");
@@ -56,12 +74,13 @@ window.AdminSims = (function(){
       const asked = s => { const x = A().approval("sim", s.id); return x && x.state === "pending"; };
       el.innerHTML = `
         <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:1rem">
-          <p class="muted" style="margin:0;max-width:48rem">Visitors see the published simulators in this order, in their language when the simulator has a file for it (otherwise the English file).</p>
-          <div class="row"><a class="btn ghost" href="/assets/simulator-starter.html" download="simulator-starter.html">⬇ Starter HTML file</a><a class="btn" href="#/sim/new">＋ New simulator</a></div>
+          <p class="muted" style="margin:0">Visitors see the published simulators in this order, in their language when there is a file for it (otherwise in English).</p>
+          <div class="row">${sims.some(s => s.langs.length) ? `<button type="button" class="ghost" id="smZip">⬇ Download all (ZIP)</button>` : ""}<a class="btn" href="#/sim/new">＋ New simulator</a></div>
         </div>
+        <div class="al-bar" id="smFind"></div>
         <div class="card" style="padding:.4rem">${n ? `<div class="table-wrap"><table>
           <tr>${admin ? "<th>Order</th>" : ""}<th>Simulator</th><th>HTML files</th><th>Access</th><th>Status</th><th>Updated</th><th></th></tr>
-          ${sims.map((s, i) => `<tr>
+          ${sims.map((s, i) => `<tr data-row>
             ${admin ? `<td style="white-space:nowrap"><button type="button" class="ghost small" data-mv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
               <button type="button" class="ghost small" data-mv="${i}" data-d="1" ${i < n - 1 ? "" : "disabled"} aria-label="Move down">↓</button></td>` : ""}
             <td><b translate="no">${esc(s.icon)} ${esc(s.title)}</b><div class="small muted mono">#/sim/${esc(s.id)}</div></td>
@@ -79,6 +98,12 @@ window.AdminSims = (function(){
           <p class="small muted">The simulators AUTOLAXY started with, that you deleted. Add one again, with its files in the four languages, at the end of the list.</p>
           <div class="row"><select id="smRestore" aria-label="Original simulator to add again">${data.originals.map(r => `<option value="${esc(r.id)}">${esc(r.icon)} ${esc(r.title)}</option>`).join("")}</select>
             <button type="button" id="smRestoreBtn">Add it again</button></div></div>` : ""}`;
+      AXlist.finder($("smFind"), { key:"sims", label:"Search the simulators", none:"No simulator matches these filters.", rows:[...el.querySelectorAll("[data-row]")], items:sims,
+        text:s => [s.title, s.id, s.desc, ...Object.values(s.texts || {}).map(t => t.title)].join(" "),
+        menus:[{ id:"access", label:"Access", all:"Free and Premium", options:[["free", "Free"], ["premium", "Premium"]], is:(s, v) => !!s.free === (v === "free") },
+          { id:"status", label:"Status", all:"Every status", options:[["on", "Published"], ["off", "Hidden"]], is:(s, v) => !!s.published === (v === "on") },
+          AXlist.language((s, l) => !!s.files[l])] });
+      if ($("smZip")) $("smZip").onclick = e => zipAll(sims, e.currentTarget);
       el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
         const ids = sims.map(s => s.id), i = +b.dataset.mv, j = i + +b.dataset.d;
         [ids[i], ids[j]] = [ids[j], ids[i]];

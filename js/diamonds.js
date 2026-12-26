@@ -15,7 +15,7 @@ window.AXDiamonds = (function(){
   const gem = (cls = "") => `<svg class="gem ${cls}" viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><path opacity=".78" d="M6.5 3.5 2 9.2h5.8z"/><path opacity=".5" d="M6.5 3.5h5.5L7.8 9.2z"/>`
     + `<path opacity=".95" d="M12 3.5 7.8 9.2h8.4z"/><path opacity=".6" d="M12 3.5h5.5l-1.3 5.7z"/><path opacity=".82" d="M17.5 3.5 22 9.2h-5.8z"/><path opacity=".6" d="M2 9.2h5.8L12 21z"/><path d="M7.8 9.2h8.4L12 21z"/><path opacity=".7" d="M22 9.2h-5.8L12 21z"/></g></svg>`;
   const KIND = { daily:"Daily visit", start:"Course started", streak:"Streak bonus", lesson:"Lesson completed", quiz:"Quiz passed", course:"Course completed", news:"Article read and understood",
-    post:"Useful post in the community", reply:"Thoughtful answer", answer:"Accepted answer", votes:"Upvotes from other members", weekly:"Weekly challenge", achievement:"Achievement",
+    post:"Useful post in the community", reply:"Thoughtful answer", answer:"Accepted answer", votes:"Upvotes from other members", weekly:"Weekly challenge", challenge:"Challenge passed", achievement:"Achievement",
     ad:"Rewarded ad", admin:"From the AUTOLAXY team", take:"Correction by the AUTOLAXY team", buy:"Unlocked", back:"Reward taken back" };
   /* A text of an admin (store item, challenge…) in the visitor's language, else in English. */
   const loc = (x, key = "title") => ((x.texts || {})[window.I18N ? I18N.lang : "en"] || {})[key] || x[key] || "";
@@ -111,7 +111,7 @@ window.AXDiamonds = (function(){
   const SPARKS = `<span class="gm-sparks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`;
   function show(got, extra = ""){
     (got || []).filter(Boolean).forEach((g, i) => setTimeout(() => {
-      const big = g.kind === "weekly" || g.kind === "achievement";
+      const big = g.kind === "weekly" || g.kind === "challenge" || g.kind === "achievement";
       if (!g.amount && !big){   // a limit: said once a day
         try { if (localStorage.getItem("ax_gemlim") === today()) return; localStorage.setItem("ax_gemlim", today()); } catch(e){}
         return note(`<span class="gm-nic">${gem()}</span><span class="gm-ntx"><b>${esc(T("Diamond limit reached"))}</b><span>${esc(T("You earned as much as you can for now. Your progress still counts."))}</span></span>`, "limit", 6000);

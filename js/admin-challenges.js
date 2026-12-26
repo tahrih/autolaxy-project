@@ -8,7 +8,7 @@ window.AdminChallenges = (function(){
   const $ = i => document.getElementById(i);
   const API = "/api/admin/challenges";
   const LANGS = [["en", "English", "🇬🇧"], ["es", "Español", "🇪🇸"], ["fr", "Français", "🇫🇷"], ["de", "Deutsch", "🇩🇪"]];
-  const MAX = { title:80, desc:240, questions:50 };   // also in server/challenges.py
+  const MAX = { title:80, desc:240, questions:50, gems:10000 }, GEMS = 25;   // also in server/challenges.py
   const ICONS = ["🏆", "🥇", "⚡", "🔋", "🔌", "🛰️", "📡", "🚗", "🏎️", "🚙", "⚙️", "🔧", "🧰", "🩺", "🧠", "🛡️", "🛞", "📟", "🚦", "🌡️", "💡", "📊", "🧭", "🔒", "🤖", "🎯", "🚀", "⭐"];
   const copyOf = o => JSON.parse(JSON.stringify(o));
   const blankQ = () => ({ q:"", options:["", "", "", ""], a:0, why:"" });
@@ -35,16 +35,17 @@ window.AdminChallenges = (function(){
       const asked = c => { const x = A().approval("challenge", c.id); return x && x.state === "pending"; };
       el.innerHTML = `
         <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:1rem">
-          <p class="muted" style="margin:0;max-width:48rem">Members see the published challenges in this order, in their language when you wrote that version (otherwise in English).</p>
+          <p class="muted" style="margin:0">Members see the published challenges in this order, in their language when you wrote that version (otherwise in English).</p>
           <a class="btn" href="#/challenge/new">＋ New challenge</a></div>
+        <div class="al-bar" id="chFind"></div>
         <div class="card" style="padding:.4rem">${n ? `<div class="table-wrap"><table class="ch-table">
-          <tr>${admin ? "<th>Order</th>" : ""}<th>Challenge</th><th>Languages</th><th>Questions</th><th>Time</th><th>Pass mark</th><th>Badges earned</th><th>Status</th><th></th></tr>
-          ${all.map((c, i) => `<tr>
+          <tr>${admin ? "<th>Order</th>" : ""}<th>Challenge</th><th>Languages</th><th>Questions</th><th>Time</th><th>Pass mark</th><th>Reward</th><th>Badges earned</th><th>Status</th><th></th></tr>
+          ${all.map((c, i) => `<tr data-row>
             ${admin ? `<td style="white-space:nowrap"><button type="button" class="ghost small" data-mv="${i}" data-d="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button>
               <button type="button" class="ghost small" data-mv="${i}" data-d="1" ${i < n - 1 ? "" : "disabled"} aria-label="Move down">↓</button></td>` : ""}
             <td><div class="ch-cell">${AXBadge.medal(c)}<b translate="no">${esc(title(c))}</b></div></td>
             <td style="white-space:nowrap" translate="no">${LANGS.filter(([l]) => c.versions[l]).map(([l]) => `<span class="tag">${l.toUpperCase()}</span>`).join(" ")}</td>
-            <td>${first(c).questions.length}</td><td>${c.minutes} min</td><td>${c.pass}%</td><td>${c.earned}</td>
+            <td>${first(c).questions.length}</td><td style="white-space:nowrap">${c.minutes} min</td><td>${c.pass}%</td><td translate="no" style="white-space:nowrap">💎 ${c.gems}</td><td>${c.earned}</td>
             <td>${flow.tag("challenge", c.id, c.published)}</td>
             <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/challenge/${esc(c.id)}" target="_blank" rel="noopener">View ↗</a>
               <a class="btn small" href="#/challenge/${esc(c.id)}">${flow.canChange(c.published) ? "Edit" : "Open"}</a>
@@ -53,6 +54,10 @@ window.AdminChallenges = (function(){
               ${flow.canChange(c.published) ? `<button type="button" class="ghost small danger-text" data-del="${esc(c.id)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
           : `<p class="muted" style="padding:1rem">There is no challenge yet.</p>`}</div>`;
       const of = id => all.find(c => c.id === id);
+      AXlist.finder($("chFind"), { key:"challenges", label:"Search the challenges", none:"No challenge matches these filters.", rows:[...el.querySelectorAll("[data-row]")], items:all,
+        text:c => [c.id, ...Object.values(c.versions).map(v => v.title + " " + v.desc)].join(" "),
+        menus:[{ id:"status", label:"Status", all:"Every status", options:[["on", "Published"], ["off", "Draft"]], is:(c, v) => !!c.published === (v === "on") },
+          AXlist.language((c, l) => !!c.versions[l])] });
       el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
         const ids = all.map(c => c.id), i = +b.dataset.mv, j = i + +b.dataset.d;
         [ids[i], ids[j]] = [ids[j], ids[i]];
@@ -83,7 +88,7 @@ window.AdminChallenges = (function(){
     // every question shows four answer fields
     const open = c => { c = copyOf(c); Object.values(c.versions).forEach(v => v.questions.forEach(q => { while (q.options.length < 4) q.options.push(""); })); return c; };
     let c, dirty = false, lang = "en";
-    if (id === "new") c = { id:"", icon:"🏆", color:"teal", minutes:5, pass:70, published:false, versions:{ en:blankV() } };
+    if (id === "new") c = { id:"", icon:"🏆", color:"teal", minutes:5, pass:70, gems:GEMS, published:false, versions:{ en:blankV() } };
     else {
       c = all.find(x => x.id === id);
       if (!c){ A().render(A().head("Challenge not found", `<a href="#/challenges">Back to the challenges</a>`)); return; }
@@ -190,6 +195,9 @@ window.AdminChallenges = (function(){
       box.innerHTML = `<fieldset class="ch-set" ${mine() ? "" : "disabled"}><h2 class="sm-h">Rules</h2>
         <div class="ch-rules"><label>Time, in minutes<input type="number" id="chMin" min="1" max="120" value="${c.minutes}"></label>
           <label>Right answers needed, in %<input type="number" id="chPass" min="1" max="100" value="${c.pass}"></label></div>
+        <h2 class="sm-h">Reward</h2>
+        <label>Diamonds for passing the challenge<input type="number" id="chGems" min="1" max="${MAX.gems}" value="${c.gems}"></label>
+        <p class="small muted">Each member gets them once, at the first pass. They have 3 attempts a day; the ranking counts the challenges completed, then the attempts, then the time.</p>
         <h2 class="sm-h">Badge</h2>
         <label class="ch-emo">Emoji<input id="chIcon" class="sm-icon" value="${esc(c.icon)}" maxlength="16"></label>
         <div class="sm-icons" role="group" aria-label="Pick an emoji">${ICONS.map(i => `<button type="button" class="ghost small" data-ic="${i}" aria-label="${i}">${i}</button>`).join("")}</div>
@@ -202,7 +210,7 @@ window.AdminChallenges = (function(){
         box.querySelectorAll("[data-col]").forEach(b => { const on = b.dataset.col === c.color; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }); };
       const look = () => { touch(); mark(); preview(); };
       const num = (el, k) => { el.oninput = () => { const n = parseInt(el.value, 10); if (n >= +el.min && n <= +el.max){ c[k] = n; touch(); } }; el.onchange = () => { el.value = c[k]; }; };   // out of range: the last good value
-      num($("chMin"), "minutes"); num($("chPass"), "pass");
+      num($("chMin"), "minutes"); num($("chPass"), "pass"); num($("chGems"), "gems");
       $("chIcon").oninput = e => { c.icon = e.target.value.trim() || "🏆"; look(); };
       box.querySelectorAll("[data-ic]").forEach(b => b.onclick = () => { c.icon = $("chIcon").value = b.dataset.ic; look(); });
       box.querySelectorAll("[data-col]").forEach(b => b.onclick = () => { c.color = b.dataset.col; look(); });

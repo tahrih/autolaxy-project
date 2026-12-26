@@ -467,7 +467,15 @@ class Handler(SimpleHTTPRequestHandler):
             cfg = diamonds.config()
             return self.send_json({"sims": [{**x, "gems": diamonds.price("sim", x, cfg) if cfg["on"] else 0} for x in sims.public_list(self.can_edit("sims"))]})
         if path == "/api/challenges":   # members only, like the Challenges page (those who write them also get the drafts)
-            return self.send_json({"challenges": challenges.public_list(self.can_edit("challenges")) if self.registered() else []})
+            email = self.registered()
+            return self.send_json({"challenges": challenges.public_list(self.can_edit("challenges")) if email else [], "mine": challenges.mine(email) if email else {},
+                                   "team": bool(email and self.can_edit("challenges"))})
+        if path == "/api/challenges/board":   # ?id= : the ranking of one challenge, else of all of them
+            email = self.registered()
+            if not email:
+                return self.send_json({"error": "Sign in first."}, 401)
+            team = {ds._hash(e) for e, r in roles.all_roles().items() if r.get("role") == "editor"} | {ds._hash(e) for e in self.admin_emails()}
+            return self.send_json(challenges.ranking(email, self.query().get("id", "")[:80], team | diamonds.not_listed()))
         m = re.fullmatch(r"/api/news/([\w-]{1,80})/comments", path)
         if m:  # comments of a published article (anyone can read them)
             if self.guarded(news.public_get, m.group(1)) is Ellipsis:
@@ -689,15 +697,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "Signed in with another account."}, 409)
             ds.save_state(email, body, lambda: self.premium(email))
             if body.get("reset"):   # starts again from zero: the challenge badges too (certificates stay)
-                challenges.forget(email)
+                challenges.forget(email, reset=True)
             return self.send_json({"state": self.state(email)})
-        if path == "/api/challenge":   # {id, lang, picks}: graded here, so a badge can only come from a real pass
+        if path in ("/api/challenge", "/api/challenge/start"):   # start {id, lang}, then {id, run, picks}: the clock and the answers stay here
             if not self.registered():
                 return self.send_json({"error": "Finish creating your account first."}, 403)
             if self.limited("challenge", email):
                 return
-            r = g(challenges.grade, email, body.get("id"), str(body.get("lang", "en")), body.get("picks"), self.can_edit("challenges"))
-            return None if r is Ellipsis else self.send_json({**r, "earned": challenges.badges_for(email)})
+            team = self.can_edit("challenges")
+            if path.endswith("start"):
+                r = g(challenges.start, email, body.get("id"), str(body.get("lang", "en")), team)
+                return None if r is Ellipsis else self.send_json(r)
+            r = g(challenges.grade, email, body.get("id"), str(body.get("run") or ""), body.get("picks"), team)
+            if r is Ellipsis:
+                return
+            if r["pass"] and not team:   # those who write challenges know the answers: no Diamonds. Paid once (its key), also when this is sent again
+                c = challenges.get(str(body.get("id")))
+                r.update(diamonds.challenge(email, c["id"], challenges.title_of(c), challenges.gems(c)))
+            return self.send_json({**r, "team": team, "earned": challenges.badges_for(email)})
         if path.startswith("/api/diamonds/"):
             return self.diamonds_post(path[len("/api/diamonds/"):], email, body)
         if path.startswith("/api/order/"):
