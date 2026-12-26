@@ -1650,6 +1650,7 @@ window.AX_TR = {
 "1 question": ["1 pregunta", "1 question", "1 Frage"],
 "Ready for the final exam?": ["¿Listo para el examen final?", "Prêt pour l’examen final ?", "Bereit für die Abschlussprüfung?"],
 "Course pages": ["Páginas de cursos", "Pages de cours", "Kursseiten"],
+"Job pages": ["Páginas de empleos", "Pages d’offres", "Job-Seiten"],
 "News pages": ["Páginas de noticias", "Pages d’actualités", "News-Seiten"],
 "Next": ["Siguiente", "Suivant", "Weiter"],
 "Share:": ["Compartir:", "Partager :", "Teilen:"],
