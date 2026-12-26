@@ -49,3 +49,14 @@ __pycache__/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# only on this computer: files the app's code does not use
+# (uploads: added in the admin site; online they are in Supabase's storage)
+/uploads/
+/archive/builtin-courses.js
+/archive/courses-more.js
+/.claude/skills/
+/skills-lock.json
+/public/file.svg
+/public/globe.svg
+/public/window.svg
