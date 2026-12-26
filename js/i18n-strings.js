@@ -679,7 +679,8 @@ window.AX_TR = {
 /* ---------------------------------------------------------------- jobs */
 "Automotive Jobs & Careers": ["Empleo y carreras en automoción", "Emplois et carrières automobiles", "Jobs & Karriere in der Automobilbranche"],
 "Engineering roles worldwide, matched to the skills you build on AUTOLAXY.": ["Puestos de ingeniería en todo el mundo, según las habilidades que desarrollas en AUTOLAXY.", "Des postes d’ingénieur dans le monde entier, adaptés aux compétences acquises sur AUTOLAXY.", "Ingenieursstellen weltweit, passend zu den Fähigkeiten, die du auf AUTOLAXY aufbaust."],
-"Sample listings with fictional companies, to show how matching works. The live portal will aggregate jobs from authorised job APIs.": ["Ofertas de ejemplo (en inglés) con empresas ficticias, para mostrar cómo funciona la coincidencia. El portal real reunirá empleos de API de empleo autorizadas.", "Offres d’exemple (en anglais) avec des entreprises fictives, pour montrer le fonctionnement de la correspondance. Le vrai portail agrégera des offres issues d’API d’emploi autorisées.", "Beispielanzeigen (auf Englisch) mit fiktiven Firmen, um das Matching zu zeigen. Das echte Portal wird Stellen aus autorisierten Job-APIs bündeln."],
+"No job listings yet": ["Todavía no hay ofertas de empleo", "Pas encore d’offres d’emploi", "Noch keine Stellenangebote"],
+"Listings will appear here. Until then, choose the role you want and follow its career roadmap, step by step.": ["Las ofertas aparecerán aquí. Mientras tanto, elige el puesto que quieres y sigue su ruta profesional, paso a paso.", "Les offres apparaîtront ici. En attendant, choisissez le métier que vous voulez et suivez son parcours de carrière, étape par étape.", "Die Angebote erscheinen hier. Wähle bis dahin deine Wunschrolle und folge ihrem Karriereplan, Schritt für Schritt."],
 "Finish courses or run the": ["Termina cursos o usa el", "Terminez des cours ou utilisez l’", "Schließe Kurse ab oder nutze die"],
 "to get AI job matching.": ["para obtener coincidencias de empleo con IA.", "pour obtenir des offres adaptées par l’IA.", "für KI-Job-Matching."],
 "Search title or skill": ["Buscar puesto o habilidad", "Rechercher un poste ou une compétence", "Titel oder Fähigkeit suchen"],
@@ -716,7 +717,7 @@ window.AX_TR = {
 "Best match": ["Mejor coincidencia", "Meilleure correspondance", "Beste Übereinstimmung"],
 "Default order": ["Orden predeterminado", "Ordre par défaut", "Standardreihenfolge"],
 "View details": ["Ver detalles", "Voir les détails", "Details ansehen"],
-"Sample listing: the live portal links to the employer's application page. To strengthen your application, study:": ["Oferta de ejemplo: el portal real enlaza con la página de solicitud del empleador. Para reforzar tu candidatura, estudia:", "Offre d’exemple : le vrai portail renvoie vers la page de candidature de l’employeur. Pour renforcer votre candidature, étudiez :", "Beispielanzeige: Das echte Portal verlinkt auf die Bewerbungsseite des Arbeitgebers. Um deine Bewerbung zu stärken, lerne:"],
+"To strengthen your application, study:": ["Para reforzar tu candidatura, estudia:", "Pour renforcer votre candidature, étudiez :", "Um deine Bewerbung zu stärken, lerne:"],
 "No job matches these filters.": ["Ningún empleo coincide con estos filtros.", "Aucun emploi ne correspond à ces filtres.", "Kein Job passt zu diesen Filtern."],
 "{0}% match": ["{0}% de coincidencia", "{0}% de correspondance", "{0}% Übereinstimmung"],
 
