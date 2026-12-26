@@ -198,6 +198,18 @@ check("the unlock opens the course", cs["prem-c"]["versions"]["en"]["chapters"][
 s1, s2 = gem("dan", "cv")[0], gem("bob", "cv")[0]
 check("the CV evaluation only for its owner", (s1, s2) == (200, 403), (s1, s2))
 check("/api/me tells what is unlocked", call("dan", "GET", "/api/me")[1]["diamonds"]["courses"] == ["prem-c"])
+had = bal("dan")
+s, r = gem("dan", "cv/pay", {"id": "try-00001"})
+check("a CV analysis costs 5, each time", s == 200 and r["paid"] == 5 and gem("dan", "cv/pay", {"id": "try-00002"})[1]["paid"] == 5 and bal("dan") == had - 10, r)
+with ThreadPoolExecutor(6) as ex:
+    list(ex.map(lambda _: gem("dan", "cv/pay", {"id": "try-00003"}), range(6)))
+check("the same try sent again is paid once", bal("dan") == had - 15)
+s, r = gem("eve", "cv/pay", {"id": "try-00001"})
+check("too few Diamonds: no analysis, nothing taken", (s == 400 and "enough" in r["error"]) if bal("eve") < 5 else r["paid"] == 5, r)
+check("nothing with full access, wrong ids refused, visitors not", gem("boss", "cv/pay", {"id": "try-00001"})[1]["paid"] == 0 and gem("dan", "cv/pay", {"id": "x"})[0] == 400 and gem(None, "cv/pay", {"id": "try-00009"})[0] == 401)
+check("only an admin sets its price; 0 = free", admin({"save": "prices", "value": {"course": 500, "sim": 70, "cv": 0}})[0] == 200 and gem("dan", "cv/pay", {"id": "try-00004"})[1]["paid"] == 0)
+admin({"save": "prices", "value": {"course": 500, "sim": 70, "cv": 5}})
+admin({"adjust": {"email": "dan@example.com", "amount": 15, "reason": "Test"}})
 course = next(c for c in ds.courses() if c["id"] == "prem-c")
 dm.rename("course", "prem-c", "prem-new")
 check("a course with a new address stays unlocked", dm.unlocked("dan@example.com")["course"]({**course, "id": "prem-new"}) and not dm.unlocked("dan@example.com")["course"](course))

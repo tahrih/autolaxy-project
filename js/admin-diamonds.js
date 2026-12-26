@@ -86,7 +86,7 @@ window.AdminDiamonds = (function(){
           <td style="text-align:right"><a class="btn ghost small" href="#/${k}/${encodeURIComponent(x.id)}">Edit</a></td></tr>`;
       const rows = [...meta.things.course.map(x => row("course", x)), ...meta.things.sim.map(x => row("sim", x))].join("");
       box.innerHTML = `<section class="card"><h2>Premium courses and simulators</h2><p class="muted small">Every published Premium course and simulator is in the store by itself. Give each one its price here or in its editor; empty = the standard price. Members keep what they unlocked, also when the price changes.</p>
-          <div class="form-grid">${nfield("prices.course", "Standard price of a Premium course", 1)}${nfield("prices.sim", "Standard price of a Premium simulator", 1)}</div>
+          <div class="form-grid">${nfield("prices.course", "Standard price of a Premium course", 1)}${nfield("prices.sim", "Standard price of a Premium simulator", 1)}${nfield("prices.cv", "Price of each CV analysis", 0, 100000, "0 = free")}</div>
           ${rows ? `<div class="table-wrap"><table class="dm-rw"><tr><th>Name</th><th>Kind</th><th>Price in Diamonds</th><th></th></tr>${rows}</table></div>` : `<p class="muted">No Premium course or simulator is published yet.</p>`}</section>
         <h2>More to unlock</h2>` + items("store", x => `<span>${SELLS[x.kind]}</span> · ${gems(x.price)}`, (x, p) => `
         <div class="form-grid">${select(`${p}.kind`, "What it unlocks", meta.kinds.map(k => [k, SELLS[k]]))}${nfield(`${p}.price`, "Price in Diamonds", 1)}${nfield(`${p}.days`, "Open for (days)", 0, 3650, "0 = for good")}</div>
