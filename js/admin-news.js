@@ -307,9 +307,13 @@ window.AdminNews = (function(){
             : a.origin === "feed" ? `<div class="notice small" style="margin-top:0">Imported from the feed “${esc(a.via)}”.</div>` : ""}
           <input class="ce-lesson-title" id="arT" value="${esc(a.title)}" maxlength="200" placeholder="Title of the article" aria-label="Title">
           <div id="rteHost"></div>
+          <details class="ar-check" id="arCheck" ${(a.quiz || []).length ? "open" : ""}><summary><b>💎 <span>Knowledge check</span></b> <span class="small muted" id="arCheckN"></span></summary>
+            <p class="small muted">Up to 5 questions under the article. A member who answers all of them correctly earns the Diamonds of an article, once. Without questions the article gives nothing. Write them in the language of the article.</p>
+            <div id="arQs"></div><button type="button" class="ghost small" id="arQAdd">＋ Add a question</button></details>
         </section>
         <aside class="nw-side">
-          <div class="card"><h2 class="nw-h">Publishing</h2>
+          <div class="card"><div class="item-top"><h2 class="nw-h">Publishing</h2>
+              <button type="button" class="ghost small danger-text" id="arDel" aria-label="Delete this article" title="Delete this article" ${origId ? "" : "hidden"}>Delete</button></div>
             <label>Date<input type="date" id="arDate" value="${esc(a.date)}"></label>
             <p class="small muted" id="arWhen" style="margin:.2rem 0 .6rem"></p>
             <label>Address<input id="arId" value="${esc(a.id)}" maxlength="80" placeholder="filled in from the title"></label>
@@ -331,11 +335,25 @@ window.AdminNews = (function(){
             <label>Author <span class="muted small">(optional)</span><input id="arAuthor" value="${esc(a.author)}" maxlength="80"></label>
             <label>Source <span class="muted small">(optional: an article from elsewhere)</span><input id="arSrcN" value="${esc(a.source.name)}" maxlength="80" placeholder="Name, e.g. Euro NCAP"></label>
             <input id="arSrcU" value="${esc(a.source.url)}" maxlength="1000" placeholder="https://… address of the original" aria-label="Address of the original article" style="margin-top:.4rem"></div>
-          <button type="button" class="ghost small danger-text" id="arDel" ${origId ? "" : "hidden"}>Delete this article</button>
         </aside>
       </div>`);
 
     const touch = () => { dirty = true; status(); };
+    /* the questions of the knowledge check (a.quiz; server/diamonds.py pays, the answers never leave the server) */
+    a.quiz = a.quiz || [];
+    function questions(){
+      $("arQs").innerHTML = a.quiz.map((q, k) => `<div class="sub-edit"><div class="item-top"><b class="small">Question ${k + 1}</b><button type="button" class="ghost small del" data-qdel="${k}">Remove</button></div>
+          <input data-q="${k}" value="${esc(q.q)}" maxlength="300" placeholder="Question" aria-label="Question ${k + 1}"><fieldset class="opts"><legend class="small">Answers — select the correct one</legend>${[0, 1, 2, 3].map(o => `<div class="row" style="gap:.5rem;flex-wrap:nowrap">
+            <input type="radio" name="arA${k}" data-qa="${k}" value="${o}" ${q.a === o ? "checked" : ""} aria-label="Answer ${o + 1} is correct"><input data-qo="${k}:${o}" value="${esc(q.options[o] || "")}" maxlength="200" placeholder="Answer ${o + 1}${o > 1 ? " (optional)" : ""}"></div>`).join("")}</fieldset>
+          <input data-qw="${k}" value="${esc(q.why || "")}" maxlength="300" placeholder="Explanation shown after answering (optional)" aria-label="Explanation shown after answering (optional)"></div>`).join("");
+      $("arCheckN").textContent = a.quiz.length ? `${a.quiz.length} / 5` : ""; $("arQAdd").disabled = a.quiz.length >= 5;
+      const on = (sel, f) => $("arQs").querySelectorAll(sel).forEach(i => { i.oninput = i.onchange = () => { f(i); touch(); }; });
+      on("[data-q]", i => { a.quiz[+i.dataset.q].q = i.value; }); on("[data-qw]", i => { a.quiz[+i.dataset.qw].why = i.value; }); on("[data-qa]", i => { a.quiz[+i.dataset.qa].a = +i.value; });
+      on("[data-qo]", i => { const [k, o] = i.dataset.qo.split(":"); a.quiz[k].options[o] = i.value; });
+      $("arQs").querySelectorAll("[data-qdel]").forEach(b => { b.onclick = () => { a.quiz.splice(+b.dataset.qdel, 1); touch(); questions(); }; });
+    }
+    $("arQAdd").onclick = () => { a.quiz.push({ q:"", options:["", "", "", ""], a:0, why:"" }); touch(); questions(); $("arQs").lastElementChild.querySelector("input").focus(); };
+    questions();
     function status(){
       $("arTitle").textContent = a.title.trim() || (origId ? "Article" : "New article");
       const [k, t] = state(a);
@@ -402,7 +420,7 @@ window.AdminNews = (function(){
       try {
         const r = await A().api("POST", "/api/admin/news", { article:{ ...a, status:want, source:a.source.name || a.source.url ? a.source : null }, originalId:origId });
         const html = a.html;
-        a = { ...r.article, source:r.article.source || { name:"", url:"" } };
+        a = { ...r.article, source:r.article.source || { name:"", url:"" }, quiz:r.article.quiz || [] }; questions();
         origId = a.id; idTouched = true; dirty = false; saved = { status:a.status, date:a.date };
         history.replaceState(null, "", "#/article/" + origId); guard();
         if (a.html !== html){ ed.destroy(); ed = AXRich.editor($("rteHost"), a.html, { upload: A().upload }); ed.onChange(touch); }

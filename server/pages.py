@@ -19,6 +19,7 @@ import time
 from html.parser import HTMLParser
 
 import datastore as ds
+import plans
 import social
 
 INDEX = os.path.join(ds.ROOT, "index.html")
@@ -222,9 +223,11 @@ def _write(pages, removed=None, cols=None, menu=None):
 
 # The links of the platform in the top menu; the pages placed in the top menu are sorted together with them.
 NAV = [("academy", "Academy"), ("simulators", "Simulators"), ("news", "News"), ("community", "Community"),
-       ("ai", "AI Assistant"), ("jobs", "Jobs"), ("challenges", "Challenges"), ("pricing", "Pricing")]
+       ("ai", "AI Assistant"), ("jobs", "Jobs"), ("challenges", "Challenges"),
+       ("diamonds", "Rewards & Diamonds"), ("pricing", "Pricing")]
+NAV = [x for x in NAV if plans.SELLING or x[0] != "pricing"]
 NAV_LABEL = {"#" + k: t for k, t in NAV}
-MEMBERS_ONLY = {"#academy", "#simulators", "#community", "#ai", "#jobs", "#challenges"}   # marked data-members: shown to everyone, members-only pages (js/app.js GUEST_PAGES)
+MEMBERS_ONLY = {"#academy", "#simulators", "#community", "#ai", "#jobs", "#challenges", "#diamonds"}   # marked data-members: shown to everyone, members-only pages (js/app.js GUEST_PAGES)
 
 
 def menu_order(pages=None):
@@ -433,6 +436,8 @@ def _fill(text, pages, current=None):
         if items:
             cols += (f'<div><h2 translate="no" data-l="{esc(json.dumps(c["names"], ensure_ascii=False))}">{esc(c["names"]["en"])}</h2>'
                      f'<ul>{items}</ul></div>')
+    if not plans.SELLING:
+        text = re.sub(r'<li><a href="/?#/pricing">Pricing</a></li>', "", text)
     text = text.replace("<!--PAGES:top-->", top).replace("<!--PAGES:footer-->", cols).replace("<!--SOCIAL-->", social.footer_html())
     return text.replace("<!--YEAR-->", str(time.localtime().tm_year))
 
@@ -468,7 +473,7 @@ def shell(head, main, lang="en", main_class="wrap", nav=None):
     if nav:
         top = top.replace(f'<a href="/#/{nav[1:]}">', f'<a href="/#/{nav[1:]}" class="active" aria-current="page">', 1)
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("visit", "diamonds", "notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{esc(lang)}">
 <head>
@@ -523,7 +528,7 @@ def render(pid, drafts=False):
     v = p["versions"][first]
     plain = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", v["html"]))).strip()
     ver = re.search(r"i18n\.js\?v=(\w+)", idx).group(1)
-    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
+    scripts = "\n".join(f'<script src="/js/{s}.js?v={ver}"></script>' for s in ("visit", "diamonds", "notify", "usermenu", "richtext", "pages"))   # i18n: in <head> (copied from index.html)
     return f"""<!DOCTYPE html>
 <html lang="{first}">
 <head>

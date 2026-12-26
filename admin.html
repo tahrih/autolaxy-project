@@ -5,38 +5,55 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Admin — AUTOLAXY</title>
-<link rel="icon" href="/assets/favicon.ico?v=189" sizes="any"><link rel="icon" type="image/png" href="/assets/favicon.png?v=189"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=189">
+<link rel="icon" href="/assets/favicon.ico?v=212" sizes="any"><link rel="icon" type="image/png" href="/assets/favicon.png?v=212"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=212">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=189">
-<link rel="stylesheet" href="css/admin.css?v=189">
-<script src="js/theme.js?v=189"></script>
-<script src="js/i18n-strings.js?v=189"></script>
-<script src="js/i18n-admin.js?v=189"></script>
-<script src="js/i18n.js?v=189"></script>
+<link rel="stylesheet" href="css/style.css?v=212">
+<link rel="stylesheet" href="css/admin.css?v=212">
+<link rel="stylesheet" href="css/diamonds.css?v=212">
+<script src="js/theme.js?v=212"></script>
+<script src="js/i18n-strings.js?v=212"></script>
+<script src="js/i18n-admin.js?v=212"></script>
+<script src="js/i18n.js?v=212"></script>
 </head>
 <body class="admin-body">
 <div class="adm-layout">
   <aside class="adm-side" aria-label="Admin navigation">
     <div class="adm-top"><a class="adm-brand" href="#/dashboard"><img src="assets/logo.jpg" alt="" width="34" height="34"><span>AUTOLAXY<small>Admin</small></span></a>
-      <span class="nt-wrap" id="ntWrap" hidden><button type="button" class="theme-btn nt-btn" id="ntBtn" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-controls="ntPanel"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 1.8H4.4z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/></svg><span class="nt-badge" id="ntBadge" hidden></span></button><div class="nt-panel" id="ntPanel" role="region" aria-label="Notifications" hidden></div></span></div>
+      <span class="nt-wrap" id="ntWrap" hidden><button type="button" class="theme-btn nt-btn" id="ntBtn" aria-label="Notifications" title="Notifications" aria-expanded="false" aria-controls="ntPanel"><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 1.8H4.4z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/></svg><span class="nt-badge" id="ntBadge" hidden></span></button><div class="nt-panel" id="ntPanel" role="region" aria-label="Notifications" hidden></div></span>
+      <button type="button" class="small adm-menu" id="admMenu" aria-expanded="false" aria-controls="admNav">Menu</button></div>
     <nav class="adm-nav" id="admNav">
-      <a href="#/dashboard" data-nav="dashboard"><span aria-hidden="true">📊</span> Dashboard</a>
-      <a href="#/approvals" data-nav="approvals"><span aria-hidden="true">✅</span> Approvals <span class="tag warn" id="apNew" hidden></span></a>
-      <a href="#/requests" data-nav="requests" hidden><span aria-hidden="true">📨</span> My requests <span class="tag bad" id="rqNew" hidden></span></a>
-      <a href="#/users" data-nav="users"><span aria-hidden="true">👥</span> Users &amp; access</a>
-      <a href="#/courses" data-nav="courses"><span aria-hidden="true">🎓</span> Courses</a>
-      <a href="#/news" data-nav="news"><span aria-hidden="true">📰</span> News</a>
-      <a href="#/community" data-nav="community"><span aria-hidden="true">🌍</span> Community <span class="tag warn" id="cmNew" hidden></span></a>
-      <a href="#/sims" data-nav="sims"><span aria-hidden="true">🖥️</span> Simulators</a>
-      <a href="#/challenges" data-nav="challenges"><span aria-hidden="true">🏆</span> Challenges</a>
-      <a href="#/learning" data-nav="learning"><span aria-hidden="true">📈</span> Learner progress</a>
-      <a href="#/coupons" data-nav="coupons"><span aria-hidden="true">🏷️</span> Coupons</a>
-      <a href="#/pages" data-nav="pages"><span aria-hidden="true">📄</span> Pages</a>
-      <a href="#/social" data-nav="social"><span aria-hidden="true">🔗</span> Social media</a>
-      <a href="#/messages" data-nav="messages"><span aria-hidden="true">✉️</span> Contact messages <span class="tag free" id="msgNew" hidden></span></a>
+      <div class="adm-group">
+        <a href="#/dashboard" data-nav="dashboard"><span aria-hidden="true">📊</span> Dashboard</a>
+        <a href="#/approvals" data-nav="approvals"><span aria-hidden="true">✅</span> Approvals <span class="tag warn" id="apNew" hidden></span></a>
+        <a href="#/requests" data-nav="requests" hidden><span aria-hidden="true">📨</span> My requests <span class="tag bad" id="rqNew" hidden></span></a>
+      </div>
+      <div class="adm-group" role="group" aria-labelledby="ngLearning"><button type="button" class="adm-gt" id="ngLearning" aria-expanded="true" aria-controls="nlLearning"><span>Learning</span><span class="adm-dot"><span class="sr-only">New</span></span><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="adm-gl" id="nlLearning">
+        <a href="#/courses" data-nav="courses"><span aria-hidden="true">🎓</span> Courses</a>
+        <a href="#/sims" data-nav="sims"><span aria-hidden="true">🖥️</span> Simulators</a>
+        <a href="#/challenges" data-nav="challenges"><span aria-hidden="true">🏆</span> Challenges</a>
+        <a href="#/learning" data-nav="learning"><span aria-hidden="true">📈</span> Learner progress</a>
+        <a href="#/reviews" data-nav="reviews"><span aria-hidden="true">⭐</span> Reviews</a>
+      </div></div>
+      <div class="adm-group" role="group" aria-labelledby="ngMembers"><button type="button" class="adm-gt" id="ngMembers" aria-expanded="true" aria-controls="nlMembers"><span>Members</span><span class="adm-dot"><span class="sr-only">New</span></span><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="adm-gl" id="nlMembers">
+        <a href="#/users" data-nav="users"><span aria-hidden="true">👥</span> Users &amp; access</a>
+        <a href="#/plans" data-nav="plans"><span aria-hidden="true">💳</span> Plans <span class="tag warn" id="plNew15" hidden></span></a>
+        <a href="#/diamonds" data-nav="diamonds"><span aria-hidden="true">💎</span> Diamonds <span class="tag warn" id="gmNew" hidden></span></a>
+        <a href="#/community" data-nav="community"><span aria-hidden="true">🌍</span> Community <span class="tag warn" id="cmNew" hidden></span></a>
+        <a href="#/messages" data-nav="messages"><span aria-hidden="true">✉️</span> Contact messages <span class="tag free" id="msgNew" hidden></span></a>
+        <a href="#/coupons" data-nav="coupons"><span aria-hidden="true">🏷️</span> Coupons</a>
+      </div></div>
+      <div class="adm-group" role="group" aria-labelledby="ngWebsite"><button type="button" class="adm-gt" id="ngWebsite" aria-expanded="true" aria-controls="nlWebsite"><span>Website</span><span class="adm-dot"><span class="sr-only">New</span></span><svg class="ax-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="adm-gl" id="nlWebsite">
+        <a href="#/news" data-nav="news"><span aria-hidden="true">📰</span> News</a>
+        <a href="#/pages" data-nav="pages"><span aria-hidden="true">📄</span> Pages</a>
+        <a href="#/social" data-nav="social"><span aria-hidden="true">🔗</span> Social media</a>
+      </div></div>
     </nav>
+    <script>   /* the groups as this browser left them, before anything is drawn (js/admin-app.js opens and closes them) */
+    (function(){ var s = {}; try { s = JSON.parse(localStorage.getItem("ax_adm_open")) || {}; } catch(e){}
+      document.querySelectorAll("#admNav .adm-gt").forEach(function(b){ if (!s[b.id]){ b.parentNode.classList.add("shut"); b.setAttribute("aria-expanded", "false"); } }); })();
+    </script>
     <div class="adm-side-foot">
       <div class="adm-prefs"><a href="/" target="_blank" rel="noopener" class="btn ghost small adm-open" title="Open the platform in a new tab">Platform ↗</a><span class="lang-menu up" data-lang-sel></span><button type="button" class="theme-btn" data-theme-toggle></button></div>
       <div class="small muted" id="admWho" translate="no"></div>
@@ -46,17 +63,23 @@
   <main class="adm-main" id="app"></main>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="js/data.js?v=189"></script>
-<script src="js/richtext.js?v=189"></script>
-<script src="js/certificate.js?v=189"></script>
-<script src="js/badge.js?v=189"></script>
-<script src="js/admin.js?v=189"></script>
-<script src="js/admin-news.js?v=189"></script>
-<script src="js/admin-sims.js?v=189"></script>
-<script src="js/admin-challenges.js?v=189"></script>
-<script src="js/admin-community.js?v=189"></script>
-<script src="js/admin-social.js?v=189"></script>
-<script src="js/admin-app.js?v=189"></script>
-<script src="js/notify.js?v=189"></script>
+<script src="js/data.js?v=212"></script>
+<script src="js/richtext.js?v=212"></script>
+<script src="js/certificate.js?v=212"></script>
+<script src="js/badge.js?v=212"></script>
+<script src="js/diamonds.js?v=212"></script>
+<script src="js/admin.js?v=212"></script>
+<script src="js/admin-viz.js?v=212"></script>
+<script src="js/admin-dashboard.js?v=212"></script>
+<script src="js/admin-plans.js?v=212"></script>
+<script src="js/admin-diamonds.js?v=212"></script>
+<script src="js/admin-news.js?v=212"></script>
+<script src="js/admin-sims.js?v=212"></script>
+<script src="js/admin-challenges.js?v=212"></script>
+<script src="js/admin-community.js?v=212"></script>
+<script src="js/admin-social.js?v=212"></script>
+<script src="js/admin-reviews.js?v=212"></script>
+<script src="js/admin-app.js?v=212"></script>
+<script src="js/notify.js?v=212"></script>
 </body>
 </html>

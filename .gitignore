@@ -32,6 +32,7 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -39,8 +40,23 @@ yarn-error.log*
 # AUTOLAXY: secrets and members' personal data
 /server/config.json
 /data/
+# made by scripts/vercel-build.mjs
+/public/css/
+/public/js/
+/public/assets/
 __pycache__/
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# only on this computer: files the app's code does not use
+# (uploads: added in the admin site; online they are in Supabase's storage)
+/uploads/
+/archive/builtin-courses.js
+/archive/courses-more.js
+/.claude/skills/
+/skills-lock.json
+/public/file.svg
+/public/globe.svg
+/public/window.svg

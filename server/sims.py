@@ -1,7 +1,7 @@
 """Simulators (the Simulators page of the platform), edited in the admin site (admin.html#/sims).
 
 Every simulator is made of HTML files, one per language (en, es, fr, de), that the admin uploads and can download.
-A simulator: {id, icon, title, desc, intro, texts: {es|fr|de: {title, desc, intro}}, free, published, height, image,
+A simulator: {id, icon, title, desc, intro, texts: {es|fr|de: {title, desc, intro}}, free, gems (price in Diamonds of a Premium one, 0 = the standard price), published, height, image,
 files: {lang: {v, size} | {seed}}, updated}
 - title (name), desc (the cards) and intro (above the simulator) are the English texts; texts holds the other languages
   (an empty field shows the English text).
@@ -28,7 +28,6 @@ import datastore as ds
 SEED = os.path.join(ds.ROOT, "server", "sims_seed.json")
 SEED_DIR = os.path.join(ds.ROOT, "server", "sims_seed")
 FRAME_JS = os.path.join(ds.ROOT, "js", "sim-frame.js")   # put into every file that is shown (with_frame)
-FILE_DIR = os.path.join(ds.DATA_DIR, "sims")
 ID_RE = re.compile(r"[a-z0-9-]{2,40}")
 LANGS = ("en", "es", "fr", "de")
 OTHER = LANGS[1:]                    # English is the main text (title, desc, intro)
@@ -52,33 +51,40 @@ def _seed():
     return out
 
 
-def _path(sid, lang):
-    return os.path.join(FILE_DIR, f"{sid}.{lang}.html")
+def _name(sid, lang):
+    """The data file of an uploaded simulator."""
+    return f"sims/{sid}.{lang}.html"
+
+
+def _seed_path(f, lang):
+    return os.path.join(SEED_DIR, f"{f['seed']}.{lang}.html")
 
 
 def _file(s, lang):
-    """The file of one language of a simulator, or None."""
+    """Is there a file of this language for a simulator?"""
     f = (s.get("files") or {}).get(lang)
     if not f:
-        return None
-    p = os.path.join(SEED_DIR, f"{f['seed']}.{lang}.html") if f.get("seed") else _path(s["id"], lang)
-    return p if os.path.exists(p) else None
+        return False
+    return os.path.exists(_seed_path(f, lang)) if f.get("seed") else ds.exists(_name(s["id"], lang))
 
 
 def _version(s, lang):
     f = s["files"][lang]
     if f.get("seed"):
-        p = _file(s, lang)
-        return int(os.path.getmtime(p) * 1000) if p else 0
+        return int(os.path.getmtime(_seed_path(f, lang)) * 1000) if _file(s, lang) else 0
     return f.get("v", 0)
 
 
 def _size(s, lang):
     f = s["files"][lang]
     if f.get("seed"):
-        p = _file(s, lang)
-        return os.path.getsize(p) if p else 0
+        return os.path.getsize(_seed_path(f, lang)) if _file(s, lang) else 0
     return f.get("size", 0)
+
+
+def _move(a, b):
+    ds.write_text(b, ds.read_text(a))
+    ds.write_text(a, None)
 
 
 def _migrate(d):
@@ -87,7 +93,7 @@ def _migrate(d):
     seed = {s["id"]: s for s in _seed()}
     sims = []
     for s in d.get("sims", []):
-        old = s.get("file") and os.path.exists(os.path.join(FILE_DIR, s["id"] + ".html"))
+        old = s.get("file") and ds.exists(f"sims/{s['id']}.html")
         n = {k: s.get(k) for k in ("id", "icon", "title", "desc", "intro", "free", "published", "height", "image", "updated")}
         n["texts"], n["files"] = s.get("texts") or {}, {}
         o = seed.get(s.get("engine") or "")
@@ -97,7 +103,7 @@ def _migrate(d):
                 if l not in n["texts"] and all(s.get(k) == o[k] for k in ("title", "desc", "intro")) and l in o["texts"]:
                     n["texts"][l] = o["texts"][l]
         if old and (s.get("content") == "html" or not o):
-            os.replace(os.path.join(FILE_DIR, s["id"] + ".html"), _path(s["id"], "en"))
+            _move(f"sims/{s['id']}.html", _name(s["id"], "en"))
             n["files"]["en"] = {"v": s.get("file"), "size": s.get("size", 0)}
         sims.append(n)
     return {"version": 2, "sims": sims, "seeded": sorted({s["id"] for s in sims if s["id"] in seed} | set(d.get("removed", [])))}
@@ -131,7 +137,7 @@ def _langs(s):
 
 def _public(s):
     langs = _langs(s)
-    out = {k: s.get(k) for k in ("id", "icon", "title", "desc", "intro", "texts", "free", "published", "height", "image")}
+    out = {k: s.get(k) for k in ("id", "icon", "title", "desc", "intro", "texts", "free", "gems", "published", "height", "image")}
     out["langs"] = langs
     out["src"] = f"/sims/{s['id']}.html?v={max([_version(s, l) for l in langs] or [0])}"
     return out
@@ -205,14 +211,13 @@ def save(b, original_id=None):
             height = 0
         s = {"id": sid, "icon": ds.clean_str(b.get("icon"), 16) or "🧪", "title": title,
              "desc": ds.clean_str(b.get("desc"), MAX_DESC), "intro": ds.clean_str(b.get("intro"), MAX_INTRO),
-             "texts": _texts(b.get("texts")), "free": bool(b.get("free")), "published": bool(b.get("published")),
+             "texts": _texts(b.get("texts")), "free": bool(b.get("free")), "gems": 0 if b.get("free") else ds.gem_price(b), "published": bool(b.get("published")),
              "height": 0 if height <= 0 else max(MIN_H, min(MAX_H, height)), "image": image,
              "files": (old or {}).get("files", {}), "updated": int(time.time())}
         if old and old["id"] != sid:   # new address: its uploaded files move with it
-            os.makedirs(FILE_DIR, exist_ok=True)
             for l, f in s["files"].items():
-                if not f.get("seed") and os.path.exists(_path(old["id"], l)):
-                    os.replace(_path(old["id"], l), _path(sid, l))
+                if not f.get("seed") and ds.exists(_name(old["id"], l)):
+                    _move(_name(old["id"], l), _name(sid, l))
         if old:
             sims[sims.index(old)] = s
         else:
@@ -229,8 +234,8 @@ def save_file(sid, lang, text):
         s = _find(d, sid)
         if text is None:
             f = s["files"].pop(lang, None)
-            if f and not f.get("seed") and os.path.exists(_path(sid, lang)):
-                os.remove(_path(sid, lang))
+            if f and not f.get("seed"):
+                ds.write_text(_name(sid, lang), None)
             if not any(_file(s, l) for l in LANGS):
                 s["published"] = False   # nothing left to show
         else:
@@ -241,11 +246,8 @@ def save_file(sid, lang, text):
                 raise ValueError(f"The HTML file can be at most {MAX_HTML // (1024 * 1024)} MB.")
             if not HTML_HINT.search(text[:200000]):
                 raise ValueError("This file does not look like an HTML page.")
-            os.makedirs(FILE_DIR, exist_ok=True)
-            tmp = _path(sid, lang) + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, _path(sid, lang))
+            ds.check_online_size(data)
+            ds.write_text(_name(sid, lang), text)
             s["files"][lang] = {"v": int(time.time() * 1000), "size": len(data)}
         s["updated"] = int(time.time())
         return _write(d)
@@ -278,8 +280,8 @@ def delete(sid):
         s = _find(d, sid)
         d["sims"].remove(s)
         for l, f in s.get("files", {}).items():
-            if not f.get("seed") and os.path.exists(_path(sid, l)):
-                os.remove(_path(sid, l))
+            if not f.get("seed"):
+                ds.write_text(_name(sid, l), None)
         return _write(d)
 
 
@@ -306,11 +308,13 @@ def pick_lang(s, lang):
 def raw_file(sid, lang):
     """The HTML file of one language as it was uploaded (for downloading), or None."""
     s = get(sid)
-    p = _file(s, lang) if s and lang in LANGS else None
-    if not p:
+    if not s or lang not in LANGS or not _file(s, lang):
         return None
-    with open(p, "rb") as f:
-        return f.read()
+    f = s["files"][lang]
+    if not f.get("seed"):
+        return ds.read_text(_name(sid, lang)).encode("utf-8")
+    with open(_seed_path(f, lang), "rb") as h:
+        return h.read()
 
 
 def page(s, lang, theme, file_lang=None):

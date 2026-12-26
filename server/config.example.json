@@ -3,10 +3,5 @@
   "host": "127.0.0.1",
   "port": 8000,
   "admins": [],
-  "supabase": {
-    "url": "",
-    "anon_key": "",
-    "service_role_key": ""
-  },
   "behind_proxy": false
 }

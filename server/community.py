@@ -37,6 +37,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
+import cloud
 import datastore as ds
 import roles
 
@@ -274,7 +275,7 @@ def ban_of(d, email):
 def _can_write(d, email):
     if ban_of(d, email):
         raise PermissionError("You cannot post in the community at the moment.")
-    ds._author(email)   # raises when the member never finished creating their account
+    ds._member(email)   # raises when the member never finished creating their account
 
 
 # ---------------------------------------------------------------- reputation
@@ -331,30 +332,15 @@ def _visible(t, me, admin):
 
 # ---------------------------------------------------------------- who is shown as the author
 # Posts and answers of the staff (admins, and editors: server/roles.py) are signed by the team, without a name ("team",
-# stored when written, and checked live for older ones). A member signs with their username (their name when they have
-# none) or, if they chose it, as an anonymous member ("anon"; their answers in their own anonymous discussion too).
+# stored when written, and checked live for older ones). A member signs with their username, never with their
+# full name (ds.public_name), or, if they chose it, as an anonymous member ("anon"; their answers in their own anonymous discussion too).
 # Admins still see who wrote them (realName). Reputation counts either way, but these posts are not on the member's page.
-_cache = {}
-
-
-def _cached(name, fn):
-    """users.json / roles.json read once per change: they are needed for every post shown."""
-    try:
-        m = os.stat(ds._path(name)).st_mtime_ns
-    except OSError:
-        m = 0
-    c = _cache.get((ds.DATA_DIR, name))
-    if not c or c[0] != m:
-        c = _cache[(ds.DATA_DIR, name)] = (m, fn(ds.read(name, {})))
-    return c[1]
-
-
-def _usernames():
-    return _cached("users.json", lambda u: {e: x.get("username") or "" for e, x in u.items() if isinstance(x, dict)})
+def _editor_set(r):
+    return {e for e, x in r.items() if isinstance(x, dict) and x.get("role") == "editor"}
 
 
 def _editors():
-    return _cached("roles.json", lambda r: {e for e, x in r.items() if isinstance(x, dict) and x.get("role") == "editor"})
+    return ds.cached("roles.json", _editor_set)
 
 
 def _staff(email, admins=()):
@@ -372,7 +358,7 @@ def _shown(p, admins=()):
         return TEAM, True, False
     if p.get("anon"):
         return ANON, False, True
-    return (_usernames().get(p.get("email")) or p.get("author") or ""), False, False
+    return (ds.public_name(p["email"]) if p.get("email") else p.get("author") or ""), False, False
 
 
 def _person(p, rep, admins, admin=False):
@@ -382,7 +368,7 @@ def _person(p, rep, admins, admin=False):
     out = {"author": name, "ah": "" if team or anon else _h(p.get("email")), "rep": pts, "level": "" if team or anon else level(pts),
            "team": team, "anon": anon}
     if admin and (team or anon) and p.get("email"):   # moderation: the admins know who wrote it
-        out["realName"] = p.get("author", "")
+        out["realName"] = ds._display_name(p["email"])
     return out
 
 
@@ -422,7 +408,7 @@ def overview(me, admin, admins):
             k = p.get("email") or "n:" + p["author"]
             names.setdefault(k, p)
     top = sorted(((k, v) for k, v in rep.items() if k in names and not _staff(k if "@" in k else "", admins)), key=lambda kv: -kv[1])[:5]
-    shown = lambda k: (_usernames().get(k) or ds._display_name(k)) if "@" in k else names[k]["author"]
+    shown = lambda k: ds.public_name(k) if "@" in k else names[k]["author"]
     my = None
     if me:
         b = ban_of(d, me)
@@ -547,7 +533,7 @@ def member(h, me, admin, admins):
     posts = [_summary(t, me, admin, rep, admins) for t in sorted(d["threads"], key=lambda t: -t["t"])
              if (named(t) or me == email) and t.get("email") == email and t["status"] == "published"
              and (me == email or _readable(next((x for x in d["spaces"] if x["id"] == t["space"]), {"id": ANN}), me, admin))][:20]
-    return {"name": u.get("username") or u.get("name") or email.split("@")[0], "h": h, "rep": pts, "level": level(pts), "team": _staff(email, admins),
+    return {"name": ds.public_name(email), "h": h, "rep": pts, "level": level(pts), "team": _staff(email, admins),
             "joined": time.strftime("%Y-%m-%d", time.gmtime(u.get("first_seen") or time.time())), "role": u.get("role", ""),
             "country": u.get("country", ""), "threads": len(posts), "replies": replies, "accepted": accepted, "spaces": spaces,
             "posts": posts, "muted": bool(admin and ban_of(d, email))}
@@ -603,7 +589,7 @@ def _follow(t, email):
 
 def _actor(email, anon=False):
     """(name, hashed e-mail) of who votes or accepts, for a notification, named as the community shows them."""
-    name = TEAM if _staff(email) else ANON if anon else (_usernames().get(email) or ds._display_name(email))
+    name = TEAM if _staff(email) else ANON if anon else ds.public_name(email)
     return (name, _h(email))
 
 
@@ -825,7 +811,7 @@ def join(email, body):
             raise PermissionError("This community is closed: nothing new can be posted in it.")
         if s["id"] == ANN:
             raise PermissionError("Every member belongs to News & Announcements.")
-        ds._author(email)
+        ds._member(email)
         h = _h(email)
         m = s.setdefault("members", [])
         m.remove(h) if h in m else m.append(h)
@@ -864,7 +850,7 @@ def report(email, body, admins):
         raise ValueError("Choose why you report this post.")
     with ds.lock:
         d = _data()
-        ds._author(email)
+        ds._member(email)
         t = _thread(d, str(body.get("thread") or ""))
         _check_read(d, t, email, email in admins)
         rid = str(body.get("reply") or "")
@@ -1000,7 +986,10 @@ def announce(kind, ref, event, names, descs=None, by="", who=None, items=None):
         d["threads"].insert(0, t)
         _save(d)
     # reading every member's learner state can take a moment: the admin does not wait for it
-    threading.Thread(target=_tell_all, args=(t["id"], kind, event, names, by, who), daemon=True).start()
+    if cloud.ON:   # there, nothing runs any more once the answer is sent
+        _tell_all(t["id"], kind, event, names, by, who)
+    else:
+        threading.Thread(target=_tell_all, args=(t["id"], kind, event, names, by, who), daemon=True).start()
     return t["id"]
 
 

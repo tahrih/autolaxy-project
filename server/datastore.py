@@ -9,19 +9,21 @@ import secrets
 import threading
 import time
 import unicodedata
-from collections import Counter, defaultdict
+import zlib
 from datetime import datetime, timezone
+
+import cloud
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
-lock = threading.RLock()
+lock = cloud.lock if cloud.ON else threading.RLock()   # around every "read, change, write"; online it is in the database
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 LEVELS = ("Beginner", "Intermediate", "Advanced")
 EVENTS = {"page_view", "course_open", "lesson_done", "quiz", "exam_pass", "sim_open", "ai_question",
-          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share"}
+          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share", "plan_choose", "search", "gem_unlock"}
 
 
 def _path(name):
@@ -44,36 +46,86 @@ def _free(action):
         time.sleep(wait)
 
 
-def read(name, default):
+def read_text(name):
+    """The text of a data file, or None when there is none."""
+    if cloud.ON:
+        return cloud.read_text(name)
+
     def load():
-        with open(_path(name), encoding="utf-8") as f:
+        with open(_path(name), encoding="utf-8", newline="") as f:
             return f.read()
     try:
-        return json.loads(_free(load))
-    except (OSError, ValueError):
+        return _free(load)
+    except OSError:
+        return None
+
+
+def write_text(name, text):
+    """Replaces a data file as a whole (text None: deletes it)."""
+    if cloud.ON:
+        return cloud.write_text(name, text)
+
+    def save():
+        if text is None:
+            if os.path.exists(_path(name)):
+                os.remove(_path(name))
+            return
+        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
+        tmp = _path(name) + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, _path(name))
+    _free(save)
+    _changes[name] = _changes.get(name, 0) + 1
+
+
+_changes = {}   # name -> how often this server wrote it: two changes in the same instant have the same file time
+
+
+def stamp(name):
+    """Changes whenever the file changes."""
+    if cloud.ON:
+        return cloud.stamp(name)
+    n = _changes.get(name, 0)
+    try:
+        return os.stat(_path(name)).st_mtime_ns, n
+    except OSError:
+        return 0, n
+
+
+def exists(name):
+    return cloud.exists(name) if cloud.ON else os.path.exists(_path(name))
+
+
+def new_request():
+    """server.py, at the start of each request."""
+    if cloud.ON:
+        cloud.new_request()
+
+
+def read(name, default):
+    try:
+        text = read_text(name)
+        return default if text is None else json.loads(text)
+    except ValueError:
         return default
 
 
 def write(name, obj):
-    text = json.dumps(obj, indent=1, ensure_ascii=False)
-
-    def save():
-        os.makedirs(os.path.dirname(_path(name)), exist_ok=True)
-        tmp = _path(name) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, _path(name))
-    _free(save)
+    write_text(name, json.dumps(obj, indent=1, ensure_ascii=False))
 
 
 def clean_str(v, n=200):
-    return str(v if v is not None else "").strip()[:n]
+    return str(v if v is not None else "").replace("\x00", "").strip()[:n]
 
 
 # ---------------------------------------------------------------- users
 def touch_user(user, force=False):
     """Record a signed-in user; refresh last_seen at most every 10 minutes."""
     now = int(time.time())
+    seen = None if force else read("users.json", {}).get(user["email"])
+    if seen and now - seen.get("last_seen", 0) < 600:
+        return   # most requests: nothing to write
     with lock:
         users = read("users.json", {})
         u = users.get(user["email"])
@@ -262,13 +314,29 @@ def _sid_hash(sid):
     return hashlib.sha256(sid.encode()).hexdigest()  # only a hash of the cookie value is stored
 
 
-def load_sessions():
-    now = time.time()
-    return {k: v for k, v in read("sessions.json", {}).items() if v.get("exp", 0) > now}
+def _sessions(d):
+    return d
 
 
-def save_sessions(sessions):
-    write("sessions.json", sessions)
+def session(key):
+    """The open session with this key (_sid_hash): {"user", "exp"}, or None."""
+    s = cached("sessions.json", _sessions).get(key)
+    return s if s and s.get("exp", 0) > time.time() else None
+
+
+def set_session(key, value=None):
+    """Opens a session, or ends it (value None)."""
+    with lock:
+        now = time.time()
+        d = {k: v for k, v in read("sessions.json", {}).items() if v.get("exp", 0) > now and k != key}
+        if value:
+            d[key] = value
+        write("sessions.json", d)
+
+
+def drop_sessions(email):
+    with lock:
+        write("sessions.json", {k: v for k, v in read("sessions.json", {}).items() if v["user"]["email"] != email})
 
 
 # ---------------------------------------------------------------- access (list + coupon grants)
@@ -288,9 +356,19 @@ def grant_until(email):
     return g.get("until") if g else None   # 0 = forever
 
 
+PLANS_FILE = "plans.json"   # the plans the admins entered (server/plans.py)
+
+
+def plan_active(rec, now=None):
+    return bool(rec) and (rec["until"] == 0 or rec["until"] > (now or time.time()))
+
+
 def access_info(email, admins):
     if email in admins:
         return {"fullAccess": True, "source": "admin", "until": None}
+    rec = read(PLANS_FILE, {}).get("plans", {}).get(email)
+    if plan_active(rec):   # first: the member and the admins see the plan and its end, also with a coupon or full access
+        return {"fullAccess": True, "source": "plan", "plan": rec["plan"], "until": rec["until"] or None}
     if email in access_list():
         return {"fullAccess": True, "source": "list", "until": None}
     until = grant_until(email)
@@ -418,33 +496,81 @@ def _html_bytes(data):
     return text.encode("utf-8")
 
 
+def _type(data):
+    """png, jpg, gif, webp or pdf, from the first bytes of a file, or None."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), "pdf" if data.startswith(b"%PDF-") else None)
+
+
+def _new_name(ext):
+    return f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
+
+
+def check_online_size(data):
+    """Vercel refuses answers above 4.5 MB: an HTML file is sent compressed, and must fit then."""
+    if cloud.ON and len(data) > cloud.MAX_BODY and len(zlib.compress(data, 5)) > cloud.MAX_BODY - 200000:
+        raise ValueError("This HTML file is too large for the online site. Make the pictures in it smaller, or upload them on their own.")
+
+
 def save_upload(data, html=False):
     """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name.
     html=True (admins' lesson editor only): an HTML file, served in a sandbox (server.py send_upload_html)."""
-    ext = None
     if html:
         data, ext = _html_bytes(data), "html"
-    if not ext:
-        ext = next((e for sig, e in IMAGE_TYPES if data.startswith(sig)), None)
-    if not ext and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        ext = "webp"
-    if not ext and data.startswith(b"%PDF-"):
-        ext = "pdf"
+        check_online_size(data)
+    else:
+        ext = _type(data)
     if not ext:
         if re.match(rb"\s*(\xef\xbb\xbf)?\s*<(!doctype|html|head|body)\b", data[:2000], re.I):
             raise ValueError("HTML files can be added to a lesson with the editor's HTML button.")
         raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
     if ext not in ("pdf", "html") and len(data) > MAX_IMAGE:
         raise ValueError("Images can be at most 8 MB.")
+    name = _new_name(ext)
+    if cloud.ON:
+        if html:
+            cloud.write_text("uploads/" + name, data.decode("utf-8"))
+        else:
+            cloud.put_file(name, data)
+        return "/uploads/" + name
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    name = f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(data)
     return "/uploads/" + name
 
 
+def sign_upload(size, mime):
+    """Online, a picture or PDF too large to go through the server: where the browser can put it ({put, name}), to be
+    checked by finish_upload. {} on a computer: the usual way."""
+    if not cloud.ON:
+        return {}
+    ext = next((e for e, m in cloud.MIME.items() if m == mime), None)
+    if not ext:
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    if not isinstance(size, int) or not 0 < size <= (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        raise ValueError("Images can be at most 8 MB, HTML files 10 MB, PDF files 25 MB.")
+    name = _new_name(ext)
+    return {"name": name, "put": cloud.sign_upload(name)}
+
+
+def finish_upload(name):
+    """The browser put the file there: it stays only when its bytes and size are right."""
+    if not cloud.ON or not re.fullmatch(r"\d+-[0-9a-f]{12}\.(png|jpg|gif|webp|pdf)", name or ""):
+        raise ValueError("The file did not arrive. Please try again.")
+    got, ext = cloud.file_start(name), name.rsplit(".", 1)[1]
+    if not got:
+        raise ValueError("The file did not arrive. Please try again.")
+    if _type(got[0]) != ext or got[1] > (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        cloud.delete_file(name)
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    return "/uploads/" + name
+
+
 def upload_html(name):
     """The text of an uploaded HTML file (name as in UPLOAD_HTML_RE), or None."""
+    if cloud.ON:
+        return cloud.read_text("uploads/" + name)
     try:
         with open(os.path.join(UPLOAD_DIR, name), "rb") as f:
             return f.read().decode("utf-8", errors="replace")
@@ -488,6 +614,17 @@ def courses(include_drafts=False):
     return cs if include_drafts else [c for c in cs if c.get("published")]
 
 
+def gem_price(b):
+    """The price in Diamonds typed in the editor of a Premium course or simulator; empty = 0 = the standard price."""
+    try:
+        n = int(b.get("gems") or 0)
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n <= 100000:
+        raise ValueError("Price in Diamonds: enter a whole number from 1 to 100000, or leave it empty for the standard price.")
+    return n
+
+
 def course_outlines(cs):
     """The courses as visitors who are not members get them (the cards of the home page): the same structure, without
     the lessons' text and with every quiz and exam question left empty (their number stays)."""
@@ -501,6 +638,21 @@ def course_outlines(cs):
                                                              for q in ch.get("quizzes", [])]}
                                                 for ch in v.get("chapters", [])]}
         out.append(c)
+    return out
+
+
+def locked_courses(cs, has):
+    """The courses as a member gets them: a Premium course they do not have (has(course) false) comes without the text of its
+    lessons, quizzes and exam after the first chapter, which is free to try. Their number stays."""
+    out = []
+    for orig in cs:
+        if not orig.get("premium") or has(orig):
+            out.append(orig)
+            continue
+        thin = course_outlines([orig])[0]
+        for lang, v in thin["versions"].items():
+            v["chapters"] = orig["versions"][lang].get("chapters", [])[:1] + v["chapters"][1:]
+        out.append({**thin, "locked": True})
     return out
 
 
@@ -625,6 +777,7 @@ def _clean_course(b):
     return {
         "id": "c-" + slug, "image": image, "category": clean_str(b.get("category"), 60) or "Automotive Fundamentals",
         "level": b.get("level") if b.get("level") in LEVELS else "Beginner", "premium": bool(b.get("premium")),
+        "gems": gem_price(b) if b.get("premium") else 0,   # its price in Diamonds, set by the admin (0: the standard price, server/diamonds.py)
         "hours": max(0.5, min(200.0, float(b.get("hours") or 1))), "icon": clean_str(b.get("icon"), 16) or "📘",
         "skills": _clean_skills(b.get("skills")),
         "published": publish, "versions": versions, "custom": True,
@@ -761,11 +914,17 @@ def delete_message(mid):
 def log_event(visitor, email, etype, props):
     if etype not in EVENTS or not re.match(r"^[A-Za-z0-9-]{8,64}$", visitor or ""):
         return False
+    if etype == "search":   # what people look for, never who looked for it
+        visitor, email = "search", None
     p = {}
     for k, v in list((props or {}).items())[:6]:
         k = clean_str(k, 20)
         p[k] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else clean_str(v, 80)
-    line = json.dumps({"t": int(time.time()), "v": visitor, "u": email, "e": etype, "p": p}, ensure_ascii=False)
+    event = {"t": int(time.time()), "v": visitor, "u": email, "e": etype, "p": p}
+    if cloud.ON:
+        cloud.add_events([event])
+        return True
+    line = json.dumps(event, ensure_ascii=False)
     with lock:
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(_path("events.jsonl"), "a", encoding="utf-8") as f:
@@ -774,6 +933,9 @@ def log_event(visitor, email, etype, props):
 
 
 def _events(since):
+    if cloud.ON:
+        yield from cloud.events(since)
+        return
     try:
         with open(_path("events.jsonl"), encoding="utf-8") as f:
             for line in f:
@@ -787,82 +949,11 @@ def _events(since):
         return
 
 
-def stats(days):
-    days = max(1, min(365, int(days)))
-    now = time.time()
-    start, prev_start = now - days * 86400, now - 2 * days * 86400
-    day_key = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
-
-    daily_v, daily_pv = defaultdict(set), Counter()
-    visitors, prev_visitors, views, prev_views = set(), set(), 0, 0
-    signed_in = set()
-    pages, courses_c, course_v, sims, specs, countries_j = Counter(), Counter(), defaultdict(set), Counter(), Counter(), Counter()
-    counts, shared, share_nets, share_titles = Counter(), Counter(), Counter(), {}
-    for e in _events(prev_start):
-        if e["t"] < start:
-            prev_visitors.add(e["v"])
-            prev_views += e["e"] == "page_view"
-            continue
-        visitors.add(e["v"])
-        daily_v[day_key(e["t"])].add(e["v"])
-        if e.get("u"):
-            signed_in.add(e["u"])
-        counts[e["e"]] += 1
-        p = e.get("p") or {}
-        if e["e"] == "page_view":
-            views += 1
-            daily_pv[day_key(e["t"])] += 1
-            path = re.sub(r"^/(lesson|quiz)/([\w-]+).*", r"/course/\2", p.get("path") or "/")
-            pages[path] += 1
-        elif e["e"] == "course_open":
-            courses_c[p.get("course")] += 1
-            course_v[p.get("course")].add(e["v"])
-        elif e["e"] == "sim_open":
-            sims[p.get("sim")] += 1
-        elif e["e"] == "news_share":   # share buttons of the news articles (js/pages.js)
-            shared[p.get("id")] += 1
-            share_nets[p.get("net")] += 1
-            if p.get("title"):
-                share_titles[p.get("id")] = p["title"]
-        elif e["e"] == "job_search":
-            if p.get("spec"):
-                specs[p["spec"]] += 1
-            if p.get("country"):
-                countries_j[p["country"]] += 1
-
-    series = []
-    for i in range(days - 1, -1, -1):
-        k = day_key(now - i * 86400)
-        series.append({"date": k, "visitors": len(daily_v.get(k, ())), "views": daily_pv.get(k, 0)})
-
-    users = read("users.json", {})
-    new_users = sum(1 for u in users.values() if (u.get("first_seen") or 0) >= start)
-    roles = Counter(u.get("role") for u in users.values() if u.get("role"))
-    levels = Counter(u.get("level") for u in users.values() if u.get("level"))
-    countries = Counter(u.get("country").strip().title() for u in users.values() if u.get("country"))
-    top = lambda c, n=8: [{"key": k, "count": v} for k, v in c.most_common(n) if k]
-    return {
-        "days": days,
-        "totals": {"visitors": len(visitors), "prevVisitors": len(prev_visitors), "views": views, "prevViews": prev_views,
-                   "signedIn": len(signed_in), "users": len(users), "newUsers": new_users,
-                   "aiQuestions": counts["ai_question"], "cvAnalyses": counts["cv_analyse"], "quizzes": counts["quiz"],
-                   "exams": counts["exam_pass"], "lessons": counts["lesson_done"], "challenges": counts["challenge"],
-                   "coupons": counts["coupon"], "posts": counts["post"], "shares": counts["news_share"]},
-        "series": series,
-        "pages": top(pages, 10),
-        "courses": [{"key": k, "count": v, "visitors": len(course_v[k])} for k, v in courses_c.most_common(10) if k],
-        "sims": top(sims), "shared": [{**r, "title": share_titles.get(r["key"], "")} for r in top(shared)],
-        "shareNets": top(share_nets), "jobSpecs": top(specs), "jobCountries": top(countries_j),
-        "roles": top(roles), "levels": top(levels), "countries": top(countries),
-    }
-
-
 # ---------------------------------------------------------------- learner state (progress, points, notes…), one file per member
 # The browser keeps a copy and sends it here; the server merges it with what other devices sent, so a member
 # finds the same progress on every device. Files: data/learners/<hash of e-mail>.json
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 KEY_RE = re.compile(r"^[\w@.:|-]{1,120}$")
-PLANS = ("free", "premium", "pro")
 
 
 def _hash(email, n=32):
@@ -924,7 +1015,7 @@ class TooSoon(Exception):
 
 def _blank_state():
     return {"points": 0, "progress": {}, "challenges": {}, "flags": {}, "notes": {}, "bookmarks": {},
-            "roadmap": None, "skills": [], "plan": "free", "updated": 0}
+            "roadmap": None, "skills": [], "updated": 0}
 
 
 def _clean_state(s):
@@ -973,7 +1064,6 @@ def _clean_state(s):
     if isinstance(s.get("roadmap"), str) and KEY_RE.match(s["roadmap"]):
         out["roadmap"] = s["roadmap"]
     out["skills"] = [clean_str(x, 60) for x in (s.get("skills") or [])[:80] if clean_str(x, 60)]
-    out["plan"] = s.get("plan") if s.get("plan") in PLANS else "free"
     out["points"] = int(_num(s.get("points"), 0, 1e7) or 0)
     return out
 
@@ -1045,7 +1135,7 @@ def _merge_state(old, new):
         for k, v in new[field].items():
             if v["t"] >= m[field].get(k, {}).get("t", 0):
                 m[field][k] = v
-    for k in ("roadmap", "skills", "plan"):
+    for k in ("roadmap", "skills"):
         m[k] = new[k]
     return m
 
@@ -1143,6 +1233,34 @@ def _display_name(email):
     return u.get("name") or email.split("@")[0]
 
 
+# What other members see (reviews, news comments, community, notifications) is signed with the username only, never with
+# the full name: it is looked up when shown, so that older texts and a changed username follow. The full name is for the
+# member, the certificates and the admins.
+NO_NAME = "Member"   # an older account that has not chosen a username yet
+_cache = {}
+
+
+def cached(name, fn):
+    """What fn (a named function) makes of a data file, worked out once per change of the file."""
+    m, k = stamp(name), (DATA_DIR, name, fn.__qualname__)
+    hit = _cache.get(k)
+    if not hit or hit[0] != m:
+        hit = _cache[k] = (m, fn(read(name, {})))
+    return hit[1]
+
+
+def _by_email(users):
+    return {e: u.get("username") or "" for e, u in users.items() if isinstance(u, dict)}
+
+
+def _by_hash(users):
+    return {_hash(e, 16): n for e, n in _by_email(users).items()}
+
+
+def public_name(email):
+    return cached("users.json", _by_email).get(email) or NO_NAME
+
+
 def issue_certificate(email, cid, lang, score, include_drafts=False):
     c, v = _course_version(cid, lang, include_drafts)
     with lock:
@@ -1213,15 +1331,22 @@ def _new_id(prefix):
     return prefix + os.urandom(5).hex()
 
 
-def _author(email):
+def _member(email):
     if not profile(email):
         raise ValueError("Finish creating your account before posting.")
-    return _display_name(email)
+
+
+def _author(email):
+    """Checks that the member can sign what they publish, and returns their username."""
+    _member(email)
+    if not (read("users.json", {}).get(email) or {}).get("username"):
+        raise ValueError("Choose a username in your profile first: it signs what you publish.")
+    return public_name(email)
 
 
 # ---------------------------------------------------------------- comments on the news articles
 # data/comments.json: {article id: [comment]}. A comment: {id, parent ("" or the id of the comment it is under: one
-# level of replies), to/toe (name and e-mail of the member answered), body, author, email, t (seconds), voters (hashed e-mails: likes),
+# level of replies), to/toe (username and e-mail of the member answered), body, author (username), email, t (seconds), voters (hashed e-mails: likes),
 # deleted}. A comment with replies that is deleted keeps its place ("deleted": its text and author are removed).
 # server.py checks that the article is published before a comment is added.
 MAX_COMMENT, MAX_COMMENTS = 2000, 2000
@@ -1235,8 +1360,8 @@ def _comments():
 def _comment_out(c, me, is_admin):
     h = _hash(me, 16) if me else None
     gone = bool(c.get("deleted"))
-    return {"id": c["id"], "parent": c.get("parent", ""), "to": "" if gone else c.get("to", ""),
-            "author": "" if gone else c["author"], "body": "" if gone else c["body"], "t": c["t"], "deleted": gone,
+    return {"id": c["id"], "parent": c.get("parent", ""), "to": "" if gone else public_name(c["toe"]) if c.get("toe") else c.get("to", ""),
+            "author": "" if gone else public_name(c["email"]) if c.get("email") else c["author"], "body": "" if gone else c["body"], "t": c["t"], "deleted": gone,
             "likes": len(c.get("voters", [])), "liked": bool(h and h in c.get("voters", [])),
             "mine": bool(me and not gone and c.get("email") == me), "canDelete": not gone and bool(is_admin or (me and c.get("email") == me))}
 
@@ -1276,7 +1401,13 @@ def _notify(notes, email, kind, actor, aid, title, cid, excerpt):
 
 def notifications(email):
     mine = _notes().get(_hash(email, 32), [])
-    out = [{"id": n["id"], "kind": n["kind"], "aid": n["aid"], "title": n["title"], "cid": n["cid"], "by": n["names"][0],
+    names = cached("users.json", _by_hash)
+
+    def by(n):   # the username of today; the team, anonymous and deleted members, and the notes between admins and editors stay as written
+        if n["kind"] in ("reply", "like", "freply", "fvote", "faccept", "fpost") and n["names"][0] not in ("AUTOLAXY team", "Anonymous member") and n["who"][0] in names:
+            return names[n["who"][0]] or NO_NAME
+        return n["names"][0]
+    out = [{"id": n["id"], "kind": n["kind"], "aid": n["aid"], "title": n["title"], "cid": n["cid"], "by": by(n),
             "others": len(n["names"]) - 1, "excerpt": n["excerpt"], "t": n["t"], "read": n["read"]} for n in mine]
     return {"items": out, "unread": sum(1 for n in mine if not n["read"])}
 
@@ -1322,7 +1453,7 @@ def add_comment(email, aid, body, title=""):
                 raise LookupError("The comment you answer was deleted in the meantime.")
             told.append(p.get("email"))   # the author of what is answered…
             if p.get("parent"):   # an answer to a reply goes into the same thread, addressed to its author
-                to, toe = ("", None) if p.get("deleted") else (p["author"], p.get("email"))
+                to, toe = ("", None) if p.get("deleted") else (public_name(p["email"]) if p.get("email") else p["author"], p.get("email"))
                 parent = p["parent"]
                 top = next((c for c in items if c["id"] == parent), {})
                 told.append(top.get("email"))   # …and of the comment that started the thread
@@ -1359,7 +1490,7 @@ def like_comment(email, aid, cid, title=""):
             return
         notes = _notes()
         if h in voters:
-            _notify(notes, owner, "like", (_display_name(email), h), aid, title, cid, c["body"])
+            _notify(notes, owner, "like", (public_name(email), h), aid, title, cid, c["body"])
         else:
             mine = notes.get(_hash(owner, 32), [])
             n = next((n for n in mine if n["kind"] == "like" and n["cid"] == cid and not n["read"] and h in n["who"]), None)
@@ -1430,6 +1561,9 @@ def drop_comments(aid):
 
 
 # ---------------------------------------------------------------- course ratings & reviews
+# data/reviews.json: {course id: [review]}. A review: {id, email, name (username; the one shown is looked up), stars, text, lang, date, votes {hashed e-mail: 1
+# helpful | -1 not helpful}, reports [{by (hashed e-mail), name, reason, note, t, open}]}. Who voted and who reported is
+# never sent to the other members, nor to the author of the review.
 def _reviews():
     return read("reviews.json", {})
 
@@ -1444,8 +1578,92 @@ def review_summary():
 
 def reviews_for(cid, me):
     rs = sorted(_reviews().get(cid, []), key=lambda r: r["date"], reverse=True)
-    return [{"id": r["id"], "name": r["name"], "stars": r["stars"], "text": r["text"], "date": r["date"],
-             "lang": r.get("lang", "en"), "mine": bool(me and r["email"] == me)} for r in rs]
+    h = _hash(me, 16) if me else None
+    return [{"id": r["id"], "name": public_name(r["email"]), "stars": r["stars"], "text": r["text"], "date": r["date"],
+             "lang": r.get("lang", "en"), "mine": bool(me and r["email"] == me),
+             "up": sum(1 for v in r.get("votes", {}).values() if v > 0), "vote": r.get("votes", {}).get(h, 0),
+             "reported": any(x["by"] == h for x in r.get("reports", []))} for r in rs]
+
+
+def _review(data, cid, rid):
+    r = next((x for x in data.get(str(cid or ""), []) if x["id"] == rid), None)
+    if not r:
+        raise LookupError("Review not found.")
+    return r
+
+
+def vote_review(email, body):
+    """Was this review helpful? vote: 1 yes, -1 no, 0 takes the answer back."""
+    v = body.get("vote")
+    if type(v) is not int or v not in (1, 0, -1):
+        raise ValueError("Choose helpful or not helpful.")
+    with lock:
+        data = _reviews()
+        _member(email)
+        r = _review(data, body.get("course"), body.get("id"))
+        if r["email"] == email:
+            raise ValueError("You cannot vote on your own review.")
+        votes = r.setdefault("votes", {})
+        votes.pop(_hash(email, 16), None)
+        if v:
+            votes[_hash(email, 16)] = v
+        write("reviews.json", data)
+
+
+def report_review(email, body, reasons):
+    """A member tells the admins that a review breaks the rules (once); they decide in the admin site, Community > Reports."""
+    if body.get("reason") not in reasons:
+        raise ValueError("Choose why you report this review.")
+    with lock:
+        data = _reviews()
+        _member(email)
+        r = _review(data, body.get("course"), body.get("id"))
+        if r["email"] == email:
+            raise ValueError("You cannot report your own review.")
+        reports, h = r.setdefault("reports", []), _hash(email, 16)
+        if any(x["by"] == h for x in reports):
+            raise ValueError("You already reported this review.")
+        reports.append({"by": h, "name": _display_name(email), "reason": body["reason"], "note": clean_str(body.get("note"), 500),
+                        "t": int(time.time()), "open": True})
+        write("reviews.json", data)
+
+
+def reported_reviews():
+    """The reviews with open reports, for the admins, the most reported first."""
+    names = {c["id"]: next((v.get("title") for l, v in sorted((c.get("versions") or {}).items(), key=lambda x: x[0] != "en")), c["id"])
+             for c in courses()}
+    out = [{"course": cid, "title": names.get(cid, cid), "id": r["id"], "name": _display_name(r["email"]), "email": r["email"], "stars": r["stars"],
+            "text": r["text"], "date": r["date"],
+            "reports": [{k: x[k] for k in ("name", "reason", "note", "t")} for x in r["reports"] if x["open"]]}
+           for cid, rs in _reviews().items() for r in rs if any(x["open"] for x in r.get("reports", []))]
+    return sorted(out, key=lambda x: -len(x["reports"]))
+
+
+def all_reviews(admin):
+    """Every review, newest first, for the admin site's Reviews page. Sub-admins get what the site shows everyone;
+    admins also who wrote it (name, e-mail) and the open reports."""
+    names = {c["id"]: next((v.get("title") for l, v in sorted((c.get("versions") or {}).items(), key=lambda x: x[0] != "en")), c["id"])
+             for c in courses(include_drafts=True)}
+    out = []
+    for cid, rs in _reviews().items():
+        for r in reversed(rs):   # the last written first, also within a day
+            votes = r.get("votes", {}).values()
+            x = {"course": cid, "title": names.get(cid, ""), "id": r["id"], "name": public_name(r["email"]), "stars": r["stars"], "text": r["text"],
+                 "date": r["date"], "lang": r.get("lang", "en"), "up": sum(v > 0 for v in votes), "down": sum(v < 0 for v in votes)}
+            if admin:
+                x.update(fullName=_display_name(r["email"]), email=r["email"],
+                         reports=[{k: y[k] for k in ("name", "reason", "note", "t")} for y in r.get("reports", []) if y["open"]])
+            out.append(x)
+    return sorted(out, key=lambda x: x["date"], reverse=True)
+
+
+def keep_review(cid, rid):
+    """An admin keeps a reported review: its reports are closed."""
+    with lock:
+        data = _reviews()
+        for x in _review(data, cid, rid).get("reports", []):
+            x["open"] = False
+        write("reviews.json", data)
 
 
 def finished_course(email, cid):
@@ -1457,6 +1675,7 @@ def finished_course(email, cid):
 
 
 def save_review(email, body):
+    """One review per member and course. It cannot be changed: the member deletes it, then may write another one."""
     cid = clean_str(body.get("course"), 50)
     try:
         stars = int(body.get("stars"))
@@ -1470,7 +1689,9 @@ def save_review(email, body):
         raise PermissionError("Finish the course to review it.")
     with lock:
         data = _reviews()
-        rs = [r for r in data.get(cid, []) if r["email"] != email]  # one review per member: a new one replaces the old
+        rs = data.get(cid, [])
+        if any(r["email"] == email for r in rs):
+            raise ValueError("You already reviewed this course. Delete your review to write another one.")
         rs.append({"id": _new_id("v"), "email": email, "name": _author(email), "stars": stars,
                    "text": str(body.get("text") or "").strip()[:1000], "lang": body.get("lang") if body.get("lang") in LANGS else "en",
                    "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")})
@@ -1493,16 +1714,18 @@ def delete_review(email, is_admin, cid, rid):
 
 # ---------------------------------------------------------------- learner progress for the admin
 def _all_states():
-    folder = os.path.join(DATA_DIR, "learners")
-    try:
-        names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    except OSError:
-        return []
+    if cloud.ON:
+        files = [f for f in cloud.listing("learners/") if f[0].count("/") == 1]   # not learners/w/: the wallets (server/diamonds.py)
+    else:
+        try:
+            files = [("learners/" + n, None) for n in os.listdir(os.path.join(DATA_DIR, "learners")) if n.endswith(".json")]
+        except OSError:
+            return []
     out = []
-    for n in names:
-        s = read("learners/" + n, None)
+    for n, text in files:
+        s = json.loads(text) if text is not None else read(n, None)
         if isinstance(s, dict):
-            s["_who"] = n[:-5]  # the file name is the hash of the member's e-mail
+            s["_who"] = n[len("learners/"):-5]  # the file name is the hash of the member's e-mail
             out.append(s)
     return out
 
@@ -1568,7 +1791,7 @@ def export_account(email):
         "fullAccessGrant": read("grants.json", {}).get(email),
         "learning": learner_state(email),
         "certificates": [c for c in certificates().values() if c["email"] == email],
-        "reviews": [{"course": cid, **{k: v for k, v in r.items() if k != "email"}} for cid, rs in _reviews().items() for r in rs if r["email"] == email],
+        "reviews": [{"course": cid, **{k: v for k, v in r.items() if k not in ("email", "votes", "reports")}} for cid, rs in _reviews().items() for r in rs if r["email"] == email],
         "newsComments": [{"article": aid, **{k: v for k, v in c.items() if k not in ("email", "toe", "voters")}}
                          for aid, cs in _comments().items() for c in cs if c.get("email") == email],
         "notifications": notifications(email)["items"],
@@ -1584,15 +1807,16 @@ def delete_account(email):
         users = read("users.json", {})
         users.pop(email, None)
         write("users.json", users)
-        try:
-            os.remove(_path(_learner_file(email)))
-        except OSError:
-            pass
+        write_text(_learner_file(email), None)
         grants = read("grants.json", {})
         if grants.pop(email, None) is not None:
             write("grants.json", grants)
         write("certificates.json", {k: c for k, c in certificates().items() if c["email"] != email})
         reviews = _reviews()
+        for r in (r for rs in reviews.values() for r in rs):   # their votes and reports go too
+            r.get("votes", {}).pop(h, None)
+            if r.get("reports"):
+                r["reports"] = [x for x in r["reports"] if x["by"] != h]
         write("reviews.json", {cid: [r for r in rs if r["email"] != email] for cid, rs in reviews.items()})
         comments = _comments()
         for cs in comments.values():
@@ -1620,7 +1844,9 @@ def delete_account(email):
                     u["email"] = tag  # keeps "one use per member" without keeping the address
         write("coupons.json", data)
         path = _path("events.jsonl")
-        if os.path.exists(path):
+        if cloud.ON:
+            cloud.forget_events(email)
+        elif os.path.exists(path):
             tmp = path + ".tmp"
             with open(path, encoding="utf-8") as f, open(tmp, "w", encoding="utf-8") as g:
                 for line in f:

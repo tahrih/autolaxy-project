@@ -109,7 +109,15 @@ window.AdminCommunity = (function(){
 
   function drawReports(){
     const el = $("adm");
-    el.innerHTML = `<p class="small muted">Published posts that members reported. Posts reported by ${data.settings.hideAfter || "—"} different members are hidden and wait in the review queue.</p>
+    const rv = data.reviews || [];   // reported course reviews (js/app.js drawReviews, server/datastore.py report_review)
+    el.innerHTML = `${rv.length ? `<h2 class="nw-h">Course reviews</h2><p class="small muted">Reviews that members reported. They stay visible until you decide.</p>${rv.map(r => `
+      <article class="card cma-item" data-c="${esc(r.course)}" data-r="${esc(r.id)}"><div class="cma-why"><span class="tag">★ ${r.stars} / 5</span><span class="tag warn">⚑ ${r.reports.length} report${r.reports.length > 1 ? "s" : ""}</span></div>
+        <h3><a href="/#/course/${esc(r.course)}" target="_blank" rel="noopener" translate="no">${esc(r.title)}</a></h3>
+        <div class="cma-body" translate="no">${esc(r.text) || "—"}</div>
+        <ul class="cma-reports">${r.reports.map(x => `<li><b>${esc(REASON[x.reason] || x.reason)}</b> <span class="muted small">by ${esc(x.name)} · ${ago(x.t)}</span>${x.note ? `<br><span class="small">“${esc(x.note)}”</span>` : ""}</li>`).join("")}</ul>
+        <div class="cma-foot"><span class="small muted">Written by <b translate="no">${esc(r.name)}</b> (${esc(r.email)}) on ${esc(r.date)}</span>
+          <div class="row cma-act"><button type="button" class="ghost" data-rv="review-keep">Keep it</button><button type="button" class="danger" data-rv="review-delete">Delete the review</button></div></div></article>`).join("")}
+      <h2 class="nw-h" style="margin-top:1.5rem">Posts</h2>` : ""}<p class="small muted">Published posts that members reported. Posts reported by ${data.settings.hideAfter || "—"} different members are hidden and wait in the review queue.</p>
       ${data.reported.map(p => item(p, "reports")).join("") || `<div class="card"><p class="muted">No open report.</p></div>`}
       ${data.handled.length ? `<h2 class="nw-h" style="margin-top:1.5rem">Handled reports</h2><div class="card" style="padding:.4rem"><div class="table-wrap"><table>
         <tr><th>Post</th><th>Reason</th><th>Reported by</th><th>When</th><th>Decision</th></tr>
@@ -117,6 +125,12 @@ window.AdminCommunity = (function(){
           <td class="small">${esc(REASON[r.reason] || r.reason)}${r.note ? `<br><span class="muted">“${esc(r.note)}”</span>` : ""}</td><td class="small">${esc(r.name)}</td><td class="small">${ago(r.t)}</td>
           <td><span class="tag ${r.action === "removed" ? "warn" : "free"}">${r.action === "removed" ? "Removed" : "Kept"}</span></td></tr>`).join("")}</table></div></div>` : ""}`;
     bindItems(el);
+    el.querySelectorAll("[data-rv]").forEach(b => b.onclick = async () => {
+      const x = b.closest("[data-c]"), a = b.dataset.rv;
+      if (a === "review-delete" && !confirm("Delete this review? The member can then write another one.")) return;
+      b.disabled = true;
+      if (!await call({ action:a, course:x.dataset.c, id:x.dataset.r }, a === "review-keep" ? "Kept: the reports are closed" : "Review deleted")) b.disabled = false;
+    });
   }
 
   /* ---------- every post */
@@ -138,7 +152,7 @@ window.AdminCommunity = (function(){
           <td style="text-align:right;white-space:nowrap">
             <button type="button" class="ghost small" data-a="pin">${t.pinned ? "Unpin" : "Pin"}</button>
             <button type="button" class="ghost small" data-a="lock">${t.locked ? "Reopen" : "Close"}</button>
-            ${t.status === "removed" ? `<button type="button" class="ghost small" data-a="restore">Put back</button>` : t.status === "pending" ? `<button type="button" class="ghost small" data-a="approve">Approve</button>` : `<button type="button" class="ghost small" data-a="remove">Remove</button>`}
+            ${t.status === "removed" ? `<button type="button" class="ghost small" data-a="restore">Put back</button>` : t.status === "pending" ? `<button type="button" class="ghost small" data-a="approve">Approve</button>` : `<button type="button" class="ghost small del" data-a="remove">Remove</button>`}
             <button type="button" class="ghost small danger-text" data-a="delete">Delete</button></td></tr>`).join("")
           || `<tr><td colspan="6" class="muted small">No post matches.</td></tr>`}
       </table></div>${rows.length > 300 ? `<p class="small muted">The first 300 are shown. Search to find the others.</p>` : ""}</div>`;

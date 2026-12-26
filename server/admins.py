@@ -14,6 +14,7 @@ From the command line (python server/admins.py …):
   add <email>       make an address an admin
   remove <email>    remove an admin
   check <email>     is this address an admin?
+With AUTOLAXY_STORE=supabase these commands change the admins of the online site (server/cloud.py).
 """
 import hashlib
 import json
@@ -22,6 +23,8 @@ import secrets
 import sys
 import tempfile
 import threading
+
+import cloud   # online, config.json is kept with the data (path None below)
 
 N, R, P = 2 ** 14, 8, 1        # scrypt cost: ~16 MB and ~50 ms for each address
 _digests = {}                  # (salt, address) -> hash, for the life of the process
@@ -49,10 +52,18 @@ class Admins:
 
     def __init__(self, salt, hashes):
         self.salt, self.hashes = salt, frozenset(hashes)
+        self.mark = hashlib.sha256((salt + "".join(sorted(hashes))).encode()).hexdigest()[:12]   # this list of admins
 
     def __contains__(self, email):
         e = norm(email)
-        return bool(e and self.hashes and digest(e, self.salt) in self.hashes)
+        if not e or not self.hashes:
+            return False
+        if cloud.ON and (self.salt, e) not in _digests:
+            if cloud.is_member(self.mark, e):
+                return False
+            if digest(e, self.salt) not in self.hashes:
+                cloud.add_member(self.mark, e)
+        return digest(e, self.salt) in self.hashes
 
     def __len__(self):
         return len(self.hashes)
@@ -73,6 +84,8 @@ class Admins:
 
 
 def _write(path, data, newline):
+    if path is None:
+        return cloud.write_text("config.json", json.dumps(data))
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     if newline != "\n":
         text = text.replace("\n", newline)
@@ -83,6 +96,8 @@ def _write(path, data, newline):
 
 
 def _read(path):
+    if path is None:
+        return json.loads(cloud.read_text("config.json") or "{}"), "\n"
     with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
     return json.loads(text), ("\r\n" if "\r\n" in text else "\n")
@@ -103,6 +118,8 @@ def _load(path, raw):
     salt = block.get("salt") if isinstance(block.get("salt"), str) and len(block.get("salt")) >= 32 else ""
     hashes = [h for h in block.get("hashes", []) if isinstance(h, str)]
     plain = [norm(e) for e in raw.get("admins", []) if isinstance(e, str) and norm(e)]
+    if path is None and not plain and not salt:
+        return Admins("00" * 16, [])   # online, before the first copy of the data: no admin, nothing to write
     if plain or not salt:
         if not salt:
             salt, hashes = secrets.token_hex(16), []   # a new salt: hashes made with another one cannot be kept
@@ -121,7 +138,7 @@ def _load(path, raw):
 
 def _cli(argv):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "server", "config.json")
+    path = None if cloud.ON else os.path.join(root, "server", "config.json")
     if len(argv) < 1 or argv[0] not in ("list", "add", "remove", "check") or (argv[0] != "list" and len(argv) < 2):
         print(__doc__.split("From the command line")[1].strip())
         return 2
@@ -131,8 +148,11 @@ def _cli(argv):
     cmd, email = argv[0], norm(argv[1]) if len(argv) > 1 else ""
     if cmd == "list":
         try:
-            with open(os.path.join(root, "data", "users.json"), encoding="utf-8") as f:
-                users = list(json.load(f))
+            if cloud.ON:
+                users = list(json.loads(cloud.read_text("users.json") or "{}"))
+            else:
+                with open(os.path.join(root, "data", "users.json"), encoding="utf-8") as f:
+                    users = list(json.load(f))
         except (OSError, ValueError):
             users = []
         known = admins.among(users)

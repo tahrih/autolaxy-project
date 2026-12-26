@@ -14,6 +14,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // The AUTOLAXY platform: plain browser scripts, not React.
     "js/**",
+    "public/js/**",
     "archive/**",
   ]),
 ]);

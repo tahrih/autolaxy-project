@@ -66,7 +66,7 @@ window.AdminSims = (function(){
               <button type="button" class="ghost small" data-mv="${i}" data-d="1" ${i < n - 1 ? "" : "disabled"} aria-label="Move down">↓</button></td>` : ""}
             <td><b translate="no">${esc(s.icon)} ${esc(s.title)}</b><div class="small muted mono">#/sim/${esc(s.id)}</div></td>
             <td style="white-space:nowrap">${LANGS.map(([l]) => s.files[l] ? `<span class="tag" title="${NAME[l]} file, ${size(s.files[l].size)}">${l.toUpperCase()}</span>` : `<span class="tag sm-none" title="No ${NAME[l]} file">${l.toUpperCase()}</span>`).join(" ")}</td>
-            <td>${s.free ? "Free" : "Premium"}</td>
+            <td><span>${s.free ? "Free" : "Premium"}</span>${s.free ? "" : `<div class="small muted" translate="no">💎 ${s.gems || AX.gemPrices.sim}</div>`}</td>
             <td>${shown(s)}</td>
             <td class="small">${day(s.updated)}</td>
             <td style="text-align:right;white-space:nowrap"><a class="btn ghost small" href="/#/sim/${esc(s.id)}" target="_blank" rel="noopener">View ↗</a>
@@ -110,7 +110,7 @@ window.AdminSims = (function(){
     A().render(`<p class="muted">Loading…</p>`);
     try { await load(); } catch(e){ A().render(`<div class="notice bad">${esc(e.message)}</div>`); return; }
     let origId = id === "new" ? "" : id, s;
-    if (!origId) s = { id:"", icon:"🧪", title:"", desc:"", intro:"", texts:{}, free:true, published:false, height:0, image:"", files:{} };
+    if (!origId) s = { id:"", icon:"🧪", title:"", desc:"", intro:"", texts:{}, free:true, gems:0, published:false, height:0, image:"", files:{} };
     else {
       s = AX.sims.find(x => x.id === id);
       if (!s){ A().render(A().head("Simulator not found", `<a href="#/sims">Back to the simulators</a>`)); return; }
@@ -260,7 +260,9 @@ window.AdminSims = (function(){
         <p class="small muted" style="margin:.3rem 0 0">/#/sim/<span id="smIdShow">${esc(s.id) || "…"}</span>${origId ? "<br>Changing it breaks links that people saved." : ""}</p>
         <fieldset class="sm-radios"><legend>Access</legend>
           <label class="check"><input type="radio" name="smFree" value="1" ${s.free ? "checked" : ""}> Free: everyone</label>
-          <label class="check"><input type="radio" name="smFree" value="0" ${s.free ? "" : "checked"}> Premium: members with full access or a Premium plan</label></fieldset>
+          <label class="check"><input type="radio" name="smFree" value="0" ${s.free ? "" : "checked"}> Premium: unlocked with Diamonds, or open with full access</label>
+          <label id="smGemsL" ${s.free ? "hidden" : ""}><span>Price in Diamonds</span><input type="number" id="smGems" min="1" max="100000" step="1" value="${s.gems || ""}" placeholder="${AX.gemPrices.sim}">
+            <span class="small muted">${esc(A().t("Members unlock the simulator for good with this many Diamonds. Empty: the standard price, {0}.", AX.gemPrices.sim))}</span></label></fieldset>
         <fieldset class="sm-radios"><legend>Height on the page</legend>
           <label class="check"><input type="radio" name="smH" value="auto" ${s.height > 0 ? "" : "checked"}> Fits its content</label>
           <label class="check"><input type="radio" name="smH" value="fixed" ${s.height > 0 ? "checked" : ""}> Fixed:
@@ -277,7 +279,8 @@ window.AdminSims = (function(){
       $("smIcon").oninput = e => pickIcon(e.target.value.trim());
       box.querySelectorAll("[data-ic]").forEach(b => b.onclick = () => { $("smIcon").value = b.dataset.ic; pickIcon(b.dataset.ic); });
       $("smId").oninput = e => { idTouched = true; s.id = e.target.value.trim().toLowerCase(); $("smIdShow").textContent = s.id || "…"; touch(); };
-      box.querySelectorAll("[name=smFree]").forEach(r => r.onchange = () => { s.free = r.value === "1"; touch(); });
+      box.querySelectorAll("[name=smFree]").forEach(r => r.onchange = () => { s.free = r.value === "1"; $("smGemsL").hidden = s.free; touch(); });
+      $("smGems").oninput = e => { s.gems = +e.target.value || 0; touch(); };
       const hpx = $("smHpx");
       const setH = () => { s.height = box.querySelector("[name=smH]:checked").value === "fixed" ? Math.max(200, Math.min(3000, +hpx.value || 700)) : 0; touch(); drawPreview(); };
       box.querySelectorAll("[name=smH]").forEach(r => r.onchange = setH);

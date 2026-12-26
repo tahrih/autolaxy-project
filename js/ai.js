@@ -18,7 +18,7 @@
         return { ok: list.length > 0, models: list, model: st.ai.model };
       } catch(e){ return { ok:false, models:[], error:e.message }; }
     },
-    /* Free plan: limited questions per day. Returns true if allowed. */
+    /* Without Premium: limited questions per day. Returns true if allowed. */
     allow(){
       if (Store.isPremium()) return true;
       const st = Store.get(), today = new Date().toISOString().slice(0,10);
