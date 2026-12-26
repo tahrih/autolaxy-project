@@ -3,7 +3,7 @@ rewarded ads). Page #/diamonds, admin page admin.html#/diamonds. Diamonds have n
 cannot be taken out.
 
 Everything is decided here: the browser only says what the member opened or answered, never an amount or a balance.
-  - Each reward has a key ("lesson:<course>:<chapter>-<lesson>", "news:<article>", "weekly:<week>:<challenge>"…): once it is in the
+  - Each reward has a key ("lesson:<course>:<chapter>-<lesson>", "news:<article>", "weekly:<week>:<challenge>", "challenge:<id>"…): once it is in the
     wallet's `done`, it is never paid again, also after the member resets their progress.
   - Every change happens inside `with ds.lock` (_Book): two requests at the same time cannot both spend the same Diamonds.
   - The balance never goes below zero (_move).
@@ -425,6 +425,19 @@ def checkin(email):
                 got.append(_grant(b, w, f"streak:{s['start']}:{x['days']}", "streak", str(x["days"]), x["amount"]))
         got += _progress(b, w)
         return _answer(w, got, streak=s["n"])
+
+
+def challenge(email, cid, title, amount):
+    """The reward of a challenge of server/challenges.py, once for good: {balance, got}. No daily limit: each one pays only once."""
+    with _Book() as b:
+        w = b.wallet(email)
+        got = [_grant(b, w, "challenge:" + cid, "challenge", title, amount)]
+        return _answer(w, got + _progress(b, w))
+
+
+def not_listed():
+    """The hashed e-mails of those who hide themselves in the leaderboard, or whose wallet is frozen."""
+    return {h for h, r in ds.read(BOARD, {}).items() if r["hide"] or r["fz"]}
 
 
 def _peek(email):

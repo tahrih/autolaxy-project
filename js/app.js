@@ -388,10 +388,10 @@ ${featured.length ? `<section class="section">
   <div class="h-levels">${Object.entries(AX.levels).map(([k, v]) => `<a class="h-level ${k.toLowerCase()}" href="#/academy?level=${k}"><span class="tag ${k.toLowerCase()}">${k}</span><p>${v}</p><span class="small">${(n => n === 1 ? "1 course" : n + " courses")(AX.courses.filter(c => c.level === k).length)}</span></a>`).join("")}</div>
 </section>
 
-<section class="section">
+${news.length ? `<section class="section">
   <div class="h-head row"><div><p class="h-kicker">Industry news</p><h2>Latest from the automotive world</h2></div><a class="h-more" href="#/news">All news →</a></div>
   <div class="h-row h-news${four(news.length)}">${news.map(a => `<a class="h-tile${a.image ? " has-img" : ""}" href="/news/${esc(a.id)}">${a.image ? `<img class="h-nimg" src="${esc(a.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}<span class="h-cat">${esc(a.cat)}</span><h3 translate="no" lang="${esc(a.lang || "en")}">${esc(a.title)}</h3><span class="small muted">${day(a.date)}</span></a>`).join("")}</div>
-</section>
+</section>` : ""}
 
 <section class="h-final">
   ${u ? `<h2>Keep your career moving</h2><p>Pick up a course, try a new simulator or ask the AI assistant about your next step.</p><div class="row"><a class="btn big" href="#/academy">Go to the Academy</a><a class="btn ghost big" href="#/ai">Ask the AI assistant</a></div>`
@@ -994,7 +994,8 @@ ${featured.length ? `<section class="section">
 
   /* Generic quiz renderer. onDone(score 0..1). The answers of each question are shown in a new random order
      every time; each radio keeps the answer's original index as its value, so grading is unchanged. */
-  function quizForm(questions, onDone, submitLabel){
+  /* blind: the browser does not know the right answers (challenges); markAnswers shows them when the server has answered. */
+  function quizForm(questions, onDone, submitLabel, blind){
     const name = "q" + Math.random().toString(36).slice(2,7);
     const html = `<form id="${name}">${questions.map((q, i) => `
       <fieldset class="quiz-q" data-i="${i}" style="border:1px solid var(--line)"><legend translate="no"><b>${i+1}. ${esc(q.q)}</b></legend>
@@ -1006,7 +1007,8 @@ ${featured.length ? `<section class="section">
       form.onsubmit = e => {
         e.preventDefault();
         let right = 0;
-        questions.forEach((q, i) => {
+        if (blind) form.querySelectorAll("input").forEach(x => x.disabled = true);
+        else questions.forEach((q, i) => {
           const fs = form.querySelector(`[data-i="${i}"]`), sel = form.querySelector(`input[name="${name}-${i}"]:checked`), v = sel ? +sel.value : -1;
           const ok = v === q.a; if (ok) right++;
           fs.classList.add(ok ? "right" : "wrong");
@@ -1020,6 +1022,15 @@ ${featured.length ? `<section class="section">
       };
     });
     return html;
+  }
+
+  /* r: the server's answer {marks: right or wrong, answers (once passed): [{a, why}]} */
+  function markAnswers(form, questions, r){
+    questions.forEach((q, i) => {
+      const fs = form.querySelector(`[data-i="${i}"]`), ok = r.marks[i], x = (r.answers || [])[i], ex = fs.querySelector(".explain");
+      fs.classList.add(ok ? "right" : "wrong"); ex.hidden = false;
+      ex.innerHTML = (ok ? "✓ Correct. " : x ? `✗ The answer is “<span translate="no">${esc(q.options[x.a])}</span>”. ` : `<span>✗ Not correct.</span> `) + (x ? `<span translate="no">${esc(x.why)}</span>` : "");
+    });
   }
 
   /* ---------- attempts at a quiz or at the final exam (rules: Store.attempts) ----------
@@ -2252,7 +2263,8 @@ ${featured.length ? `<section class="section">
   /* Written in the admin site (server/challenges.py), one version per language like the courses: the visitor's, else
      English, else the first. Passing one (its pass mark) gives its badge, once; the server grades and gives it. */
   async function loadChallenges(){
-    try { AX.allChallenges = (await api("GET", "/api/challenges")).challenges || []; } catch(e){ AX.allChallenges = []; }
+    let r = {}; try { r = await api("GET", "/api/challenges"); } catch(e){}
+    AX.allChallenges = r.challenges || []; AX.myChallenges = r.mine || {}; AX.challengeTeam = !!r.team;   // team: writes them, so no Diamonds and no rank
     localizeChallenges();
   }
   function localizeChallenges(){
@@ -2266,70 +2278,122 @@ ${featured.length ? `<section class="section">
   /* The badges won with challenges, as medals that open the whole badge (dashboard, profile). */
   const medalRow = () => `<ul class="medals">${(st().earned || []).map(b => `<li><a href="#/badge/${esc(b.id)}">${AXBadge.medal(b)}<span translate="no">${esc(badgeTitle(b))}</span></a></li>`).join("")}</ul>`;
 
+  /* What the server knows of the member's attempts at a challenge: 3 a day, started = used; res = the first pass, the one
+     that is ranked. */
+  const myRun = id => { const m = (AX.myChallenges || {})[id] || { left:3, open:false, res:null };
+    return m.again && m.again * 1000 < Date.now() ? { ...m, left:3 } : m; };
+  const triesText = n => AXDiamonds.T("Attempts: {0}", n);
+  const leftToday = n => AXDiamonds.T(n === 1 ? "1 attempt left today" : "{0} attempts left today", n);
+  const gemsOf = c => AXDiamonds.on() && !AX.challengeTeam ? `<span class="ch-gems" translate="no">+${AXDiamonds.num(c.gems)} ${AXDiamonds.gem()}</span>` : "";
+
+  /* The ranking of all challenges (id empty) or of one: the most completed, then the fewest attempts, then the least time. */
+  async function challengeBoard(el, id, max = 10){
+    let r; try { r = await api("GET", "/api/challenges/board" + (id ? "?id=" + encodeURIComponent(id) : "")); }
+    catch(e){ if (el.isConnected) el.innerHTML = `<p class="small muted">The ranking could not be loaded.</p>`; return; }
+    if (!el.isConnected) return;
+    const face = y => y.picture ? `<img src="${esc(y.picture)}" alt="" width="28" height="28" loading="lazy" referrerpolicy="no-referrer">` : `<span aria-hidden="true">${esc(y.name.charAt(0).toUpperCase())}</span>`;
+    const row = y => `<tr class="${y.me ? "me" : ""}"><td translate="no">${["🥇", "🥈", "🥉"][y.rank - 1] || y.rank}</td>
+        <td><a class="gm-who" href="#/member/${esc(y.h)}"><span class="gm-face">${face(y)}</span><span translate="no">@${esc(y.name)}</span></a>${y.me ? ` <span class="small muted">(you)</span>` : ""}</td>
+        <td class="num" translate="no">${y.tries}</td><td class="num" translate="no">${mmss(y.ms)}</td></tr>`;
+    // all challenges: a narrow side box, so the numbers go under the name
+    const item = y => `<li class="${y.me ? "me" : ""}"><span class="ch-no" translate="no">${["🥇", "🥈", "🥉"][y.rank - 1] || y.rank}</span><span class="gm-face">${face(y)}</span>
+        <span class="ch-who"><a href="#/member/${esc(y.h)}" translate="no">@${esc(y.name)}</a>${y.me ? ` <span class="small muted">(you)</span>` : ""}
+          <span class="ch-res"><b>${AXDiamonds.T("Challenges completed: {0}", y.done)}</b> <span>${triesText(y.tries)}</span> <span translate="no">⏱ ${mmss(y.ms)}</span></span></span></li>`;
+    const list = r.rows.slice(0, max), me = r.me && !list.some(y => y.me) ? r.me : null;
+    el.innerHTML = (list.length && !id ? `<ol class="ch-all">${list.map(item).join("")}${me ? item(me) : ""}</ol>` : list.length ? `<div class="table-wrap"><table class="lb ch-lb"><thead><tr><th>#</th><th>Member</th><th class="num" title="Attempts until the challenge was passed">Attempts</th><th class="num" title="Time of the attempt that passed">Time</th></tr></thead>
+        <tbody>${list.map(row).join("")}${me ? row(me) : ""}</tbody></table></div>` : `<p class="small">Nobody is in this ranking yet. Be the first!</p>`)
+      + (r.rows.length > max ? `<p><button type="button" class="ghost small" data-all>Show more</button></p>` : "")
+      + (AX.challengeTeam ? `<p class="small muted">You write challenges, so you know the answers: you are not in the ranking.</p>` : "");
+    const all = el.querySelector("[data-all]"); if (all) all.onclick = () => challengeBoard(el, id, 100);
+  }
+
   function challengesPage(){
     setTitle("Challenges");
     const qs = n => n === 1 ? "1 question" : `${n} questions`;
     render(head("Challenges & Certifications", "Answer fast and accurately, and earn a badge for every challenge you pass.") + `
-      <div class="split"><div>${AX.challenges.length ? `<div class="grid">${AX.challenges.map(c => {
-        const best = st().challenges[c.id], won = earnedBadge(c.id);
+      <div class="split ch-split"><div>${AX.challenges.length ? `<div class="grid">${AX.challenges.map(c => {
+        const best = st().challenges[c.id], won = earnedBadge(c.id), m = myRun(c.id);
         return `<a class="card ch-card" href="#/challenge/${esc(c.id)}"><span class="ch-medal${won ? "" : " off"}">${AXBadge.medal(c)}</span><h3 translate="no">${esc(c.title)}</h3>
           ${c.desc ? `<p class="small" translate="no">${esc(c.desc)}</p>` : ""}
-          <div class="tags">${c.published ? "" : `<span class="tag" style="color:var(--amber)">Draft</span>`}${c.lang !== I18N.lang ? `<span class="tag" translate="no">${c.lang.toUpperCase()}</span>` : ""}<span class="tag">${qs(c.questions.length)}</span><span class="tag">${c.minutes} min</span></div>
-          <p class="ch-state">${won ? `<b class="ok-text">✓ <span>Badge earned</span></b>` : best !== undefined ? "Badge not earned yet" : "Not attempted yet"}${best !== undefined ? ` <span class="small muted">· <span>Your best:</span> <b>${best} pts</b></span>` : ""}</p></a>`; }).join("")}</div>`
+          <div class="tags">${c.published ? "" : `<span class="tag" style="color:var(--amber)">Draft</span>`}${c.lang !== I18N.lang ? `<span class="tag" translate="no">${c.lang.toUpperCase()}</span>` : ""}<span class="tag">${qs(c.count)}</span><span class="tag">${c.minutes} min</span></div>
+          ${m.res ? "" : gemsOf(c)}
+          <p class="ch-state">${won ? `<b class="ok-text">✓ <span>Badge earned</span></b>` : best !== undefined ? "Badge not earned yet" : "Not attempted yet"}${m.res ? ` <span class="small muted">· <span>${triesText(m.res.tries)}</span> · <span translate="no">⏱ ${mmss(m.res.ms)}</span></span>`
+            : m.left < 3 ? ` <span class="small muted">· <span>${esc(leftToday(m.left))}</span></span>` : ""}</p></a>`; }).join("")}</div>`
         : `<p class="muted">There is no challenge at the moment.</p>`}</div>
-      <aside class="card sidebar"><p><span>Your challenge points:</span> <b translate="no">${myChallengeTotal()}</b></p>
-        ${AXDiamonds.on() ? `<h3>🏆 <span>Leaderboard — this month</span></h3><div id="chBoard"><p class="small muted">Loading…</p></div>
-        <p class="small"><a href="#/diamonds?tab=board">See the whole leaderboard</a></p>` : ""}</aside></div>`);
-    const cb = document.getElementById("chBoard"); if (cb) AXGems.board(cb, "month", 10);
+      <aside class="card sidebar"><h3>🏆 <span>Challenge ranking</span></h3><div id="chBoard"><p class="small muted">Loading…</p></div>
+        <details class="small"><summary>How the ranking works</summary><ol class="ch-how"><li>The most challenges completed comes first.</li><li>Then the fewest attempts: passing at the first attempt beats a faster second one.</li><li>Then the least time.</li></ol>
+          <p class="muted">Your first pass counts. Taking a challenge again is practice and does not change your place.</p></details>
+        <p class="small"><span>Your challenge points:</span> <b translate="no">${myChallengeTotal()}</b></p></aside></div>`);
+    challengeBoard(document.getElementById("chBoard"), "");
   }
 
   function challengePage(id){
     const c = AX.challenges.find(x => x.id === id); if (!c) return notFound();
-    const n = c.questions.length, won = earnedBadge(id);
+    const n = c.count, won = earnedBadge(id), m = myRun(id), draft = !c.published, can = draft || m.left > 0 || m.open;
     setTitle(c.title);
     render(head(`${esc(c.icon)} <span translate="no">${esc(c.title)}</span>`, `<span>${n === 1 ? "1 question" : `${n} questions`}</span> · <span>${c.minutes} min</span> · <span>20 points per correct answer plus a time bonus.</span>`, `<a href="#/challenges">Challenges</a>`) + `
       <div id="cz"><div class="card ch-start"><span class="ch-medal${won ? "" : " off"}">${AXBadge.medal(c)}</span>
         <div>${c.desc ? `<p translate="no">${esc(c.desc)}</p>` : ""}
-          <p><b>${won ? "You already have this badge." : "Win this badge"}</b><br><span class="small muted">${won ? `<a href="#/badge/${esc(id)}">See my badge</a>` : `Answer ${c.pass}% or more correctly to earn it.`}</span></p>
-          ${n ? `<button type="button" id="start">Start challenge</button>` : `<p class="muted">This challenge has no question yet.</p>`}</div></div></div>`);
-    if (n) document.getElementById("start").onclick = () => {
-      let left = c.minutes * 60, finished = false;
+          <p><b>${won ? "You already have this badge." : "Win this badge"}</b> ${m.res ? "" : gemsOf(c)}<br><span class="small muted">${won ? `<a href="#/badge/${esc(id)}">See my badge</a>` : `Answer ${c.pass}% or more correctly to earn it.`}</span></p>
+          ${m.res ? `<p class="small"><span>Your ranked result:</span> <b>${triesText(m.res.tries)}</b> · <b translate="no">⏱ ${mmss(m.res.ms)}</b></p>` : ""}
+          ${!n ? `<p class="muted">This challenge has no question yet.</p>` : `${can ? `<button type="button" id="start">${m.open ? "Continue the attempt" : "Start challenge"}</button>` : ""}
+          ${draft ? `<p class="small muted">This is a draft: trying it uses no attempt, and gives no badge and no Diamonds.</p>`
+            : `<p class="small muted ch-left">${m.open ? "An attempt is running: its clock did not stop." : m.left ? `<b>${esc(leftToday(m.left))}</b> · <span>The clock starts with the button, and an attempt you leave counts too.</span>`
+              : `<b>You used your 3 attempts today.</b> <span>${esc(AXDiamonds.T("You can try again from {0}.", new Date(m.again * 1000).toLocaleString(I18N.locale(), { weekday:"long", hour:"2-digit", minute:"2-digit" })))}</span>`}</p>`}`}</div></div></div>
+      ${draft ? "" : `<section class="section ch-rank"><h2>Ranking of this challenge</h2><p class="small muted">The fewest attempts first, then the least time.</p><div id="chRank"><p class="small muted">Loading…</p></div></section>`}`);
+    const rank = () => { const el = document.getElementById("chRank"); if (el) challengeBoard(el, id); };
+    rank();
+    const btn = document.getElementById("start");
+    if (btn) btn.onclick = async () => {
       const my = seq, box = document.getElementById("cz");
-      box.innerHTML = `<p class="mono" id="timer" style="font-size:1.4rem;color:var(--amber)"></p><div style="max-width:48rem">${quizForm(c.questions, async (score, form, picks) => {
+      btn.disabled = true;
+      let run;
+      try { run = await api("POST", "/api/challenge/start", { id, lang:c.lang }); }   // the questions come now: the clock of the server runs
+      catch(e){ toast(I18N.t(e.message)); await loadChallenges(); if (still(my)) challengePage(id); return; }
+      if (!still(my)) return;
+      if (!draft) AX.myChallenges[id] = run.mine;
+      const end = Date.now() + run.seconds * 1000; let finished = false;
+      box.innerHTML = `<p class="mono" id="timer" style="font-size:1.4rem;color:var(--amber)"></p><div style="max-width:48rem">${quizForm(run.questions, async (_, form, picks) => {
         finished = true; clearInterval(iv);
-        const correct = Math.round(score * n), pts = correct*20 + (correct ? Math.round(left/4) : 0);
-        const best = st().challenges[id];
-        if (best === undefined || pts > best){ st().challenges[id] = pts; Store.save(); if (best === undefined) Store.addPoints(15, "challenge completed"); }
-        track("challenge", { id, score:pts });
-        form.insertAdjacentHTML("beforeend", `<div class="notice ok"><b>${correct}/${n} correct · ${pts} points</b>${best !== undefined && pts <= best ? ` (your best is ${best})` : " — new personal best!"}</div><div id="chOut" role="status"></div>`);
+        form.insertAdjacentHTML("beforeend", `<div id="chOut" role="status"><p class="muted">Checking your answers…</p></div>`);
         const out = document.getElementById("chOut"), links = first => `<div class="row">${first}<a class="btn ghost" href="#/challenges">See the leaderboard</a></div>`;
         const show = r => {
-          if (!still(my)) return;
-          out.innerHTML = r.new ? `<div class="card ch-win">${AXBadge.medal(c)}<div><h2>You earned the badge!</h2><p translate="no"><b>${esc(c.title)}</b></p>
+          markAnswers(form, run.questions, r);
+          const pts = r.late ? 0 : r.correct * 20 + (r.correct ? Math.round(Math.max(0, c.minutes * 60 - r.ms / 1000) / 4) : 0), best = st().challenges[id];
+          if (best === undefined || pts > best){ st().challenges[id] = pts; if (best === undefined) Store.addPoints(15, "challenge completed"); }
+          Store.save(); track("challenge", { id, score:pts });
+          const left = draft ? 3 : r.mine.left;
+          out.innerHTML = `<div class="notice ${r.pass ? "ok" : "bad"}"><b>${r.correct}/${n} correct · ${pts} points</b> <span translate="no">⏱ ${mmss(r.ms)}</span>${r.late ? ` <span>The time was over before your answers arrived.</span>` : ""}</div>`
+            + (r.new ? `<div class="card ch-win">${AXBadge.medal(c)}<div><h2>You earned the badge!</h2><p translate="no"><b>${esc(c.title)}</b></p>
               <p class="small muted">Download it, print it, or find it on your dashboard.</p>${links(`<a class="btn" href="#/badge/${esc(id)}">See my badge</a>`)}</div></div>`
             : r.pass ? links(earnedBadge(id) ? `<a class="btn" href="#/badge/${esc(id)}">See my badge</a>` : "")
-            : `<p>${`You need ${c.pass}% to earn the badge.`}</p>${links(`<button type="button" data-again>Try again</button>`)}`;
+            : `<p>${`You need ${c.pass}% to earn the badge.`} <b>${esc(left ? leftToday(left) : I18N.t("You used your 3 attempts today."))}</b></p>${links(left ? `<button type="button" data-again>Try again</button>` : "")}`);
           const again = out.querySelector("[data-again]"); if (again) again.onclick = () => { challengePage(id); window.scrollTo(0, 0); };
-          if (r.new) out.scrollIntoView({ block:"center", behavior:"smooth" });
+          out.scrollIntoView({ block:"center", behavior:"smooth" });
         };
-        // the server grades the same answers and gives the badge (server/challenges.py grade)
+        // the server grades the answers with its own clock, and gives the badge and the Diamonds (server/challenges.py grade)
         const send = async () => {
+          out.innerHTML = `<p class="muted">Checking your answers…</p>`;
           try {
-            const r = await api("POST", "/api/challenge", { id, lang:c.lang, picks });
-            st().earned = r.earned; Store.save(); show(r);
+            const r = await api("POST", "/api/challenge", { id, run:run.run, picks });
+            if (!draft) AX.myChallenges[id] = r.mine;
+            st().earned = r.earned;
+            if (typeof r.balance === "number"){ AXDiamonds.balance(r.balance); AXDiamonds.show(r.got); }
             if (r.new && window.AXNotify) AXNotify.refresh();
+            if (still(my)){ show(r); rank(); }
           } catch(err){
             if (!still(my)) return;
-            out.innerHTML = `<div class="notice bad"><span>${esc(I18N.t(err.status ? err.message : "Your result could not be sent: check your connection."))}</span> <button type="button" class="ghost small" data-send>Send again</button></div>`;
-            out.querySelector("[data-send]").onclick = send;
+            out.innerHTML = `<div class="notice bad"><span>${esc(I18N.t(err.status ? err.message : "Your result could not be sent: check your connection."))}</span> ${err.status && err.status < 500 ? "" : `<button type="button" class="ghost small" data-send>Send again</button>`}</div>`;
+            const b = out.querySelector("[data-send]"); if (b) b.onclick = send;
           }
         };
         send();
-      }, "Finish")}</div>`;
+      }, "Finish", true)}</div>`;
       const tick = () => {
         const el = document.getElementById("timer"); if (!el){ clearInterval(iv); return; }
-        el.textContent = `⏱ ${Math.floor(left/60)}:${String(left%60).padStart(2,"0")}`;
-        if (left-- <= 0 && !finished){
+        const left = end - Date.now();
+        el.textContent = `⏱ ${mmss(left)}`;
+        if (left <= 0 && !finished){
           clearInterval(iv);
           const form = box.querySelector("form");
           form.querySelectorAll("input[required]").forEach(x => x.required = false); // unanswered = wrong
@@ -3165,7 +3229,8 @@ ${featured.length ? `<section class="section">
       ["Where do I find my notes and bookmarks?", "On your dashboard, in one folder per course. You can also download the notes of a course as a PDF.", ["Open my dashboard", "#/dashboard"]]]],
     ["Points and certificates", [
       ["How do I earn points?", "You get 10 points for creating your account, 5 for each chapter you finish, 15 for passing a final exam, 15 for each challenge you complete, and in the community 5 for each post and 10 for each answer that is published at once."],
-      ["How do I earn a badge?", "Pass a challenge: its page says how many right answers you need. The badge then shows on your dashboard and profile, and you can download it or print it. You can take a challenge as often as you like.", ["See the challenges", "#/challenges"]],
+      ["How do I earn a badge?", "Pass a challenge: its page says how many right answers you need. The badge then shows on your dashboard and profile, and you can download it or print it. You have 3 attempts a day at each challenge.", ["See the challenges", "#/challenges"]],
+      ["How does the challenge ranking work?", "The member who completed the most challenges is first. With the same number, the fewest attempts win, then the least time. Your first pass of each challenge counts; later attempts are practice. Passing a challenge also gives its Diamonds, once.", ["See the ranking", "#/challenges"]],
       ["What are Diamonds?", "Diamonds are AUTOLAXY’s virtual reward: you earn them by completing lessons, quizzes and courses, answering the questions of news articles, coming back every day, and helping others in the community. You use them to unlock Premium features. They have no cash value and cannot be sold, given away or paid out.", ["See my Diamonds", "#/diamonds"]],
       ["Why did I not get Diamonds?", "Each lesson, quiz, course and article pays once, after the time it takes to read it. There are limits per day and per week, shown on the Earn tab. Lessons you completed before Diamonds existed do not pay.", ["See how to earn", "#/diamonds?tab=earn"]],
       ["How do I get a certificate?", "Confirm your name first, on the site (Profile, then Check and confirm my name): it is printed on your certificates. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your name and its own ID."],

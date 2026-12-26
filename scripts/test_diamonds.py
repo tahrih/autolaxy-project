@@ -351,6 +351,79 @@ check("the member's file", len(call("ann", "GET", "/api/account/export")[1]["dia
 post("ann", "/api/account/delete", {"confirm": "ann@example.com"})
 tx = call("boss", "GET", f"/api/admin/diamonds?view=tx&from={first}&to={last}")[1]
 check("a deleted account leaves no name", all("ann" not in r["who"] for r in tx["rows"]) and ds.read_text(dm._file("ann@example.com")) is None)
+print("\n-- challenges: the clock, 3 attempts a day, the reward, the ranking")
+import challenges as ch  # noqa: E402
+now = [time.time() + clock[0]]
+ch._now = lambda: now[0]
+save = lambda title, **k: post("boss", "/api/admin/challenges", {"challenge": {"minutes": 5, "pass": 75, "published": True, "versions": {"en": {"title": title, "desc": "", "questions": Q}}, **k}})[1]["challenge"]
+c1, c2 = save("First one", gems=40), save("Second one")
+RIGHT, WRONG = [1] * 4, [0] * 4
+
+
+def play(u, c, picks, seconds):
+    s, r = post(u, "/api/challenge/start", {"id": c["id"], "lang": "en"})
+    if s != 200:
+        return s, r
+    now[0] += seconds
+    return post(u, "/api/challenge", {"id": c["id"], "run": r["run"], "picks": picks})
+
+
+for u in ("gus", "hal", "ivy", "jan"):
+    assert post(u, "/api/profile", {"first": u.title(), "last": "Test", "username": u + "_x", "role": "Student", "level": "Beginner", "country": "France"})[0] == 200
+s, r = call("gus", "GET", "/api/challenges")
+check("the list holds no question and no answer", s == 200 and "questions" not in json.dumps(r["challenges"]) and all(c["gems"] > 0 for c in r["challenges"]))
+s, r = post("gus", "/api/challenge/start", {"id": c1["id"], "lang": "en"})
+check("the questions come without the answers", s == 200 and set(r["questions"][0]) == {"q", "options"} and r["mine"]["left"] == 2)
+again = post("gus", "/api/challenge/start", {"id": c1["id"], "lang": "en"})[1]
+check("a page loaded again goes on with the same attempt", again["run"] == r["run"] and again["mine"]["left"] == 2)
+check("answers without a started attempt: refused", post("hal", "/api/challenge", {"id": c1["id"], "run": "x", "picks": RIGHT})[0] == 400)
+now[0] += 180
+before = bal("gus")
+s, r = post("gus", "/api/challenge", {"id": c1["id"], "run": r["run"], "picks": RIGHT})
+check("passed: badge, time of the server's clock, the challenge's Diamonds", r["pass"] and r["new"] and 179000 <= r["ms"] <= 181000 and bal("gus") == before + 40, r)
+with ThreadPoolExecutor(4) as pool:
+    list(pool.map(lambda _: post("gus", "/api/challenge", {"id": c1["id"], "run": again["run"], "picks": RIGHT}), range(4)))
+check("the same answers sent again pay nothing more", bal("gus") == before + 40)
+play("gus", c1, RIGHT, 5)
+check("passed again: no second reward", bal("gus") == before + 40)
+s, r = play("hal", c1, WRONG, 20)
+check("failed: no right answer is shown, no Diamonds", s == 200 and not r["pass"] and "answers" not in r and not bal("hal"), r)
+play("hal", c1, RIGHT, 20)
+play("ivy", c1, RIGHT, 120)
+play("jan", c1, RIGHT, 400)   # after the end
+board = lambda c="", u="gus": call(u, "GET", "/api/challenges/board?id=" + c)[1]
+names = lambda b: [x["name"][:3] for x in b["rows"]]
+check("one challenge: first attempt before a faster second one, then the time; too late is not passed", names(board(c1["id"])) == ["ivy", "gus", "hal"], board(c1["id"]))
+check("practice does not change the result", board(c1["id"])["me"]["ms"] >= 179000 and board(c1["id"])["me"]["tries"] == 1)
+play("hal", c2, RIGHT, 200)
+check("all: the most challenges completed is first", names(board()) == ["hal", "ivy", "gus"], board())
+for _ in range(2):
+    s, r = play("jan", c1, WRONG, 10)
+s4, r4 = play("jan", c1, RIGHT, 10)
+check("3 attempts a day, not more", s == 200 and r["mine"]["left"] == 0 and s4 == 400 and "tomorrow" in r4["error"], r4)
+check("another challenge has its own attempts", play("jan", c2, WRONG, 10)[0] == 200)
+with ThreadPoolExecutor(6) as pool:
+    runs = list(pool.map(lambda _: post("eve", "/api/challenge/start", {"id": c1["id"], "lang": "en"}), range(6)))
+check("started 6 times at once: one attempt", len({r["run"] for _, r in runs}) == 1 and runs[0][1]["mine"]["left"] == 2)
+now[0] += 86400
+s, r = play("jan", c1, RIGHT, 10)
+check("the next day: new attempts, all of them count in the ranking", r["pass"] and board(c1["id"], "jan")["me"]["tries"] == 4, r)
+post("ivy", "/api/state", {"reset": True})
+check("starting again from zero leaves the ranking…", "ivy" not in names(board()))
+play("ivy", c1, RIGHT, 3)
+check("…and does not improve the result", board(c1["id"], "ivy")["me"]["ms"] == 120000 and bal("ivy") > 0)
+play("boss", c1, RIGHT, 3)
+check("the team is not ranked and gets no Diamonds", "bos" not in names(board()) and not any(x["k"] == "challenge" for x in call("boss", "GET", "/api/diamonds")[1]["history"]))
+check("a visitor sees no ranking and starts nothing", call(None, "GET", "/api/challenges/board")[0] == 401 and post(None, "/api/challenge/start", {"id": c1["id"]})[0] in (401, 403))
+s, r = post("hal", "/api/challenge/start", {"id": c1["id"], "lang": "en"})
+post("boss", "/api/admin/challenges", {"challenge": {**c1, "minutes": 6, "updated": 0}}), time.sleep(1.1)
+post("boss", "/api/admin/challenges", {"challenge": {**c1, "minutes": 7}})
+s2, r2 = post("hal", "/api/challenge", {"id": c1["id"], "run": r["run"], "picks": RIGHT})
+check("changed meanwhile: the attempt is given back", s2 == 400 and call("hal", "GET", "/api/challenges")[1]["mine"][c1["id"]]["left"] == r["mine"]["left"] + 1, r2)
+check("in the member's file", any(x["challenge"] == "First one" for x in call("gus", "GET", "/api/account/export")[1]["challengeAttempts"]))
+post("gus", "/api/account/delete", {"confirm": "gus@example.com"})
+check("a deleted account leaves the ranking", "gus" not in names(board(u="hal")) and "gus@example.com" not in ds.read("challenge_runs.json", {}))
+
 off = {**dm._seed(), "on": False}
 admin({"save": "general", "value": off})
 check("switched off: nothing is given or sold, unlocks stay", gem("bob", "checkin")[1]["got"] == [] and gem("dan", "unlock", {"item": sid})[0] == 404 and gem("dan", "cv")[0] == 200)

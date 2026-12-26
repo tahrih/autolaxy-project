@@ -13,7 +13,7 @@ window.AXGems = (function(){
   const own = s => `<span translate="no">${esc(s)}</span>`;           // a text of an admin
   const amount = (n, sign = "") => `<span class="gm-n">${gem()}<b>${sign}${num(Math.abs(n))}</b></span>`;
   const bar = (n, of) => `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${of}" aria-valuenow="${Math.min(n, of)}"><span style="width:${of ? Math.min(100, Math.round(n / of * 100)) : 0}%"></span></div>`;
-  const EMO = { daily:"📅", start:"🚀", streak:"🔥", lesson:"📘", quiz:"🧠", course:"🎓", news:"📰", post:"✍️", reply:"💬", answer:"✅", votes:"👍", weekly:"🏁", achievement:"🏅", ad:"🎬", admin:"🛠️", take:"🛠️", buy:"🔓", back:"↩️" };
+  const EMO = { daily:"📅", start:"🚀", streak:"🔥", lesson:"📘", quiz:"🧠", course:"🎓", news:"📰", post:"✍️", reply:"💬", answer:"✅", votes:"👍", weekly:"🏁", challenge:"🏆", achievement:"🏅", ad:"🎬", admin:"🛠️", take:"🛠️", buy:"🔓", back:"↩️" };
   const HREF = { start:"#/academy", lesson:"#/academy", quiz:"#/academy", course:"#/academy", news:"#/news", post:"#/community", reply:"#/community", answer:"#/community", votes:"#/community" };
   const HOW = {
     daily: () => T("Visit AUTOLAXY once a day."),
@@ -71,7 +71,8 @@ window.AXGems = (function(){
         <div class="gm-earn">${o.rewards.map(r => `<div class="card gm-er"><span class="gm-ei" aria-hidden="true">${EMO[r.kind]}</span><div><h3>${esc(T(KIND[r.kind]))}</h3><p class="small">${esc(HOW[r.kind](o.rules))}</p>
             ${r.kind === "news" ? `<p class="small muted">${nNews ? esc(nNews === 1 ? T("1 article has questions.") : T("{0} articles have questions.", nNews)) : "No article has questions at the moment."}</p>` : ""}
             <p class="small muted">${r.kind === "daily" ? (o.streak.today ? `<b class="ok-text">✓ ${esc(T("Received today"))}</b>` : "") : esc(T("Today: {0} / {1}", Math.min(r.today, r.day), r.day)) + " · " + esc(T("this week: {0} / {1}", Math.min(r.inWeek, r.week), r.week))}</p></div>
-          <div class="gm-ea">${amount(r.amount, "+")}${HREF[r.kind] ? `<a class="btn ghost small" href="${HREF[r.kind]}">Go</a>` : ""}</div></div>`).join("")}</div>
+          <div class="gm-ea">${amount(r.amount, "+")}${HREF[r.kind] ? `<a class="btn ghost small" href="${HREF[r.kind]}">Go</a>` : ""}</div></div>`).join("")}${(l => l.length ? `<div class="card gm-er"><span class="gm-ei" aria-hidden="true">🏆</span><div><h3>${esc(T(KIND.challenge))}</h3>
+            <p class="small">Pass a challenge. Each one pays once, the number shown on its card.</p></div><div class="gm-ea">${amount(Math.max(...l.map(c => c.gems)), "+")}<a class="btn ghost small" href="#/challenges">Go</a></div></div>` : "")((AX.challenges || []).filter(c => c.published))}</div>
         <section class="card gm-steps"><h2>Daily streak</h2><p class="small">Come back every day: each step pays its bonus once per streak. A missed day starts a new streak.</p>
           <ol>${o.streak.steps.map(s => `<li class="${o.streak.n >= s.days ? "on" : ""}"><b>${esc(T("{0} days", s.days))}</b>${amount(s.amount, "+")}</li>`).join("")}</ol></section>
         <details class="card gm-know" id="gmRules"><summary><b>Good to know</b></summary><ul class="small">

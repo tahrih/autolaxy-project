@@ -330,14 +330,15 @@ window.Admin = (function(){
     const asked = c => { const a = A().approval("course", c.id); return a && a.state === "pending"; };
     el.innerHTML = `
       <div class="row" style="justify-content:space-between;margin-bottom:1rem">
-        <p class="muted" style="margin:0">${admin ? "Courses you create here appear in the Academy once published, for learners whose language has a version of the course. Drafts are only visible to admins."
+        <p class="muted" style="margin:0">${admin ? "Published courses appear in the Academy, for learners whose language has a version of the course. Only admins see drafts."
           : "You write courses as drafts. When one is ready, ask an admin to publish it: it appears in the Academy once they approve it."}</p>
         <a class="btn" href="#/course/new">＋ New course</a>
       </div>
       ${list.length && admin ? `<div class="card home-pick" id="homePick"></div>` : ""}
+      <div class="al-bar" id="crFind"></div>
       <div class="card" style="padding:.4rem">${list.length ? `<div class="table-wrap"><table>
         <tr><th>Course</th>${admin ? "<th>Home page</th>" : ""}<th>Status</th><th>Languages</th><th>Level</th><th class="num">Chapters</th><th class="num">Lessons</th><th class="num">Quizzes</th><th>Updated</th><th></th></tr>
-        ${list.map(c => `<tr>
+        ${list.map(c => `<tr data-row>
           <td style="min-width:13rem"><b translate="no">${esc(c.icon)} ${esc(c.title)}</b><div class="small muted" translate="no">${esc(c.category)}</div></td>
           ${admin ? `<td><label class="home-check"><input type="checkbox" data-home="${esc(c.id)}"> <span class="small">Show</span></label></td>` : ""}
           <td>${flow.tag("course", c.id, c.published)}</td>
@@ -349,6 +350,16 @@ window.Admin = (function(){
             ${!admin && !c.published && !asked(c) ? `<button class="small" data-ask="${esc(c.id)}">Ask to publish</button>` : ""}
             ${flow.canChange(c.published) ? `<button class="ghost small del" data-del="${esc(c.id)}" data-t="${esc(c.title)}">Delete</button>` : ""}</td></tr>`).join("")}</table></div>`
         : `<p class="muted" style="padding:1rem">You have not created a course yet. <a href="#/course/new">Create the first one</a>.</p>`}</div>`;
+    const price = c => c.premium ? c.gems || AX.gemPrices.course : 0, byName = (a, b) => a.title.localeCompare(b.title, loc());
+    AXlist.finder(document.getElementById("crFind"), { key:"courses", label:"Search courses", none:"No course matches these filters.", rows:[...el.querySelectorAll("[data-row]")], items:list,
+      text:c => [c.id, c.category, ...(c.skills || []), ...Object.values(c.versions || { en:c }).map(v => v.title)].join(" "),
+      menus:[{ id:"cat", label:"Category", all:"All categories", options:[...new Set(list.map(c => c.category))].filter(Boolean).sort().map(x => [x, x, true]), is:(c, v) => c.category === v },
+        { id:"level", label:"Level", all:"All levels", options:Object.keys(AX.levels).map(x => [x, x]), is:(c, v) => c.level === v },
+        { id:"access", label:"Access", all:"Free and Premium", options:[["free", "Free"], ["premium", "Premium"]], is:(c, v) => !!c.premium === (v === "premium") },
+        { id:"status", label:"Status", all:"Every status", options:[["on", "Published"], ["off", "Draft"]], is:(c, v) => !!c.published === (v === "on") },
+        AXlist.language((c, l) => c.langs.includes(l))],
+      sorts:[["", "Usual order"], ["name", "Name (A–Z)", byName], ["new", "Last updated", (a, b) => (b.updated || 0) - (a.updated || 0)],
+        ["up", "Diamonds: low to high", (a, b) => price(a) - price(b)], ["down", "Diamonds: high to low", (a, b) => price(b) - price(a)]] });
     /* The courses of the home page: ticked in the table, ordered here (top = first on the home page). Saved at once. */
     const byId = id => list.find(c => c.id === id);
     /* What the home page shows: the picked courses that are published, then the newest published ones, up to the number. */
