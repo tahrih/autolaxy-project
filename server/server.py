@@ -5,7 +5,6 @@ Standard library only. Run from the project folder:
 Settings live in server/config.json (created from config.example.json on first run).
 """
 import gzip
-import hmac
 import http.cookies
 import json
 import os
@@ -75,9 +74,8 @@ SIM_LOCKED = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Premi
 
 # ---------------------------------------------------------------- config & data
 def online_url():
-    """The address of the site online, from the host's settings: known also when Supabase does not answer."""
-    site = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
-    return os.environ.get("AUTOLAXY_BASE_URL") or (f"https://{site}" if site else "http://localhost:8000")
+    """The address of the site when its data is in Supabase: known also when Supabase does not answer."""
+    return os.environ.get("AUTOLAXY_BASE_URL") or "http://localhost:8000"
 
 
 def load_config():
@@ -142,8 +140,6 @@ class Handler(SimpleHTTPRequestHandler):
 
     def client_ip(self):
         # Behind a reverse proxy (HTTPS hosting) every request comes from the proxy; it passes the visitor's address on.
-        if os.environ.get("VERCEL"):   # written by Vercel itself, whatever the visitor sends
-            return self.headers.get("X-Real-Ip") or "unknown"
         fwd = self.headers.get("X-Forwarded-For")
         if self.cfg().get("behind_proxy") and fwd:
             return fwd.split(",")[-1].strip()
@@ -193,7 +189,7 @@ class Handler(SimpleHTTPRequestHandler):
         return (sid.value, s) if s else (None, None)
 
     def pack(self, body):
-        """A large answer, compressed when the visitor's browser can read it (Vercel refuses more than 4.5 MB)."""
+        """A large answer, compressed when the visitor's browser can read it."""
         if cloud.ON and len(body) > 1000000 and "gzip" in self.headers.get("Accept-Encoding", ""):
             return gzip.compress(body, 5), [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
         return body, []
@@ -448,11 +444,6 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True, "username": ds.check_username(q.get("u"), email)})
             except ValueError as e:
                 return self.send_json({"ok": False, "error": str(e), "suggestions": ds.suggest_usernames(*names, email=email)})
-        if path == "/api/cron" and cloud.ON:   # Vercel calls it once a day (vercel.json): no thread reads the feeds there
-            secret = os.environ.get("CRON_SECRET", "")
-            if len(secret) < 16 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()):
-                return self.send_json({"error": "Forbidden"}, 403)
-            return self.send_json({"feeds": news.run_due()})
         if path == "/api/config":
             return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME, "ads": diamonds.standard_ads(), "offers": plans.offers(), "gemPrices": diamonds.config()["prices"]})   # never its keys
         if path == "/api/courses":
@@ -529,7 +520,7 @@ class Handler(SimpleHTTPRequestHandler):
         m = ds.UPLOAD_HTML_RE.fullmatch(urllib.parse.unquote(path).lower())
         if m:
             return self.send_upload_html(m.group(1))
-        if cloud.ON and re.fullmatch(r"/uploads/[\w.-]+", path, re.A):   # on Vercel next.config.ts answers these before
+        if cloud.ON and re.fullmatch(r"/uploads/[\w.-]+", path, re.A):   # pictures and PDFs: the storage bucket
             return self.redirect(f"{supa.conf()['url']}/storage/v1/object/public/{cloud.BUCKET}/{path[9:]}")
         return None if self.send_page(path) else super().do_GET()
 
@@ -1197,14 +1188,6 @@ class Handler(SimpleHTTPRequestHandler):
         if not who:
             return
         if path == "/api/admin/upload":
-            q = self.query()
-            if q.get("sign"):   # {size, type}: a file too large for the online server goes straight to the storage
-                b = self.read_json() or {}
-                r = self.guarded(ds.sign_upload, b.get("size"), b.get("type"))
-                return None if r is Ellipsis else self.send_json(r)
-            if q.get("done"):
-                r = self.guarded(ds.finish_upload, q["done"])
-                return None if r is Ellipsis else self.send_json({"url": r})
             data = self.read_body(ds.MAX_PDF)
             if not data:
                 self.close_connection = True  # the body is not read
@@ -1638,6 +1621,35 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"error": "Not found"}, 404)
 
 
+BUSY = ('<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>AUTOLAXY</title>'
+        '<body style="font-family:system-ui,sans-serif;padding:3rem 1rem;text-align:center;color:#555">'
+        '<p>AUTOLAXY is not available at the moment. Please try again in a minute.</p></body></html>')
+
+
+class CloudHandler(Handler):
+    """With the data in Supabase: 503 when it does not answer, never a page made from missing data."""
+    def answer(self, action):
+        try:
+            return action()
+        except cloud.CloudError as e:
+            print("cloud:", e, file=sys.stderr, flush=True)
+            if self.path.startswith(("/api", "/auth")):
+                return self.send_json({"error": "The server is busy. Please try again in a moment."}, 503, [("Retry-After", "5")])
+            return self.send_html(BUSY, 503, [("Retry-After", "5")])
+
+    def do_GET(self):
+        return self.answer(super().do_GET)
+
+    def do_HEAD(self):
+        return self.answer(super().do_HEAD)
+
+    def do_POST(self):
+        return self.answer(super().do_POST)
+
+    def do_DELETE(self):
+        return self.answer(super().do_DELETE)
+
+
 def read_feeds():
     """Reads the news sources (RSS, Atom, JSON) whose time has come, every minute, while the server runs."""
     time.sleep(15)
@@ -1656,7 +1668,7 @@ def main():
     # On Windows, address reuse would let two servers share one port silently; refuse instead.
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
     try:
-        srv = ThreadingHTTPServer((host, port), Handler)
+        srv = ThreadingHTTPServer((host, port), CloudHandler if cloud.ON else Handler)
     except OSError:
         sys.exit(f"Port {port} is already in use. Is AUTOLAXY already running in another window?")
     srv.cfg, srv.cfg_mtime = cfg, ds.stamp("config.json") if cloud.ON else os.path.getmtime(CONFIG_PATH)

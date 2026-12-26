@@ -246,7 +246,6 @@ def save_file(sid, lang, text):
                 raise ValueError(f"The HTML file can be at most {MAX_HTML // (1024 * 1024)} MB.")
             if not HTML_HINT.search(text[:200000]):
                 raise ValueError("This file does not look like an HTML page.")
-            ds.check_online_size(data)
             ds.write_text(_name(sid, lang), text)
             s["files"][lang] = {"v": int(time.time() * 1000), "size": len(data)}
         s["updated"] = int(time.time())

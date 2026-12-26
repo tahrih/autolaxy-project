@@ -4,8 +4,7 @@ Every call to Supabase is made here: the browser (js/sb.js) only talks to this s
 auth_post) and never gets the project's keys. Supabase checks who the person is (Google, GitHub, or e-mail address +
 password), then server.py opens its own session (ax_sid), so the rest of the platform does not depend on Supabase.
 
-The keys are environment variables, set at the host or in .env.local in the project folder (git-ignored, never served;
-a variable of the environment wins over the file; a change of the file needs no restart):
+The keys are only in .env.local in the project folder (git-ignored, never served; a change of the file needs no restart):
     SUPABASE_URL               https://xxxx.supabase.co
     SUPABASE_ANON_KEY          the anon or publishable key
     SUPABASE_SERVICE_ROLE_KEY  optional: only used to delete the Supabase user when a member deletes their account
@@ -58,7 +57,7 @@ def _env_file():
 def conf():
     """{url, anon_key, service_role_key} when Supabase is set up, else None."""
     saved = _env_file()
-    c = {k: (os.environ.get(name) or saved.get(name) or "").strip() for k, name in ENV_NAMES.items()}
+    c = {k: (saved.get(name) or "").strip() for k, name in ENV_NAMES.items()}
     c["url"] = c["url"].rstrip("/")
     return c if c["url"].startswith("https://") and c["anon_key"] else None
 
