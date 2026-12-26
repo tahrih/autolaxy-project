@@ -2083,7 +2083,12 @@ ${news.length ? `<section class="section">
     return file.text();
   }
 
+  /* Each analysis costs Diamonds (gemPrices.cv, taken by the server: server/diamonds.py cv_pay), nothing with full access. The last
+     one stays while the site is open, so that leaving the page does not lose what was paid. */
+  let lastCv = null;   // {who, text}
+  const cvPrice = () => AXDiamonds.on() && !Store.isPremium() ? (serverCfg.gemPrices || {}).cv || 0 : 0;
   function cvTab(left){
+    const price = cvPrice(), who = ((Store.account() || {}).user || {}).email || "";
     document.getElementById("tab").innerHTML = `
       <div class="split"><div>
         <div class="card">
@@ -2091,8 +2096,9 @@ ${news.length ? `<section class="section">
           <p class="small">Your CV is processed in this browser and by the AI model running on this computer. It is not uploaded to any server.</p>
           <label for="cvFile">CV file (PDF or TXT)</label><input type="file" id="cvFile" accept=".pdf,.txt,.md">
           <label for="cvText">…or paste the text</label><textarea id="cvText" style="min-height:10rem" placeholder="Education, skills, experience…"></textarea>
-          <div class="row" style="margin-top:.7rem"><button id="go">Analyse my CV</button><button class="ghost" id="sample">Use a sample CV</button></div>
-          <p class="small muted" id="cvMsg"></p>
+          <div class="row" style="margin-top:.7rem"><button id="go"><span>Analyse my CV</span>${price ? ` <span class="cv-price" translate="no">−${AXDiamonds.num(price)} ${AXDiamonds.gem()}</span>` : ""}</button><button class="ghost" id="sample">Use a sample CV</button></div>
+          ${price ? `<p class="small muted">${esc(AXDiamonds.T("Each analysis costs {0} Diamonds. Only the payment goes to our server, never your CV.", AXDiamonds.num(price)))}</p>` : ""}
+          <p class="small muted" id="cvMsg" role="status"></p>
         </div>
         <div id="cvOut"></div>
       </div>
@@ -2108,13 +2114,33 @@ ${news.length ? `<section class="section">
       try { document.getElementById("cvText").value = (await readFile(f)).trim(); msg.textContent = "File read. Press “Analyse my CV”."; }
       catch(err){ msg.textContent = err.message; }
     };
-    document.getElementById("go").onclick = () => {
-      const text = document.getElementById("cvText").value.trim();
+    const go = document.getElementById("go"); let tid = "";   // the same id is sent again after a lost connection: paid once
+    go.onclick = async () => {
+      const text = document.getElementById("cvText").value.trim(), my = seq;
       if (text.length < 40){ msg.textContent = "Add a bit more of your CV so the analysis is meaningful."; return; }
       msg.textContent = "";
+      if (price){
+        go.disabled = true; tid = tid || [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, "0")).join("");
+        try {
+          const p = await AXDiamonds.api("/cv/pay", { id:tid }); tid = "";
+          AXDiamonds.balance(p.balance); if (p.paid) AXDiamonds.spent(p.paid, "", "CV analysis");
+        } catch(e){
+          go.disabled = false;
+          const has = (AXDiamonds.get() || {}).balance || 0;
+          if (e.status === 400 && has < price) AXGems.tooFew("📄", "CV analysis", price, has);
+          else msg.textContent = I18N.t(e.status ? e.message : "No connection. Please try again.");
+          return;
+        }
+        go.disabled = false;
+      }
+      lastCv = { who, text };
+      if (!still(my) || !go.isConnected) return;
+      report(text, true);
+    };
+    const report = (text, fresh) => {
       const r = analyseCv(text), u = st().user;
-      track("cv_analyse", { top:r.paths[0] ? r.paths[0].role.title : "" });
-      if (u){ u.skills = r.skills; Store.save(); }
+      if (fresh) track("cv_analyse", { top:r.paths[0] ? r.paths[0].role.title : "" });
+      if (u && fresh){ u.skills = r.skills; Store.save(); }
       document.getElementById("cvOut").innerHTML = `
         <div class="card" style="margin-top:1rem">
           <h2>Career report</h2>
@@ -2168,6 +2194,7 @@ ${news.length ? `<section class="section">
         e.target.disabled = false;
       };
     };
+    if (lastCv && lastCv.who === who){ document.getElementById("cvText").value = lastCv.text; report(lastCv.text); }
   }
 
   function roadTab(left){
@@ -3263,6 +3290,7 @@ ${news.length ? `<section class="section">
       ["How do I earn a badge?", "Pass a challenge: its page says how many right answers you need. The badge then shows on your dashboard and profile, and you can download it or print it. You have 3 attempts a day at each challenge.", ["See the challenges", "#/challenges"]],
       ["How does the challenge ranking work?", "The member who completed the most challenges is first. With the same number, the fewest attempts win, then the least time. Your first pass of each challenge counts; later attempts are practice. Passing a challenge also gives its Diamonds, once.", ["See the ranking", "#/challenges"]],
       ["What are Diamonds?", "Diamonds are AUTOLAXY’s virtual reward: you earn them by completing lessons, quizzes and courses, answering the questions of news articles, coming back every day, and helping others in the community. You use them to unlock Premium features. They have no cash value and cannot be sold, given away or paid out.", ["See my Diamonds", "#/diamonds"]],
+      ...(cvPrice() ? [["How much does the CV analysis cost?", "Each analysis costs a few Diamonds: the button shows how many. Your last analysis stays on the page until you close the site.", ["Open the CV analyzer", "#/ai?tab=cv"]]] : []),
       ["Why did I not get Diamonds?", "Each lesson, quiz, course and article pays once, after the time it takes to read it. There are limits per day and per week, shown on the Earn tab. Lessons you completed before Diamonds existed do not pay.", ["See how to earn", "#/diamonds?tab=earn"]],
       ["How do I get a certificate?", "Confirm your name first, on the site (Profile, then Check and confirm my name): it is printed on your certificates. Then finish the lessons and quizzes of a course and pass its final exam with 70% or more. Your certificate shows your name and its own ID."],
       ["How can someone check my certificate?", "Every certificate has an ID. Anyone can enter it on the Check a certificate page to see that it is real.", ["Check a certificate", "#/verify"]]]],

@@ -844,7 +844,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def diamonds_post(self, what, email, body):
         """POST /api/diamonds/<what>: checkin; open, claim {kind lesson|quiz, course, lang, key, picks} or {kind news, id, picks};
-        unlock {item}; hide {on}; cv; ad/start; ad/done {id, result}. Never an amount: server/diamonds.py decides everything."""
+        unlock {item}; hide {on}; cv; cv/pay {id}; ad/start; ad/done {id, result}. Never an amount: server/diamonds.py decides everything."""
         if not self.registered():
             return self.send_json({"error": "Finish creating your account first."}, 403)
         if self.limited("gembuy" if what in ("unlock", "ad/start", "ad/done") else "gem", email):
@@ -853,7 +853,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": "Request too large or not valid JSON."}, 400)
         calls = {"checkin": lambda: diamonds.checkin(email), "open": lambda: diamonds.opened(email, body, self.has_course(email)),
                  "claim": lambda: diamonds.claim(email, body, self.has_course(email)), "unlock": lambda: diamonds.unlock(email, str(body.get("item") or ""), self.premium(email)),
-                 "hide": lambda: diamonds.set_hidden(email, body.get("on") is True), "cv": lambda: {"prompt": diamonds.cv_prompt(email, self.premium(email))},
+                 "hide": lambda: diamonds.set_hidden(email, body.get("on") is True), "cv/pay": lambda: diamonds.cv_pay(email, body.get("id"), self.premium(email)), "cv": lambda: {"prompt": diamonds.cv_prompt(email, self.premium(email))},
                  "ad/start": lambda: diamonds.ad_start(email), "ad/done": lambda: diamonds.ad_done(email, str(body.get("id") or ""), body.get("result"))}
         if what not in calls:
             return self.send_json({"error": "Not found"}, 404)

@@ -13,7 +13,7 @@ window.AXGems = (function(){
   const own = s => `<span translate="no">${esc(s)}</span>`;           // a text of an admin
   const amount = (n, sign = "") => `<span class="gm-n">${gem()}<b>${sign}${num(Math.abs(n))}</b></span>`;
   const bar = (n, of) => `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${of}" aria-valuenow="${Math.min(n, of)}"><span style="width:${of ? Math.min(100, Math.round(n / of * 100)) : 0}%"></span></div>`;
-  const EMO = { daily:"📅", start:"🚀", streak:"🔥", lesson:"📘", quiz:"🧠", course:"🎓", news:"📰", post:"✍️", reply:"💬", answer:"✅", votes:"👍", weekly:"🏁", challenge:"🏆", achievement:"🏅", ad:"🎬", admin:"🛠️", take:"🛠️", buy:"🔓", back:"↩️" };
+  const EMO = { daily:"📅", start:"🚀", streak:"🔥", lesson:"📘", quiz:"🧠", course:"🎓", news:"📰", post:"✍️", reply:"💬", answer:"✅", votes:"👍", weekly:"🏁", challenge:"🏆", achievement:"🏅", ad:"🎬", admin:"🛠️", take:"🛠️", buy:"🔓", use:"📄", back:"↩️" };
   const HREF = { start:"#/academy", lesson:"#/academy", quiz:"#/academy", course:"#/academy", news:"#/news", post:"#/community", reply:"#/community", answer:"#/community", votes:"#/community" };
   const HOW = {
     daily: () => T("Visit AUTOLAXY once a day."),
@@ -253,6 +253,10 @@ window.AXGems = (function(){
       } catch(e){ yes.disabled = false; out.textContent = T(e.status ? e.message : "No connection. Please try again."); }
     };
   }
+  /* Not enough for something that is paid at each use */
+  const tooFew = (icon, name, price, has) => dialog(`<span class="gm-di" aria-hidden="true">${icon}</span><h2>${esc(T("Not enough Diamonds yet"))}</h2><p><b>${esc(T(name))}</b></p>
+    <table><tr><td>Your balance</td><td>${amount(has)}</td></tr><tr><td>Price</td><td>${amount(price)}</td></tr></table>${bar(has, price)}<p class="small muted">${esc(T("{0} more to go", num(price - has)))}</p>
+    <div class="row"><button type="button" class="ghost" data-close>Close</button><a class="btn" href="#/diamonds?tab=earn" data-close>See how to earn</a></div>`, "Not enough Diamonds yet");
   /* A button for the places where a member meets a lock (a Premium course or simulator, the CV evaluation): it shows the price and opens
      the window to unlock it. "" when it is not for sale. */
   const offer = (kind, id = "cv", lead) => { const n = D.on() && ((D.get().offers || {})[kind] || {})[id]; return n ? `<button type="button" class="${lead ? "" : "ghost "}gm-offer" data-gem-buy="${esc(kind === "cv" ? id : kind + ":" + id)}"><span>Unlock with Diamonds</span> ${amount(n)}</button>` : ""; };
@@ -332,5 +336,5 @@ window.AXGems = (function(){
   }
 
   /* f: loads the courses and the account again, so that what was just unlocked is there (js/app.js) */
-  return { init:f => { reload = f; }, page, box, board, offer, amount, newsAd };
+  return { init:f => { reload = f; }, page, box, board, offer, tooFew, amount, newsAd };
 })();

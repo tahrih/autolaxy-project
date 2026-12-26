@@ -830,6 +830,8 @@ Object.assign(window.AX_TR = window.AX_TR || {}, {
 "No Premium course or simulator is published yet.": ["Todavía no hay ningún curso o simulador Premium publicado.", "Aucun cours ou simulateur Premium n’est encore publié.", "Noch ist kein Premium-Kurs oder -Simulator veröffentlicht."],
 "Standard price of a Premium course": ["Precio estándar de un curso Premium", "Prix standard d’un cours Premium", "Standardpreis eines Premium-Kurses"],
 "Standard price of a Premium simulator": ["Precio estándar de un simulador Premium", "Prix standard d’un simulateur Premium", "Standardpreis eines Premium-Simulators"],
+"Price of each CV analysis": ["Precio de cada análisis de CV", "Prix de chaque analyse de CV", "Preis jeder Lebenslauf-Analyse"],
+"0 = free": ["0 = gratis", "0 = gratuit", "0 = kostenlos"],
 "Premium course": ["Curso Premium", "Cours Premium", "Premium-Kurs"],
 "Premium simulator": ["Simulador Premium", "Simulateur Premium", "Premium-Simulator"],
 "Add an item": ["Añadir un artículo", "Ajouter un article", "Artikel hinzufügen"],

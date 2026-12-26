@@ -16,7 +16,7 @@ window.AXDiamonds = (function(){
     + `<path opacity=".95" d="M12 3.5 7.8 9.2h8.4z"/><path opacity=".6" d="M12 3.5h5.5l-1.3 5.7z"/><path opacity=".82" d="M17.5 3.5 22 9.2h-5.8z"/><path opacity=".6" d="M2 9.2h5.8L12 21z"/><path d="M7.8 9.2h8.4L12 21z"/><path opacity=".7" d="M22 9.2h-5.8L12 21z"/></g></svg>`;
   const KIND = { daily:"Daily visit", start:"Course started", streak:"Streak bonus", lesson:"Lesson completed", quiz:"Quiz passed", course:"Course completed", news:"Article read and understood",
     post:"Useful post in the community", reply:"Thoughtful answer", answer:"Accepted answer", votes:"Upvotes from other members", weekly:"Weekly challenge", challenge:"Challenge passed", achievement:"Achievement",
-    ad:"Rewarded ad", admin:"From the AUTOLAXY team", take:"Correction by the AUTOLAXY team", buy:"Unlocked", back:"Reward taken back" };
+    ad:"Rewarded ad", admin:"From the AUTOLAXY team", take:"Correction by the AUTOLAXY team", buy:"Unlocked", use:"CV analysis", back:"Reward taken back" };
   /* A text of an admin (store item, challenge…) in the visitor's language, else in English. */
   const loc = (x, key = "title") => ((x.texts || {})[window.I18N ? I18N.lang : "en"] || {})[key] || x[key] || "";
 
@@ -121,7 +121,7 @@ window.AXDiamonds = (function(){
     }, i * 450));
     if ((got || []).some(g => g && g.amount) && window.AXNotify) setTimeout(AXNotify.refresh, 800);
   }
-  const spent = (n, name) => note(`<span class="gm-nic">${gem()}</span><span class="gm-ntx"><b class="gm-minus">−${num(n)}</b><b>${esc(T("Unlocked"))}</b><span>${esc(name)}</span></span>`, "minus", 5000);
+  const spent = (n, name, what = "Unlocked") => note(`<span class="gm-nic">${gem()}</span><span class="gm-ntx"><b class="gm-minus">−${num(n)}</b><b>${esc(T(what))}</b><span>${esc(name)}</span></span>`, "minus", 5000);
 
   /* ---- the knowledge check under a news article: every answer right once = the reward (members; the server knows the answers) */
   async function checkBox(box, article, me){

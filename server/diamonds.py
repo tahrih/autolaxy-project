@@ -11,7 +11,7 @@ Everything is decided here: the browser only says what the member opened or answ
     by Google for rewards, can pay (see "rewarded ads").
 
 Files (rows of the database online):
-  economy.json                    what the admins set: {on, board, prices {course, sim}: the standard price of a Premium course and simulator
+  economy.json                    what the admins set: {on, board, prices {course, sim, cv}: the standard price of a Premium course and simulator, and of one CV analysis
                                   (its own price is its field `gems`, set in its editor), caps, rules, rewards, streaks, store, weekly, achievements,
                                   resources, ads, renamed {"course:<old id>": new id}}; until the first change: _seed()
   learners/w/<hash of e-mail>.json  one member's wallet: {id (random: the name of the member in the ledger), b balance, te earned, ts spent,
@@ -40,6 +40,7 @@ TX_KEEP, AUDIT_KEEP, OPEN_KEEP = 300, 5000, 60
 MAX_AMOUNT = 100000
 KINDS = ("cv", "resource", "cert")   # the items of the store the admins edit; the Premium courses and simulators are added by _items
 SELLS = ("course", "sim") + KINDS
+SPENT = ("buy", "use")   # unlocked for good or for some days; used once (a CV analysis)
 METRICS = {"lessons": ("lesson",), "quizzes": ("quiz",), "courses": ("course",), "news": ("news",),
            "community": ("post", "reply", "answer"), "days": ("daily",), "streak": (), "earned": ()}
 COLORS = ("teal", "blue", "violet", "rose", "red", "amber", "green", "slate")   # js/badge.js
@@ -62,7 +63,7 @@ def _seed():
     rw = lambda amount, day, week: {"on": True, "amount": amount, "day": day, "week": week}
     return {
         "on": True,
-        "prices": {"course": 300, "sim": 100},   # for the Premium ones without a price of their own
+        "prices": {"course": 300, "sim": 100, "cv": 5},   # for the Premium ones without a price of their own; cv: each CV analysis (0 = free)
         "renamed": {},
         "board": True,
         "caps": {"day": 250, "week": 1000},   # the most a member earns with CAPPED rewards
@@ -280,11 +281,11 @@ def _move(b, w, n, kind, ref="", text=""):
     w["b"] += n
     if n > 0 and kind != "refund":
         w["te"] += n
-    elif kind == "buy":
+    elif kind in SPENT:
         w["ts"] -= n
     elif kind == "back":   # a reward taken back was not earned
         w["te"] = max(0, w["te"] + n)
-    if kind not in NOT_RANKED and kind != "buy":
+    if kind not in NOT_RANKED and kind not in SPENT:
         for f, p in (("wk", _week(b.now)), ("mo", _day(b.now)[:7])):
             w[f] = [p, max(0, (w[f][1] if w[f][0] == p else 0) + n)]
     x = {"id": "d" + secrets.token_hex(8), "t": b.now, "n": n, "b": w["b"], "k": kind, "r": ref, "x": ds.clean_str(text, 140)}
@@ -804,6 +805,22 @@ def unlock(email, iid, premium):
         return _answer(w, [], item=iid)
 
 
+def cv_pay(email, tid, premium):
+    """One analysis of a CV (#/ai?tab=cv): each one costs prices.cv Diamonds, nothing with full access. tid: made by the page for each
+    try, so that sending it again after a lost connection does not cost twice. The CV itself is never sent here."""
+    tid = str(tid or "")
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,40}", tid):
+        raise ValueError("Something went wrong. Reload the page and try again.")
+    with _Book() as b:
+        w, price, ref = b.wallet(email), b.cfg["prices"]["cv"], "cv:" + tid
+        if premium or not b.cfg["on"] or not price or any(x["r"] == ref for x in w["tx"]):
+            return _answer(w, [], paid=0)
+        if w["fz"]:
+            raise PermissionError(FROZEN)
+        _move(b, w, -price, "use", ref)
+        return _answer(w, [], paid=price)
+
+
 def cv_prompt(email, premium):
     """The instructions of the full CV evaluation: only for those who unlocked it (the AI itself runs on the member's device)."""
     if not premium and not unlocked(email)["cv"]:
@@ -1126,7 +1143,8 @@ def _clean(section, v, cfg):
                          "on": bool(x.get("on")), "icon": ds.clean_str(x.get("icon"), 16) or "🔓"}, x))
         return {"store": _ids(out, cfg["store"])}
     if section == "prices":
-        return {"prices": {"course": _int(v.get("course"), 1, MAX_AMOUNT, "Premium course"), "sim": _int(v.get("sim"), 1, MAX_AMOUNT, "Premium simulator")}}
+        return {"prices": {"course": _int(v.get("course"), 1, MAX_AMOUNT, "Premium course"), "sim": _int(v.get("sim"), 1, MAX_AMOUNT, "Premium simulator"),
+                           "cv": _int(v.get("cv", cfg["prices"]["cv"]), 0, MAX_AMOUNT, "CV analysis")}}
     if section == "weekly":
         if any(x.get("metric") in ("streak", "earned") for x in rows):
             raise ValueError("A weekly challenge counts lessons, quizzes, courses, articles, community or days.")
@@ -1317,7 +1335,7 @@ def stats():
     for i in range(29, -1, -1):
         day = _day(now - i * 86400)
         rows = ds.read(f"diamonds/tx-{day}.json", [])
-        days.append({"day": day, "given": sum(x["n"] for x in rows if x["n"] > 0), "spent": -sum(x["n"] for x in rows if x["k"] == "buy"), "people": len({x["w"] for x in rows})})
+        days.append({"day": day, "given": sum(x["n"] for x in rows if x["n"] > 0), "spent": -sum(x["n"] for x in rows if x["k"] in SPENT), "people": len({x["w"] for x in rows})})
         for x in rows:
             k = kinds.setdefault(x["k"], {"n": 0, "sum": 0})
             k["n"], k["sum"] = k["n"] + 1, k["sum"] + x["n"]
