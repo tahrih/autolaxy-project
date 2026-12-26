@@ -34,16 +34,9 @@ yarn-error.log*
 .env*
 !.env.example
 
-# vercel
-.vercel
-
 # AUTOLAXY: secrets and members' personal data
 /server/config.json
 /data/
-# made by scripts/vercel-build.mjs
-/public/css/
-/public/js/
-/public/assets/
 __pycache__/
 
 # typescript
@@ -57,6 +50,3 @@ next-env.d.ts
 /archive/courses-more.js
 /.claude/skills/
 /skills-lock.json
-/public/file.svg
-/public/globe.svg
-/public/window.svg

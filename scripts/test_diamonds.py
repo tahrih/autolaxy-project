@@ -14,8 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server"))
-for k in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "AUTOLAXY_STORE", "VERCEL"):
-    os.environ.pop(k, None)
+os.environ.pop("AUTOLAXY_STORE", None)
 tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 import datastore as ds  # noqa: E402
 ds.DATA_DIR = tmp.name

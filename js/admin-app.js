@@ -15,7 +15,6 @@
     const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show");
     clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
   };
-  const MAX_BODY = 4 * 1024 * 1024;   // online, the server takes 4.5 MB at most in one go; also in server/cloud.py
   async function api(method, url, body, raw){
     let data = raw || (body ? JSON.stringify(body) : undefined), zip = {};
     if (data && (data.size || data.length) > 1e6 && (!raw || raw.type === "text/html") && window.CompressionStream){   // large texts travel compressed
@@ -73,14 +72,6 @@
     // an HTML file (lesson editor, js/richtext.js) is marked twice, by its type and by ?kind=html (server.py admin_post)
     upload: async file => {
       const html = file.type === "text/html";
-      if (!html && file.size > MAX_BODY){   // online: straight to the storage, then checked by the server (server/datastore.py sign_upload)
-        const s = await api("POST", "/api/admin/upload?sign=1", { size:file.size, type:file.type });
-        if (s.put){
-          const r = await fetch(s.put, { method:"PUT", headers:{ "Content-Type":file.type, "x-upsert":"false" }, body:file }).catch(() => ({}));
-          if (!r.ok) throw new Error(T("The file did not arrive. Please try again."));
-          return (await api("POST", "/api/admin/upload?done=" + s.name)).url;
-        }
-      }
       return (await api("POST", "/api/admin/upload" + (html ? "?kind=html" : ""), null, file)).url;
     },
     me: () => me,
