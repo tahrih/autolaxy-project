@@ -28,9 +28,9 @@ def service(url, body=None):
         if part in url:
             raise e
     if "adzuna" in url:
-        c, w = url.split("/jobs/")[1][:2], jobs.urllib.parse.parse_qs(url.split("?")[1])["what"][0]
+        c, w = url.split("/jobs/")[1][:2], jobs.urllib.parse.parse_qs(url.split("?")[1])["what"][0].replace(" engineer", "")
         rows = [(f"{c}-{w}-1", f"Senior {w} Engineer", 1), (f"{c}-{w}-2", "Automotive Sales Manager", 1), (f"{c}-{w}-3", f"{w} Intern", 200), ("same", "Battery <strong>Engineer</strong>", 2)]
-        return {"results": [{"id": i, "title": t, "company": {"display_name": "Test & Co"}, "location": {"display_name": "Town"}, "description": "Work with <b>CAN</b> &amp; HIL <script>x</script>",
+        return {"results": [{"id": i, "title": t, "company": {"display_name": "Test & Co"}, "location": {"display_name": "Town"}, "description": "Work with <b>CAN</b> &amp; HIL, automotive <script>x</script>",
                              "redirect_url": "https://www.adzuna.co.uk/land/" + i.replace(" ", "-"), "created": iso(d), "salary_min": 50000, "salary_max": 60000, "salary_is_predicted": "0",
                              "contract_time": "full_time"} for i, t, d in rows if i not in closed] + [{"id": "bad", "title": "Bad link", "redirect_url": "javascript:alert(1)"}]}
     return {"jobs": [{"id": 7, "title": "Ingénieur AUTOSAR", "location": "Casablanca", "snippet": "ISO 26262", "type": "Full-time", "link": "https://ma.jooble.org/jdp/7", "company": "Maroc Auto", "updated": iso(1) }]}
@@ -47,9 +47,12 @@ check("Jooble: the country's own address, the words in the body", any(u == f"htt
 p = jobs.public()["jobs"]
 t = [j["title"] for j in p]
 check("hidden words, too old and unsafe links are left out", not any("Sales" in x or "Intern" in x or "Bad" in x for x in t), t)
-check("the same job is listed once", sum(x == "Battery Engineer" for x in t) == 1, t)
+check("the same job is listed once per country", sorted(x["country"] for x in p if x["title"] == "Battery Engineer") == ["de", "fr"], t)
 j = next(x for x in p if x["title"] == "Senior ADAS Engineer")
 check("clean text, level, subject, salary, the service's site", j["text"].startswith("Work with CAN & HIL") and "<" not in j["text"] and (j["level"], j["spec"], j["type"]) == ("Senior", "ADAS", "Full-time") and j["salary"] == "€50,000 – €60,000" and j["site"].startswith("https://www.adzuna."), j)
+fits = lambda title, text="", company="": jobs._fits({"title": title, "text": text, "company": company})
+check("only engineering jobs of the car industry", fits("Project Manager Advanced Driver Assistance Systems", company="Bosch Group") and fits("Ingénieur Logiciel Embarqué F/H") and fits("Quality Engineer", "for electric vehicles")
+      and not any((fits("Registered Nurse", "vehicle"), fits("Civil Engineer", "Company vehicle provided"), fits("Vehicle Mechanic"), fits("Bid Writer (Automotive / Engineering)"), fits("Structural Engineer", "automotive"))))
 check("no key and no search goes to the pages", AKEY not in str(jobs.public()) and AKEY not in str(jobs.admin()) and AID not in str(jobs.admin()) and JKEY not in str(jobs.admin()) and "q" not in j)
 n = len(calls)
 check("not asked again before its time", jobs.run() is False and len(calls) == n and not jobs.public()["stale"])

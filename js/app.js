@@ -2211,8 +2211,10 @@ ${news.length ? `<section class="section">
 
   /* ---------- jobs ---------- */
   /* Real listings from job services (server/jobs.py, admin.html#/jobs). Open to everyone, each with the link to its service, and
-     never used in the members' pages: Adzuna's terms ask for it, so other pages only link here. #/jobs?q=words */
-  let jobList = null;
+     never used in the members' pages: Adzuna's terms ask for it, so other pages only link here.
+     #/jobs?page=N&q=&country=&spec=&type=&level=&remote=1&sort=: JOBS_PER_PAGE a page; page and filters live in the address. */
+  let jobList = null, jobsAt = 0;   // jobsAt: when they were loaded (changing the page asks again after 5 minutes only)
+  const JOBS_PER_PAGE = 12;
   const jobLand = (c, lang) => { try { return c ? new Intl.DisplayNames([lang || I18N.lang], { type:"region" }).of(c.toUpperCase()) : ""; } catch(e){ return c.toUpperCase(); } };
   // AX.skillKeywords was made for CVs: in the sentences of a listing "can", "test" and a lone letter mean something else
   const JOB_WORDS = { CAN:/\bCAN\b|can bus|controller area network/, C:/\bC(?![+#&'’.\w-])(?=\s*(?:,|\/|and\b|und\b|et\b|y\b|programming|code))/, LIN:/\bLIN\b/, Cybersecurity:/cyber/i,
@@ -2221,10 +2223,10 @@ ${news.length ? `<section class="section">
   async function jobsPage(){
     setTitle("Jobs");
     const my = seq, top = head("Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY.");
-    const load = async () => { const r = await api("GET", "/api/jobs"); jobList = r.jobs.map(j => ({ ...j, skills:jobSkills(j) })); return r.stale; };
+    const load = async () => { const r = await api("GET", "/api/jobs"); jobList = r.jobs.map(j => ({ ...j, skills:jobSkills(j) })); jobsAt = r.stale ? 0 : Date.now(); return r.stale; };
     if (!jobList) render(top + `<p class="muted">Loading…</p>`);
     let stale = false;
-    try { stale = await load(); } catch(e){ if (still(my)) render(top + `<div class="notice bad">The jobs could not be loaded. Try again in a moment.</div>`); return; }
+    try { if (!jobList || Date.now() - jobsAt > 300000) stale = await load(); } catch(e){ if (still(my)) render(top + `<div class="notice bad">The jobs could not be loaded. Try again in a moment.</div>`); return; }
     if (!still(my)) return;
     if (stale){   // time for an update: this visit asks for it; the page only waits when it has nothing to show
       const wait = api("POST", "/api/jobs/refresh", {}).then(load).catch(() => {});
@@ -2233,8 +2235,12 @@ ${news.length ? `<section class="section">
     if (!jobList.length) return render(top + `<div class="card"><h2>No job listings yet</h2>
       <p>Listings will appear here. Until then, choose the role you want and follow its career roadmap, step by step.</p>
       <div class="row"><a class="btn" href="#/ai?tab=road">Career roadmaps</a><a class="btn ghost" href="#/academy">Go to the Academy</a></div></div>`);
-    const mine = isMember() ? Store.mySkills() : [], PER = 20, q = new URLSearchParams(location.hash.split("?")[1] || "").get("q") || "";
-    const f = { text:q.slice(0, 80), country:"", spec:"", type:"", level:"", remote:false, sort:mine.length ? "match" : "new" }; let shown = PER;
+    const mine = isMember() ? Store.mySkills() : [], q = new URLSearchParams(location.hash.split("?")[1] || ""), get = k => q.get(k) || "", usual = mine.length ? "match" : "new";
+    const f = { text:get("q").slice(0, 80), country:get("country"), spec:get("spec"), type:get("type"), level:get("level"), remote:get("remote") === "1", sort:get("sort") || usual };
+    let page = parseInt(get("page"), 10) || 1;
+    const href = n => { const u = new URLSearchParams(), put = (k, v) => { if (v) u.set(k, v); };
+      put("page", n > 1 ? n : ""); put("q", f.text); ["country", "spec", "type", "level"].forEach(k => put(k, f[k])); put("remote", f.remote ? "1" : ""); put("sort", f.sort === usual ? "" : f.sort);
+      return "#/jobs" + (u.size ? "?" + u : ""); };
     const uniq = k => [...new Set(jobList.map(j => j[k]).filter(Boolean))], opts = l => l.sort((a, b) => I18N.t(a).localeCompare(I18N.t(b))).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
     const plain = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     jobList.forEach(j => j.words = plain([j.title, j.company, j.city, jobLand(j.country), jobLand(j.country, "en"), j.spec, ...j.skills].join(" ")));
@@ -2251,7 +2257,7 @@ ${news.length ? `<section class="section">
         <label class="row" style="margin:0"><input type="checkbox" id="jRemote"> Remote only</label>
         <select id="jSort" aria-label="Sort">${mine.length ? `<option value="match">Best match</option>` : ""}<option value="new">Newest first</option></select>
       </div>
-      <div class="grid two" id="list"></div><p id="jMore"></p>`);
+      <div class="grid two" id="list"></div><div id="jPager"></div>`);
     const card = ({ j, m }) => { const miss = j.skills.filter(s => !mine.includes(s)), learn = mine.length && miss.length ? AX.courses.filter(c => c.published && c.skills.some(s => miss.includes(s))).slice(0, 3) : [];
       return `<article class="card job">
           ${mine.length && j.skills.length ? `<span class="lock mono" style="color:${m >= .5 ? "var(--green)" : m > 0 ? "var(--amber)" : "var(--muted)"}">${Math.round(m * 100)}% match</span>` : ""}
@@ -2268,15 +2274,17 @@ ${news.length ? `<section class="section">
       const list = jobList.filter(j => ws.every(w => j.words.includes(w)) && ["country", "spec", "type", "level"].every(k => !f[k] || j[k] === f[k]) && (!f.remote || j.remote))
         .map(j => ({ j, m:j.skills.length ? j.skills.filter(s => mine.includes(s)).length / j.skills.length : 0 }));
       list.sort((a, b) => (f.sort === "match" ? b.m - a.m : 0) || b.j.date - a.j.date);
-      const box = document.getElementById("list"), more = document.getElementById("jMore");
-      box.innerHTML = list.slice(0, shown).map(card).join("") || `<p class="muted">No job matches these filters.</p>`;
-      more.innerHTML = list.length > shown ? `<button type="button" class="ghost">Show more</button>` : "";
-      if (more.firstChild) more.firstChild.onclick = () => { shown += PER; draw(); };
+      const box = document.getElementById("list"), pages = Math.max(1, Math.ceil(list.length / JOBS_PER_PAGE));
+      page = Math.min(pages, Math.max(1, page));
+      box.innerHTML = list.slice((page - 1) * JOBS_PER_PAGE, page * JOBS_PER_PAGE).map(card).join("") || `<p class="muted">No job matches these filters.</p>`;
+      document.getElementById("jPager").innerHTML = pager("Job pages", href, page, pages);
       box.querySelectorAll("[data-go]").forEach(a => a.onclick = () => track("job_open", { src:a.dataset.go }));
     };
     let tt;
-    const bind = (id, key, prop = "value") => { const el = document.getElementById(id); el[prop] = f[key]; el.oninput = () => {
-      f[key] = el[prop]; shown = PER; draw();
+    const bind = (id, key, prop = "value") => { const el = document.getElementById(id); el[prop] = f[key]; f[key] = el[prop];   // an unknown value in the address = no filter
+      if (key === "sort" && !f.sort) el.value = f.sort = usual;
+      el.oninput = () => {
+      f[key] = el[prop]; page = 1; history.replaceState(null, "", href(1)); draw();   // the results start on page 1
       if (key === "spec" || key === "country"){ clearTimeout(tt); tt = setTimeout(() => track("job_search", { spec:f.spec, country:jobLand(f.country, "en") }), 800); }
     }; };
     bind("jText","text"); bind("jCountry","country"); bind("jSpec","spec"); bind("jType","type"); bind("jLevel","level"); bind("jRemote","remote","checked"); bind("jSort","sort");

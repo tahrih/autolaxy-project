@@ -144,8 +144,34 @@ def _fit(jobs, s):
     searches = {k: {f"{c}|{w}" for c, w in _pairs(s, k)} for k in SERVICES}
     skip = re.compile("|".join(rf"\b{re.escape(_fold(w))}\b" for w in s["skip"])) if s["skip"] else None
     now = _now()
-    return [j for j in jobs if j["q"] in searches[j["src"]] and not (skip and skip.search(_fold(j["title"])))
+    return [j for j in jobs if j["q"] in searches[j["src"]] and (j["src"] == "arbeitnow" or _fits(j)) and not (skip and skip.search(_fold(j["title"])))
             and j["date"] > now - s["days"] * 86400 and j["seen"] > now - KEEP]
+
+
+# The services search loosely ("ADAS" also finds nurses): a listing is kept when its title is an engineering job and the listing,
+# its title or its employer speaks of cars. The texts are compared in lower case without accents (_fold).
+TECH = re.compile(r"engineer|ingenieur|ingenier|entwickl|developer|developpeur|desarrollador|programm(?:er|ierer)|architect|architekt|architecte|arquitect|konstrukteur|software|logiciel|"
+                  r"firmware|hardware|embedded|embarque|embebid|autosar|\badas\b|\baspice\b|26262|functional safety|funktionale|validation|validierung|validacion|homologa|calibrat|kalibr|"
+                  r"applikateur|integrateur|integrator|perception|robotics|scientist|simulation|\bhil\b|\btest(?:s|er|ing|ingenieur)?\b|versuch|essais|ensayos|powertrain|battery|batterie|"
+                  r"mechatroni|mecatroni|\bcad\b|project manager|projektleit|chef de projet|jefe de proyecto|system")
+NOT_TECH = re.compile(r"\b(mechanic|mechaniker\w*|mecanicien\w*|mecanico\w*|technicien vitrage|panel beater|body ?shop|tyre|fitter|flying doc\w*|(?:test|truck|delivery|van|bus|shuttle|vehicle|safety) driver|fahrer|testfahrer|chauffeur|"
+                      r"business development|bid writer|tender manager\w*|vertrieb\w*|commercial[e]?|buyer|einkauf\w*|acheteur|accountant|comptable|buchhalt\w*|nurse|teacher|field service|service technician|"
+                      r"structural engineer|civil engineer|real estate|immunoassay)\b")
+CARS = re.compile(r"automotive|automobil|automoci|autosar|\badas\b|\bvehicles?\b|vehicul|fahrzeug|26262|powertrain|antriebsstrang|elektromobil|electromobil|e-mobil|\bevs?\b|self-driving|"
+                  r"autonomous driving|autonomes fahren|conduite autonome|\bbms\b|battery management|\bcanoe\b|\bcan[- ]bus\b|\becus?\b|steuergerat|calculateur|\baspice\b|\boem\b")
+OWN_CAR = re.compile(r"location automobile|car rental|(company|service|own|personal|your|reliable|motor) (vehicle|car)s?|vehicle (allowance|provided)|vehicule (de service|de fonction|personnel)|vehiculo propio|firmenfahrzeug|dienstfahrzeug")
+FIRMS = re.compile(r"\b(bmw|audi|porsche|volkswagen|cariad|mercedes|daimler|renault|ampere|stellantis|peugeot|citroen|opel|fiat|ferrari|seat|cupra|skoda|volvo|scania|iveco|ford|gm|general motors|tesla|"
+                   r"rivian|lucid|toyota|honda|nissan|hyundai|kia|mazda|jaguar|jlr|bentley|mclaren|aston martin|lotus|polestar|byd|nio|bosch|continental|aumovio|zf|valeo|forvia|faurecia|hella|"
+                   r"magna|denso|aptiv|autoliv|schaeffler|vitesco|mahle|brose|dana|borgwarner|visteon|lear|marelli|gestamp|ficosa|antolin|idiada|avl|fev|horiba mira|bertrandt|edag|iav|etas|"
+                   r"elektrobit|vector informatik|dspace|mobileye|wayve|waymo|waabi|zoox|aurora|nuro|motional|cummins|paccar|knorr|webasto|seg automotive|jtekt)\b")
+EMBEDDED = re.compile(r"embedded|embarque|embebid|firmware|autosar|\badas\b|\becu\b|26262")
+
+
+def _fits(j):
+    title, body = _fold(j["title"]), _fold(j["title"] + " " + j["text"])
+    if not TECH.search(title) or NOT_TECH.search(title):
+        return False
+    return bool(EMBEDDED.search(title) or CARS.search(OWN_CAR.sub(" ", body)) or FIRMS.search(_fold(j["company"])))
 
 
 # ---------------------------------------------------------------- what the services send
@@ -222,9 +248,9 @@ MONEY = {"gb": "£", "us": "$", "ca": "CA$", "au": "A$", "nz": "NZ$", "sg": "S$"
 
 
 def _adzuna(s, country, words):
-    a = s["adzuna"]
+    a = s["adzuna"]   # Adzuna reads "ADAS" alone as another word (nurses, clerks…)
     r = _call(f"https://api.adzuna.com/v1/api/jobs/{country}/search/1?" + urllib.parse.urlencode({
-        "app_id": a["id"], "app_key": a["key"], "results_per_page": 50, "what": words, "max_days_old": s["days"], "sort_by": "date", "content-type": "application/json"}))
+        "app_id": a["id"], "app_key": a["key"], "results_per_page": 50, "what": "ADAS engineer" if words.upper() == "ADAS" else words, "max_days_old": s["days"], "sort_by": "relevance", "content-type": "application/json"}))
     out = []
     for x in r.get("results") or []:
         lo, hi = x.get("salary_min"), x.get("salary_max")
@@ -326,7 +352,7 @@ def run(every=EVERY):
             d["runs"][k] = {"t": now, "found": len(new), "error": error}
         seen, out = set(), []
         for j in sorted(_fit(d["jobs"], d["set"]), key=lambda j: -j["date"]):   # the same job from two searches or two services: once
-            k = _fold(f"{j['title']}|{j['company']}|{j['city'] if j['company'] else j['id']}")
+            k = re.sub(r"\b(ltd|limited|gmbh|inc|llc|plc|ag|sa|sas|group|espana)\b|\W", "", _fold(f"{j['title']} {j['company'] or j['id']}")) + j["country"]   # several towns: once
             if k not in seen:
                 seen.add(k)
                 out.append(j)
