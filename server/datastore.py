@@ -9,6 +9,7 @@ import secrets
 import threading
 import time
 import unicodedata
+import zlib
 from datetime import datetime, timezone
 
 import cloud
@@ -506,11 +507,18 @@ def _new_name(ext):
     return f"{int(time.time())}-{os.urandom(6).hex()}.{ext}"
 
 
+def check_online_size(data):
+    """Vercel refuses answers above 4.5 MB: an HTML file is sent compressed, and must fit then."""
+    if cloud.ON and len(data) > cloud.MAX_BODY and len(zlib.compress(data, 5)) > cloud.MAX_BODY - 200000:
+        raise ValueError("This HTML file is too large for the online site. Make the pictures in it smaller, or upload them on their own.")
+
+
 def save_upload(data, html=False):
     """Store an uploaded image or PDF; the type is taken from the file's bytes, never from its name.
     html=True (admins' lesson editor only): an HTML file, served in a sandbox (server.py send_upload_html)."""
     if html:
         data, ext = _html_bytes(data), "html"
+        check_online_size(data)
     else:
         ext = _type(data)
     if not ext:
@@ -529,6 +537,33 @@ def save_upload(data, html=False):
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(data)
+    return "/uploads/" + name
+
+
+def sign_upload(size, mime):
+    """Online, a picture or PDF too large to go through the server: where the browser can put it ({put, name}), to be
+    checked by finish_upload. {} on a computer: the usual way."""
+    if not cloud.ON:
+        return {}
+    ext = next((e for e, m in cloud.MIME.items() if m == mime), None)
+    if not ext:
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
+    if not isinstance(size, int) or not 0 < size <= (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        raise ValueError("Images can be at most 8 MB, HTML files 10 MB, PDF files 25 MB.")
+    name = _new_name(ext)
+    return {"name": name, "put": cloud.sign_upload(name)}
+
+
+def finish_upload(name):
+    """The browser put the file there: it stays only when its bytes and size are right."""
+    if not cloud.ON or not re.fullmatch(r"\d+-[0-9a-f]{12}\.(png|jpg|gif|webp|pdf)", name or ""):
+        raise ValueError("The file did not arrive. Please try again.")
+    got, ext = cloud.file_start(name), name.rsplit(".", 1)[1]
+    if not got:
+        raise ValueError("The file did not arrive. Please try again.")
+    if _type(got[0]) != ext or got[1] > (MAX_PDF if ext == "pdf" else MAX_IMAGE):
+        cloud.delete_file(name)
+        raise ValueError("Only PNG, JPEG, GIF or WebP images, PDF files and (in lessons) HTML files can be uploaded.")
     return "/uploads/" + name
 
 

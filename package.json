@@ -5,17 +5,19 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "next build",
+    "vercel-build": "node scripts/vercel-build.mjs && next build",
     "start": "next start -H localhost",
     "lint": "eslint",
     "sims": "node scripts/build-sim-files.mjs"
   },
   "dependencies": {
+    "@supabase/ssr": "^0.12.7",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@supabase/supabase-js": "^2.120.1",
+    "@supabase/supabase-js": "^2.121.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",

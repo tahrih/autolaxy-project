@@ -1,8 +1,8 @@
-"""The data in Supabase instead of on this machine's disk: what is otherwise in data/ and uploads/.
+"""The platform online, without a disk (Vercel): what is in data/ and uploads/ on a computer is kept in Supabase.
 
-On when AUTOLAXY_STORE=supabase. datastore.py then asks this module for its files:
+On when AUTOLAXY_STORE=supabase, or by itself on Vercel. datastore.py then asks this module for its files:
   - the files of data/ are rows of a table (server/supabase.sql, to run once in Supabase's SQL Editor);
-  - pictures and PDFs are in the public storage bucket BUCKET, served at /uploads/... (server.py sends the browser there).
+  - pictures and PDFs are in the public storage bucket BUCKET, served at /uploads/... (next.config.ts).
 Several servers can run at the same time. `with ds.lock` (Lock) therefore takes a lock in the database too: what is read
 inside it is the newest, and what is written is saved all together at its end. Outside it, a request sees the files as they
 were at its start (one call brings what changed since the last one).
@@ -28,10 +28,11 @@ import urllib.parse
 
 import supa
 
-ON = os.environ.get("AUTOLAXY_STORE") == "supabase"
-BUCKET = "autolaxy-uploads"
+ON = os.environ.get("AUTOLAXY_STORE") == "supabase" or bool(os.environ.get("VERCEL"))
+BUCKET = "autolaxy-uploads"   # also in next.config.ts
 MIME = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf"}
 MAX_FILE = 25 * 1024 * 1024
+MAX_BODY = 4 * 1024 * 1024    # Vercel refuses requests and answers above 4.5 MB; also in js/admin-app.js
 TTL, WAIT = 30, 20            # seconds: how long one may keep the lock, how long one waits for it
 KEEP = 48 * 1024 * 1024       # characters of large files (simulators) kept in memory
 
@@ -333,6 +334,25 @@ def put_file(name, data, replace=False):
                                                         "cache-control": "max-age=31536000", "x-upsert": "true" if replace else "false"})
 
 
+def sign_upload(name):
+    """An address where the browser can put this one file itself, within 2 hours (files too large for Vercel)."""
+    _, data = _storage("POST", f"/object/upload/sign/{BUCKET}/{name}", b"{}", _JSON)
+    return supa.conf()["url"] + "/storage/v1" + json.loads(data)["url"]
+
+
+def file_start(name):
+    """(the first bytes, the size) of a stored file, or None."""
+    r, data = _send("GET", f"/storage/v1/object/public/{BUCKET}/{name}", headers={"Range": "bytes=0-63"})
+    if r.status >= 400:
+        return None
+    total = (r.getheader("Content-Range") or "").rpartition("/")[2]
+    return data[:64], int(total) if total.isdigit() else len(data)
+
+
+def delete_file(name):
+    _storage("DELETE", f"/object/{BUCKET}", json.dumps({"prefixes": [name]}).encode(), _JSON)
+
+
 # ---------------------------------------------------------------- command line
 def _bucket():
     """Makes the bucket when there is none yet."""
@@ -360,10 +380,9 @@ def push(data_dir, upload_dir, config_path, replace=False, say=print):
             # sessions stay here: they are for this computer's address. config.json: below
             if name.endswith((".json", ".html")) and name not in ("sessions.json", "config.json"):
                 docs[name] = _read(p)
-    if os.path.exists(config_path):   # the admins (their hashes) and the proxy setting
+    if os.path.exists(config_path):   # the admins only (their hashes)
         cfg = json.loads(_read(config_path))
-        docs["config.json"] = json.dumps({"admins": cfg.get("admins", []), "admin_hashes": cfg.get("admin_hashes", {}),
-                                           "behind_proxy": bool(cfg.get("behind_proxy"))})
+        docs["config.json"] = json.dumps({"admins": cfg.get("admins", []), "admin_hashes": cfg.get("admin_hashes", {})})
     files = sorted(os.listdir(upload_dir)) if os.path.isdir(upload_dir) else []
     pictures = [n for n in files if n.rsplit(".", 1)[-1] in MIME]
     for n in pictures:

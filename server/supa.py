@@ -4,7 +4,8 @@ Every call to Supabase is made here: the browser (js/sb.js) only talks to this s
 auth_post) and never gets the project's keys. Supabase checks who the person is (Google, GitHub, or e-mail address +
 password), then server.py opens its own session (ax_sid), so the rest of the platform does not depend on Supabase.
 
-The keys are only in .env.local in the project folder (git-ignored, never served; a change of the file needs no restart):
+The keys are in .env.local in the project folder (git-ignored, never served; a change of the file needs no restart). A host
+that has no such file (Vercel) gives them as environment variables; the file wins:
     SUPABASE_URL               https://xxxx.supabase.co
     SUPABASE_ANON_KEY          the anon or publishable key
     SUPABASE_SERVICE_ROLE_KEY  optional: only used to delete the Supabase user when a member deletes their account
@@ -57,9 +58,15 @@ def _env_file():
 def conf():
     """{url, anon_key, service_role_key} when Supabase is set up, else None."""
     saved = _env_file()
-    c = {k: (saved.get(name) or "").strip() for k, name in ENV_NAMES.items()}
+    c = {k: (saved.get(name) or os.environ.get(name) or "").strip() for k, name in ENV_NAMES.items()}
     c["url"] = c["url"].rstrip("/")
     return c if c["url"].startswith("https://") and c["anon_key"] else None
+
+
+def missing():
+    """The names of the keys that are not set (all three are needed when the data is in Supabase)."""
+    saved = _env_file()
+    return [n for n in ENV_NAMES.values() if not (saved.get(n) or os.environ.get(n) or "").strip()]
 
 
 def _call(url, key, method="GET", bearer=None, timeout=10):

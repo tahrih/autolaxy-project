@@ -1,4 +1,4 @@
--- AUTOLAXY with AUTOLAXY_STORE=supabase: where server/cloud.py keeps what is otherwise in data/.
+-- AUTOLAXY online (Vercel): where server/cloud.py keeps what is in data/ on a computer.
 -- Run once in Supabase: SQL Editor > New query > paste this file > Run. Running it again changes no data.
 -- Only the secret (service_role) key can use any of this: the public key has no right on it.
 
