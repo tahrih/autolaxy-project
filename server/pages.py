@@ -227,7 +227,7 @@ NAV = [("academy", "Academy"), ("simulators", "Simulators"), ("news", "News"), (
        ("diamonds", "Rewards & Diamonds"), ("pricing", "Pricing")]
 NAV = [x for x in NAV if plans.SELLING or x[0] != "pricing"]
 NAV_LABEL = {"#" + k: t for k, t in NAV}
-MEMBERS_ONLY = {"#academy", "#simulators", "#community", "#ai", "#jobs", "#challenges", "#diamonds"}   # marked data-members: shown to everyone, members-only pages (js/app.js GUEST_PAGES)
+MEMBERS_ONLY = {"#academy", "#simulators", "#community", "#ai", "#challenges", "#diamonds"}   # marked data-members: shown to everyone, members-only pages (js/app.js GUEST_PAGES)
 
 
 def menu_order(pages=None):

@@ -33,7 +33,7 @@ FEATURES = [
     ("ai", r"/ai$", {"ai_question"}, None, False),
     ("cv", r"/ai/cv$", {"cv_analyse"}, None, False),
     ("road", r"/ai/road(/|$)", set(), r"/ai/road/.", False),
-    ("jobs", r"/jobs(/|$)", {"job_search"}, None, False),
+    ("jobs", r"/jobs(/|$)", {"job_search", "job_open"}, None, True),
     ("diamonds", r"/diamonds(/|$)", {"gem_unlock"}, None, False),
     ("pricing", r"/pricing(/|$)", {"plan_choose", "coupon"}, None, True),
 ]

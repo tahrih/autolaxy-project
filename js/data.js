@@ -21,9 +21,6 @@ AX.levels = {
    from feeds.  */
 AX.news = [];
 
-/* Job listings: none yet (the invented samples were removed). One listing:
-   { id, title, company, country, city, remote, type: Full-time|Internship|Graduate, level: Entry|Mid|Senior, spec, skills:[…] } */
-AX.jobs = [];
 
 /* Career paths: target roles with a step-by-step roadmap tied to courses. */
 AX.roles = [

@@ -102,6 +102,7 @@
     [/^\/sims$/, () => AdminSims.list()],
     [/^\/community$/, () => AdminCommunity.page()],
     [/^\/social$/, () => AdminSocial.page()],
+    [/^\/jobs$/, () => AdminJobs.page()],
     [/^\/reviews$/, () => AdminReviews.page()],
     [/^\/sim\/([\w-]+)$/, id => AdminSims.editor(id)],
     [/^\/challenges$/, () => AdminChallenges.list()],

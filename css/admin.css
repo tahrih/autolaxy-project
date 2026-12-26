@@ -329,6 +329,20 @@ input.faq-ed-q{font-weight:700}
 .cma-tr-lang{font-weight:600;font-size:.88rem}
 @media (max-width:700px){.cma-tr{grid-template-columns:minmax(0,1fr)}}
 
+/* Jobs (admin.html#/jobs, js/admin-jobs.js) */
+.jb-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start;margin-bottom:1.5rem}
+.jb-cols .card{margin:0}.jb-cols .card + .card{margin-top:1rem}.jb-wide{grid-column:1/-1}
+.jb-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}
+.jb-check{display:flex;align-items:center;gap:.5rem;margin:.3rem 0}.jb-check input{width:auto;margin:0}
+.jb-steps{padding-left:1.2rem;margin:.5rem 0}
+.jb-lands{border:1px solid var(--line);border-radius:.5rem;margin:.8rem 0;padding:.5rem .8rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr));gap:.1rem .6rem}
+.jb-lands label{display:flex;align-items:center;gap:.45rem;margin:0;font-weight:400}.jb-lands input{width:auto;margin:0}
+.jb-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0}.jb-row select{width:11rem}.jb-row input{flex:1 1 11rem;width:auto;min-width:0}
+.jb-days input{width:6rem;display:block}
+.jb-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem}
+@media (max-width:900px){.jb-cols{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){.jb-two{grid-template-columns:minmax(0,1fr)}}
+
 /* Social media (admin.html#/social, js/admin-social.js): the links in the footer's order, the networks to add, a preview */
 .soc-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,22rem);gap:1rem;align-items:start}
 .soc-layout aside{display:grid;gap:1rem}

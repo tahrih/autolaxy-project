@@ -23,7 +23,7 @@ CODE_RE = re.compile(r"^[A-Z0-9-]{3,24}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 LEVELS = ("Beginner", "Intermediate", "Advanced")
 EVENTS = {"page_view", "course_open", "lesson_done", "quiz", "exam_pass", "sim_open", "ai_question",
-          "cv_analyse", "job_search", "challenge", "signup", "coupon", "post", "news_share", "plan_choose", "search", "gem_unlock"}
+          "cv_analyse", "job_search", "job_open", "challenge", "signup", "coupon", "post", "news_share", "plan_choose", "search", "gem_unlock"}
 
 
 def _path(name):
