@@ -34,6 +34,7 @@ import roles  # noqa: E402
 import plans  # noqa: E402
 import insights  # noqa: E402
 import diamonds  # noqa: E402
+import jobs  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_DIR = os.path.join(ROOT, "server")
@@ -452,9 +453,9 @@ class Handler(SimpleHTTPRequestHandler):
             secret = os.environ.get("CRON_SECRET", "")
             if len(secret) < 16 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()):
                 return self.send_json({"error": "Forbidden"}, 403)
-            return self.send_json({"feeds": news.run_due()})
+            return self.send_json({"feeds": news.run_due(), "jobs": jobs.run()})
         if path == "/api/config":
-            return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME, "ads": diamonds.standard_ads(), "offers": plans.offers(), "gemPrices": diamonds.config()["prices"]})   # never its keys
+            return self.send_json({**supa.settings(), "supabase": bool(supa.conf()), "code": CODE_TIME, "ads": diamonds.standard_ads(), "offers": plans.offers(), "jobs": jobs.any_live(), "gemPrices": diamonds.config()["prices"]})   # never its keys
         if path == "/api/courses":
             cfg = diamonds.config()
             cs = [{**c, "gems": diamonds.price("course", c, cfg) if cfg["on"] else 0} for c in ds.courses()]   # visitors who are not members get the cards only: no lesson text, no questions
@@ -463,6 +464,8 @@ class Handler(SimpleHTTPRequestHandler):
                                    "popular": insights.popular(self.cfg()["admins"]) if member else []})
         if path == "/api/news":
             return self.send_json({"articles": news.public_list(), "homeCount": news.home_count()})
+        if path == "/api/jobs":   # everyone: Adzuna's free use asks for it (server/jobs.py)
+            return self.send_json(jobs.public())
         if path == "/api/sims":  # the Simulators page (admins also get the hidden ones)
             cfg = diamonds.config()
             return self.send_json({"sims": [{**x, "gems": diamonds.price("sim", x, cfg) if cfg["on"] else 0} for x in sims.public_list(self.can_edit("sims"))]})
@@ -572,6 +575,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.auth_post(path)
         if path == "/api/track":
             return self.track()
+        if path == "/api/jobs/refresh":   # the Jobs page saw that it is time for an update; does nothing before (jobs.EVERY)
+            return None if self.limited("verify") else self.send_json({"ran": jobs.run()})
         if path == "/api/contact":
             if self.limited("contact"):
                 return
@@ -1164,6 +1169,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"messages": ds.messages()})
         if path == "/api/admin/social":   # the footer's social media links (server/social.py)
             return self.send_json({"links": social.links(), "networks": social.networks()})
+        if path == "/api/admin/jobs":
+            return self.send_json(jobs.admin())
         if path == "/api/admin/pages":
             return self.send_json({"pages": pages.all_pages(), "missing": pages.missing(), "columns": pages.columns(), "menu": pages.menu_order()})
         if path == "/api/admin/learning":
@@ -1274,6 +1281,9 @@ class Handler(SimpleHTTPRequestHandler):
             if self.guarded(social.save, body.get("links")) is Ellipsis:
                 return
             return self.send_json({"links": social.links()})
+        if path == "/api/admin/jobs":   # {set: {…}} | {run: true} | {hide: id, on}
+            r = self.guarded(jobs.save, body["set"]) if isinstance(body.get("set"), dict) else jobs.run(every=60) if body.get("run") is True else self.guarded(jobs.hide, str(body.get("hide", "")), body.get("on") is True)
+            return None if r is Ellipsis else self.send_json({**jobs.admin(), "ran": r is True})
         if path == "/api/admin/community":   # {action, ...}: see community.moderate
             admins = self.cfg()["admins"]
             if body.get("action") in ("review-keep", "review-delete"):   # a reported course review: {course, id}
@@ -1696,6 +1706,7 @@ def read_feeds():
     while True:
         try:
             news.run_due()
+            jobs.run()
         except Exception as e:  # never stops: the next round tries again
             sys.stderr.write(f"news feeds: {type(e).__name__}: {e}\n")
         time.sleep(60)

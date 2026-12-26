@@ -530,9 +530,9 @@ window.Admin = (function(){
     A().setGuard && A().setGuard(() => { commit(); return !dirty || confirm("You have unsaved changes. Leave without saving?"); });
     A().setCleanup(() => { window.removeEventListener("beforeunload", onLeave); if (ed) ed.destroy(); });
 
-    /* Skill suggestions: the skills the CV analyser, career roadmaps and job listings know, plus those of other courses. */
+    /* Skill suggestions: the skills the CV analyser, and the career roadmaps know, plus those of other courses. */
     const skillsKnown = [...new Set([...Object.keys(AX.skillKeywords), ...AX.roles.flatMap(r => r.needs),
-      ...AX.jobs.flatMap(j => j.skills), ...list.flatMap(x => x.skills || [])])].filter((s, i, all) => all.findIndex(x => x.toLowerCase() === s.toLowerCase()) === i).sort((a, b) => a.localeCompare(b));
+      ...list.flatMap(x => x.skills || [])])].filter((s, i, all) => all.findIndex(x => x.toLowerCase() === s.toLowerCase()) === i).sort((a, b) => a.localeCompare(b));
     const MAX_SKILLS = 6, same = (a, b) => a.toLowerCase() === b.toLowerCase();
     const usedIn = s => list.filter(x => x.id !== origId && (x.skills || []).some(y => same(y, s))).length;
     /* The skills of the course, like on a LinkedIn profile: chips with ✕, and a search box that proposes known skills. */

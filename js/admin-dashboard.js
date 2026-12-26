@@ -11,7 +11,7 @@ window.AdminDashboard = (function(){
     courses:["🎓", "Courses", "finished a lesson or a quiz"], sims:["🖥️", "Simulators", "ran a simulator"],
     challenges:["🏆", "Challenges", "finished a challenge"], community:["🌍", "Community", "read or wrote a discussion"],
     diamonds:["💎", "Rewards & Diamonds", "unlocked something with Diamonds"], news:["📰", "News", "read or shared an article"], ai:["🤖", "AI Assistant", "asked a question"], cv:["📄", "CV analyser", "analysed a CV"],
-    road:["🗺️", "Career roadmap", "opened a roadmap"], jobs:["💼", "Jobs", "searched for a job"], pricing:["💳", "Pricing", "wanted Premium or used a coupon"] };
+    road:["🗺️", "Career roadmap", "opened a roadmap"], jobs:["💼", "Jobs", "searched for or opened a job"], pricing:["💳", "Pricing", "wanted Premium or used a coupon"] };
   const fname = id => T(FEATURES[id][1]);
   const ITEMS = [["course", "Courses"], ["sim", "Simulators"], ["challenge", "Challenges"], ["news", "News"], ["space", "Communities"], ["thread", "Discussions"]];
   const DIMS = [["role", "Role"], ["level", "Level"], ["country", "Country"], ["lang", "Language"], ["method", "Sign-up method"]];

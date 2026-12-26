@@ -1619,6 +1619,12 @@ a.ch-card{display:flex;flex-direction:column;align-items:center;text-align:cente
 @media (min-width:900px){.ch-split{grid-template-columns:minmax(0,1fr) 23rem}}
 .ch-lb{width:100%}
 .ch-lb .num{text-align:right;white-space:nowrap}
+.job{display:flex;flex-direction:column;gap:.45rem}
+.job h3{margin:0}.job .lock + h3{padding-right:5.5rem}.job h3 a{color:inherit;text-decoration:none}.job h3 a:hover{text-decoration:underline}
+.job p{margin:0}.job .tags{margin:0}
+.job-text{color:var(--muted);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.job-foot{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .8rem;margin-top:auto;padding-top:.4rem}
+.job-src{margin-left:auto;min-width:116px;min-height:26px;padding:0 .6rem;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:.4rem;font-size:.85rem;font-weight:700}   /* Adzuna: at least 116 x 23 px */
 .ch-all{list-style:none;margin:.4rem 0 .8rem;padding:0}
 .ch-all li{display:flex;align-items:center;gap:.55rem;padding:.55rem .3rem;border-bottom:1px solid var(--line)}
 .ch-all li.me{background:var(--teal-soft,transparent)}

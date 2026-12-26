@@ -175,7 +175,7 @@
   /* Visitors who are not members (signed out, or the account not created yet) see the home page, the news, the pricing,
      the certificate check and the pages to log in; the server refuses them the rest too (server.py registered()).
      Any other page shows the log-in box, and the page they wanted opens once they are members (NEXT, takeNext). */
-  const GUEST_PAGES = /^\/(?:|news|pricing|verify(?:\/[\w-]+)?|article\/[\w-]+|auth|confirm|get-started|forgot|reset|profile|dashboard|settings|help|admin(?:\/.*)?)$/;
+  const GUEST_PAGES = /^\/(?:|news|jobs|pricing|verify(?:\/[\w-]+)?|article\/[\w-]+|auth|confirm|get-started|forgot|reset|profile|dashboard|settings|help|admin(?:\/.*)?)$/;
   const AUTH_PAGES = /^\/(?:profile|get-started|forgot|reset|auth|confirm)$/;
   const NEXT = "ax_next";
   const isMember = () => { const u = st().user; return !!(u && (u.role || Store.isAdmin())); };
@@ -706,13 +706,12 @@ ${news.length ? `<section class="section">
       ...(c.chapters && hasExam ? [`<span class="c-fact">🎓 <span>Final exam and certificate</span></span>`] : c.chapters ? [`<span class="c-fact">🎓 <span>Certificate</span></span>`] : [])
     ].join("");
     const reviews = c.chapters && !serverCfg.offline;
-    const jobs = AX.jobs.filter(j => j.skills.some(s => c.skills.includes(s))).length;
     const aboutTab = `
       ${c.desc ? `<div class="c-desc" translate="no">${c.desc.split(/\n\s*\n/).map(t => `<p>${esc(t.trim()).replace(/\n/g, "<br>")}</p>`).join("")}</div>` : ""}
       <div class="c-about-grid">
         ${c.skills.length ? `<div><h3>Skills you build</h3><div class="c-skills">${c.skills.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div></div>` : ""}
         <div><h3>Level</h3><p><span class="tag ${c.level.toLowerCase()}">${c.level}</span> <span class="small">${AX.levels[c.level]}</span></p></div>
-        ${!AX.jobs.length ? "" : `<div><h3>Jobs that use them</h3><p class="small">${count(jobs, "1 matching listing.", "{0} matching listings.")} <a href="#/jobs">See jobs</a></p></div>`}
+        ${!serverCfg.jobs || !c.skills.length ? "" : `<div><h3>Jobs that use them</h3><p class="small"><a href="#/jobs?q=${encodeURIComponent(c.skills[0])}">See jobs</a></p></div>`}
         ${c.chapters ? `<div><h3>How it works</h3><p class="small"><span>Lessons, quizzes and chapters open one after the other.</span> <span>Finish a chapter and pass its quizzes to earn 5 points.</span>${hasExam ? ` <span>Pass the final exam to earn 15 points.</span>` : ""}</p></div>` : ""}
       </div>`;
     const tabs = [["content", "Course content", `
@@ -2196,7 +2195,7 @@ ${news.length ? `<section class="section">
           <span class="small muted"> · ${x.done ? "completed" : x.pct ? Math.round(x.pct*100) + "% done" : "not started"}</span>` : `<span class="small muted">Course coming soon</span>`}</li>`).join("")}</ol>
         ${teach.length ? `<h3 style="margin-top:1.4rem">Courses that teach these key skills</h3>${recCards(teach)}` : ""}
         ${Store.isPremium() ? `<button id="aiRoad" style="margin-top:1rem">🤖 Personal advice for this roadmap</button><div class="report" id="aiRoadOut" style="margin-top:.8rem"></div>` : ""}
-        ${AX.jobs.length ? `<p style="margin-top:1rem"><a href="#/jobs">See ${r.title} jobs →</a></p>` : ""}`;
+        ${serverCfg.jobs ? `<p style="margin-top:1rem"><a href="#/jobs">See jobs</a></p>` : ""}`;
       const b = document.getElementById("aiRoad");
       if (b) b.onclick = async () => {
         const out = document.getElementById("aiRoadOut"); b.disabled = true; out.textContent = "Planning…";
@@ -2211,49 +2210,74 @@ ${news.length ? `<section class="section">
   }
 
   /* ---------- jobs ---------- */
-  function jobsPage(){
+  /* Real listings from job services (server/jobs.py, admin.html#/jobs). Open to everyone, each with the link to its service, and
+     never used in the members' pages: Adzuna's terms ask for it, so other pages only link here. #/jobs?q=words */
+  let jobList = null;
+  const jobLand = (c, lang) => { try { return c ? new Intl.DisplayNames([lang || I18N.lang], { type:"region" }).of(c.toUpperCase()) : ""; } catch(e){ return c.toUpperCase(); } };
+  // AX.skillKeywords was made for CVs: in the sentences of a listing "can", "test" and a lone letter mean something else
+  const JOB_WORDS = { CAN:/\bCAN\b|can bus|controller area network/, C:/\bC(?![+#&'’.\w-])(?=\s*(?:,|\/|and\b|und\b|et\b|y\b|programming|code))/, LIN:/\bLIN\b/, Cybersecurity:/cyber/i,
+    CANoe:/\bcanoe\b|canalyzer/i, "System architecture":/system architect|systems engineering|sysml/i, Testing:/\btest(?:s|ing|er)?\b|validation|verification/i };
+  const jobSkills = j => Object.entries(AX.skillKeywords).filter(([k, re]) => (JOB_WORDS[k] || re).test(j.title + " " + j.text)).map(([k]) => k);
+  async function jobsPage(){
     setTitle("Jobs");
-    const mine = Store.mySkills(), title = ["Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY."];
-    if (!AX.jobs.length) return render(head(...title) + `<div class="card"><h2>No job listings yet</h2>
+    const my = seq, top = head("Automotive Jobs & Careers", "Engineering roles worldwide, matched to the skills you build on AUTOLAXY.");
+    const load = async () => { const r = await api("GET", "/api/jobs"); jobList = r.jobs.map(j => ({ ...j, skills:jobSkills(j) })); return r.stale; };
+    if (!jobList) render(top + `<p class="muted">Loading…</p>`);
+    let stale = false;
+    try { stale = await load(); } catch(e){ if (still(my)) render(top + `<div class="notice bad">The jobs could not be loaded. Try again in a moment.</div>`); return; }
+    if (!still(my)) return;
+    if (stale){   // time for an update: this visit asks for it; the page only waits when it has nothing to show
+      const wait = api("POST", "/api/jobs/refresh", {}).then(load).catch(() => {});
+      if (!jobList.length){ render(top + `<div class="card"><p>Looking for new jobs… this can take up to a minute.</p></div>`); await wait; if (!still(my)) return; }
+    }
+    if (!jobList.length) return render(top + `<div class="card"><h2>No job listings yet</h2>
       <p>Listings will appear here. Until then, choose the role you want and follow its career roadmap, step by step.</p>
       <div class="row"><a class="btn" href="#/ai?tab=road">Career roadmaps</a><a class="btn ghost" href="#/academy">Go to the Academy</a></div></div>`);
-    const countries = [...new Set(AX.jobs.map(j => j.country))].sort(), specs = [...new Set(AX.jobs.map(j => j.spec))].sort();
-    const f = { text:"", country:"", spec:"", type:"", level:"", remote:false, sort:mine.length ? "match" : "new" };
-    render(head(...title) + `
+    const mine = isMember() ? Store.mySkills() : [], PER = 20, q = new URLSearchParams(location.hash.split("?")[1] || "").get("q") || "";
+    const f = { text:q.slice(0, 80), country:"", spec:"", type:"", level:"", remote:false, sort:mine.length ? "match" : "new" }; let shown = PER;
+    const uniq = k => [...new Set(jobList.map(j => j[k]).filter(Boolean))], opts = l => l.sort((a, b) => I18N.t(a).localeCompare(I18N.t(b))).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+    const plain = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    jobList.forEach(j => j.words = plain([j.title, j.company, j.city, jobLand(j.country), jobLand(j.country, "en"), j.spec, ...j.skills].join(" ")));
+    render(top + `
       ${mine.length ? `<div class="card" style="margin-bottom:1rem"><b>Your skills used for matching:</b> ${mine.map(s => `<span class="skill-chip">${esc(s)}</span>`).join("")}</div>`
-        : `<div class="notice">Finish courses or run the <a href="#/ai">CV Analyzer</a> to get AI job matching.</div>`}
+        : isMember() ? `<div class="notice">Finish courses or run the <a href="#/ai?tab=cv">CV Analyzer</a> to get AI job matching.</div>`
+        : `<div class="notice"><a href="#/get-started">Create your free account</a> <span>to see which jobs fit your skills.</span></div>`}
       <div class="filters">
-        <input id="jText" placeholder="Search title or skill" aria-label="Search jobs">
-        <select id="jCountry" aria-label="Country"><option value="">All countries</option>${countries.map(c => `<option>${c}</option>`).join("")}</select>
-        <select id="jSpec" aria-label="Specialisation"><option value="">All specialisations</option>${specs.map(c => `<option>${c}</option>`).join("")}</select>
-        <select id="jType" aria-label="Type"><option value="">All types</option><option>Full-time</option><option>Internship</option><option>Graduate</option></select>
-        <select id="jLevel" aria-label="Level"><option value="">All levels</option><option>Entry</option><option>Mid</option><option>Senior</option></select>
+        <input id="jText" maxlength="80" placeholder="Search title or skill" aria-label="Search jobs">
+        <select id="jCountry" aria-label="Country"><option value="">All countries</option>${uniq("country").sort((a, b) => jobLand(a).localeCompare(jobLand(b))).map(c => `<option value="${esc(c)}" translate="no">${esc(jobLand(c))}</option>`).join("")}</select>
+        <select id="jSpec" aria-label="Specialisation"><option value="">All specialisations</option>${opts(uniq("spec"))}</select>
+        <select id="jType" aria-label="Type"><option value="">All types</option>${opts(uniq("type"))}</select>
+        <select id="jLevel" aria-label="Level"><option value="">All levels</option>${opts(uniq("level"))}</select>
         <label class="row" style="margin:0"><input type="checkbox" id="jRemote"> Remote only</label>
-        <select id="jSort" aria-label="Sort"><option value="match">Best match</option><option value="new">Default order</option></select>
+        <select id="jSort" aria-label="Sort">${mine.length ? `<option value="match">Best match</option>` : ""}<option value="new">Newest first</option></select>
       </div>
-      <div class="grid two" id="list"></div>`);
+      <div class="grid two" id="list"></div><p id="jMore"></p>`);
+    const card = ({ j, m }) => { const miss = j.skills.filter(s => !mine.includes(s)), learn = mine.length && miss.length ? AX.courses.filter(c => c.published && c.skills.some(s => miss.includes(s))).slice(0, 3) : [];
+      return `<article class="card job">
+          ${mine.length && j.skills.length ? `<span class="lock mono" style="color:${m >= .5 ? "var(--green)" : m > 0 ? "var(--amber)" : "var(--muted)"}">${Math.round(m * 100)}% match</span>` : ""}
+          <h3 translate="no"><a href="${esc(j.url)}" target="_blank" rel="noopener" data-go="${esc(j.src)}">${esc(j.title)}</a></h3>
+          <p class="small job-at" translate="no">${esc([j.company, j.city, jobLand(j.country)].filter(Boolean).join(" · "))}</p>
+          <div class="tags">${j.type ? `<span class="tag">${esc(j.type)}</span>` : ""}${j.level ? `<span class="tag">${esc(j.level)}</span>` : ""}${j.remote ? `<span class="tag free">Remote</span>` : ""}${j.spec ? `<span class="tag">${esc(j.spec)}</span>` : ""}${j.salary ? `<span class="tag" translate="no">${esc(j.salary)}</span>` : ""}</div>
+          ${j.text ? `<p class="small job-text" translate="no">${esc(j.text)}</p>` : ""}
+          ${j.skills.length ? `<div>${j.skills.map(s => `<span class="skill-chip ${mine.length && !mine.includes(s) ? "miss" : ""}">${esc(s)}</span>`).join("")}</div>` : ""}
+          ${learn.length ? `<p class="small muted"><span>To strengthen your application, study:</span> ${learn.map(c => `<a href="#/course/${esc(c.id)}" translate="no">${esc(c.title)}</a>`).join(", ")}</p>` : ""}
+          <div class="job-foot"><a class="btn small" href="${esc(j.url)}" target="_blank" rel="noopener" data-go="${esc(j.src)}">See the job ↗</a><span class="small muted" translate="no">${new Date(j.date * 1000).toLocaleDateString(I18N.locale(), { day:"numeric", month:"short", year:"numeric" })}</span>
+            <a class="job-src" href="${esc(j.site)}" target="_blank" rel="noopener" translate="no">${j.src === "adzuna" ? "Jobs by Adzuna" : j.src === "jooble" ? "Jooble" : "Arbeitnow"}</a></div></article>`; };
     const draw = () => {
-      const list = AX.jobs.map(j => ({ j, m: j.skills.filter(s => mine.includes(s)).length / j.skills.length }))
-        .filter(({j}) => (!f.text || (j.title + j.skills.join(" ") + j.company).toLowerCase().includes(f.text.toLowerCase()))
-          && (!f.country || j.country === f.country) && (!f.spec || j.spec === f.spec) && (!f.type || j.type === f.type)
-          && (!f.level || j.level === f.level) && (!f.remote || j.remote));
-      if (f.sort === "match") list.sort((a,b) => b.m - a.m);
-      document.getElementById("list").innerHTML = list.map(({j, m}) => `
-        <div class="card">
-          ${mine.length ? `<span class="lock mono" style="color:${m>=.5?'var(--green)':m>0?'var(--amber)':'var(--muted)'}">${Math.round(m*100)}% match</span>` : ""}
-          <h3 style="padding-right:5.5rem" translate="no">${esc(j.title)}</h3>
-          <p class="small" style="margin:0">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</p>
-          <div class="tags"><span class="tag">${j.type}</span><span class="tag">${j.level}</span>${j.remote?`<span class="tag free">Remote</span>`:""}<span class="tag">${esc(j.spec)}</span></div>
-          <div>${j.skills.map(s => `<span class="skill-chip ${mine.length && !mine.includes(s) ? 'miss' : ''}">${esc(s)}</span>`).join("")}</div>
-          <button class="ghost small" style="margin-top:.6rem" data-j="${j.id}">View details</button>
-          <div class="small muted" id="d-${j.id}" hidden style="margin-top:.5rem">${j.skills.filter(s => !mine.includes(s)).length ? `To strengthen your application, study: ${AX.courses.filter(c => c.skills.some(s => j.skills.includes(s) && !mine.includes(s))).map(c => `<a href="#/course/${c.id}">${esc(c.title)}</a>`).join(", ")}.` : "You have every listed skill."}</div>
-        </div>`).join("") || `<p class="muted">No jobs match these filters.</p>`;
-      document.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { const d = document.getElementById("d-" + b.dataset.j); d.hidden = !d.hidden; });
+      const ws = plain(f.text).split(/\s+/).filter(Boolean);
+      const list = jobList.filter(j => ws.every(w => j.words.includes(w)) && ["country", "spec", "type", "level"].every(k => !f[k] || j[k] === f[k]) && (!f.remote || j.remote))
+        .map(j => ({ j, m:j.skills.length ? j.skills.filter(s => mine.includes(s)).length / j.skills.length : 0 }));
+      list.sort((a, b) => (f.sort === "match" ? b.m - a.m : 0) || b.j.date - a.j.date);
+      const box = document.getElementById("list"), more = document.getElementById("jMore");
+      box.innerHTML = list.slice(0, shown).map(card).join("") || `<p class="muted">No job matches these filters.</p>`;
+      more.innerHTML = list.length > shown ? `<button type="button" class="ghost">Show more</button>` : "";
+      if (more.firstChild) more.firstChild.onclick = () => { shown += PER; draw(); };
+      box.querySelectorAll("[data-go]").forEach(a => a.onclick = () => track("job_open", { src:a.dataset.go }));
     };
     let tt;
-    const bind = (id, key, prop="value") => { const el = document.getElementById(id); el[prop] = f[key]; el.oninput = () => {
-      f[key] = el[prop]; draw();
-      if (key === "spec" || key === "country"){ clearTimeout(tt); tt = setTimeout(() => track("job_search", { spec:f.spec, country:f.country }), 800); }
+    const bind = (id, key, prop = "value") => { const el = document.getElementById(id); el[prop] = f[key]; el.oninput = () => {
+      f[key] = el[prop]; shown = PER; draw();
+      if (key === "spec" || key === "country"){ clearTimeout(tt); tt = setTimeout(() => track("job_search", { spec:f.spec, country:jobLand(f.country, "en") }), 800); }
     }; };
     bind("jText","text"); bind("jCountry","country"); bind("jSpec","spec"); bind("jType","type"); bind("jLevel","level"); bind("jRemote","remote","checked"); bind("jSort","sort");
     draw();
@@ -2611,14 +2635,12 @@ ${news.length ? `<section class="section">
         `<a class="search-hit" href="/news/${esc(n.id)}"><b translate="no">${esc(n.title)}</b><span class="small muted"><span>${esc(n.cat)}</span> · ${fmtDate(n.date)}</span><p class="small">${esc(n.summary)}</p></a>`));
       add("Discussions", forum.filter(t => { const s = cmSpace(t.space); return has([t.title, t.excerpt, t.tags.join(" "), s ? s.name + " " + spaceText(s, "name") : ""].join(" ")); }).map(t =>
         `<a class="search-hit" href="#/thread/${esc(t.id)}"><b translate="no">${marked(t.title, words)}</b><span class="small muted">${spaceName(cmSpace(t.space))} · <span>${t.replies === 1 ? "1 answer" : t.replies + " answers"}</span></span>${t.excerpt ? `<p class="small" translate="no">${snippet(t.excerpt, words)}</p>` : ""}</a>`));
-      add("Jobs", AX.jobs.filter(j => has(both(j.title, j.spec, j.type) + " " + [j.company, j.city, j.country, I18N.t(j.country), ...j.skills].join(" "))).map(j =>
-        `<a class="search-hit" href="#/jobs"><b translate="no">${marked(j.title, words)}</b><span class="small muted" translate="no">${esc(j.company)} · ${esc(j.city)}, ${esc(j.country)}</span></a>`));
+      if (serverCfg.jobs) add("Jobs", [`<a class="search-hit" href="#/jobs?q=${encodeURIComponent(q)}"><b>Search the job listings for these words</b></a>`]);
       add("Challenges", AX.challenges.filter(c => c.published && has(both(c.title + " " + c.desc))).map(c =>
         `<a class="search-hit" href="#/challenge/${esc(c.id)}"><b><span aria-hidden="true">${esc(c.icon)}</span> <span translate="no">${esc(c.title)}</span></b></a>`));
-      const total = groups.reduce((n, g) => n + g[1].length, 0);
+      const total = groups.reduce((n, g) => n + (g[0] === "Jobs" ? 0 : g[1].length), 0);
       noteSearch(q, total);
-      out.innerHTML = !total ? `<p class="muted">No results. Try another word.</p>`
-        : `<p class="small muted">${total === 1 ? "1 result" : total + " results"}</p>` + groups.map(([title, items]) => `<section class="search-group">
+      out.innerHTML = (!total ? `<p class="muted">No results. Try another word.</p>` : `<p class="small muted">${total === 1 ? "1 result" : total + " results"}</p>`) + groups.map(([title, items]) => `<section class="search-group">
             <h2>${title} <span class="count">${items.length}</span></h2><div class="search-list">${items.slice(0, 12).join("")}</div>
             ${items.length > 12 ? `<p class="small muted">${items.length - 12} more. Add a word to narrow the search.</p>` : ""}</section>`).join("");
     }
